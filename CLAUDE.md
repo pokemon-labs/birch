@@ -8,7 +8,6 @@ Unless a path is under `src/` here, assume it's hoenn's: `docs/RL.md`,
 `view.hpp`, `format.hpp`, `damage.hpp`, `teams/ou/`,
 `src/data/`, and hoenn's own `CLAUDE.md`.
 
-Words in **bold** are defined in `glossary.md`.
 
 `main` restarts the code (2026-10-20, squashed into one commit
 2026-10-22). The earlier work is local only, on `feasible-spreads-doc`
@@ -160,6 +159,35 @@ feasible vector uses), then compare bitwise; tested by exact counting
 (A ⊆ B iff |A ∩ B| = |A|) and by enumeration on shrunk instances. Coarse:
 per-stat interval containment, sufficient but exact only when both are
 tight under the budget.
+
+### Obs: from the log to the model (the user's, 2026-10-22)
+
+- **The log no longer updates the models directly.** Each newline-separated
+  message (of `view(p)`'s bytes, or Showdown text parsed into them), and
+  the request, produce a sequence of **Obs**: plain data, one struct per
+  category (item revealed, move used, damage with the percent or the exact
+  HP, ...). Draft categories in `docs/observations.md`.
+- Models update by `model.update(latest_obs, span of previous obs)`. The
+  span is what lets a rule see what didn't happen (no Leftovers heal) and
+  apply evidence retroactively.
+- Obs is the layer between the history (log + request) and the model: one
+  extraction serves training and the ladder, and every model reads the same
+  stream.
+- **Absence is the model's, not an Obs** (the user's, 2026-10-22): the log
+  has no message for a missing Leftovers heal, so the fine model detects
+  absence from the Obs sequence.
+- The request produces Obs too (the user's, 2026-10-22).
+- **Request and log order** (read from `~/pokemon-showdown/sim/battle.ts`,
+  `sendUpdates`; whether the live ladder matches is unchecked): each log
+  chunk is sent, then each side's request. Not strictly alternating: a
+  faint ends a chunk mid-turn with a switch request; the side with nothing
+  to do gets a `wait: true` request; an invalid or unavailable choice
+  gives `|error|` and an `update: true` request with no new log (probably
+  how `maybeTrapped` resolves, unchecked); the end has a log and no
+  request; a reconnect resends the request. So tie each request to the
+  chunk before it.
+- Open: the name (`Obs` clashes with `ItemObs`, `AbilityObs`, `MoveObs`,
+  which are model state); whether the 2-player model reads Obs too.
 
 ### Observations and beliefs (the user's, 2026-10-20 and 10-21)
 
@@ -359,6 +387,13 @@ Questions for the user, one at a time:
   1401 diverged (item 762 of 882, ability 89 of 250, move 550 of 868);
   the top causes are a move used, Leftovers, damage, P1's choices
   (Arena Trap), Natural Cure.
+  **Obs check** (the user's, 2026-10-22): wherever A's and B's `view(p)`
+  (or requests) differ, their Obs sequences must differ too; equal Obs on
+  different views means a missing category or field. Order: build the Obs
+  categories and their extraction, extend the test to check them, then have
+  the Obs update the models and check the models. The check only measures
+  distinguishing power, so an Obs that carries the raw message would pass
+  trivially; Obs must stay semantic.
 
 ## Status
 
@@ -384,8 +419,11 @@ CI (`.github/workflows/test.yml`, the user's, 2026-10-22): builds
 pin after the checkers pass against a newer hoenn. Birch has no remote yet,
 so it runs once the repo is on GitHub.
 
-Next: feed `as_defender` into `rollout_spreads` and `ban_resolution`;
-then the tracker, public state included, with the public-state comparison
+Next (the user's, 2026-10-22): define the Obs types in
+`check_divergence` ("Obs", and "Obs check" under "Testing"), starting
+from the categories in `docs/observations.md`; the Obs come before the
+models. Then feed `as_defender` into `rollout_spreads` and
+`ban_resolution`; then the tracker, public state included, with the public-state comparison
 and the divergence test as guides (rules for the divergences from the
 top; stats last, the user's, 2026-10-21).
 
@@ -489,7 +527,8 @@ Decisions in the sections above carry their dates. The rest:
    and private information is used with the model only when determinizing
    (both players' so the actions match, Ataraxos; neither's for IS-MCTS's
    counterfactual worlds). Later the same day, 1-player models take the
-   split log and the request. Which holds?
+   split log and the request. Which holds? (Later still, the Obs design
+   has the request produce Obs too, which reads as the second.)
 2. **Coarse model in training** (Claude's reading, unconfirmed): earlier
    the coarse model was for features in training too (2026-10-21); now
    the 2-player model gives training's features. Does it replace the
