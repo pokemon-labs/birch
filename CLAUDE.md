@@ -1,0 +1,515 @@
+# Birch: Gen III singles on Showdown, for RL, search and online play
+
+Birch is a suite of tools for Gen III singles on Pokémon Showdown, mainly
+for reinforcement learning, search and online battling. It's built on
+hoenn, the header-only Gen III engine at `~/hoenn`. Hoenn's `src/` is the
+include path, so `#include "data.hpp"` means `~/hoenn/src/data.hpp`.
+Unless a path is under `src/` here, assume it's hoenn's: `docs/RL.md`,
+`view.hpp`, `format.hpp`, `damage.hpp`, `teams/ou/`,
+`src/data/`, and hoenn's own `CLAUDE.md`.
+
+Words in **bold** are defined in `glossary.md`.
+
+`main` restarts the code (2026-10-20, squashed into one commit
+2026-10-22). The earlier work is local only, on `feasible-spreads-doc`
+(`git show feasible-spreads-doc:CLAUDE.md` for its full notes) and
+`old-main`. It comes back piece by piece, as "Migration" says.
+
+## Working with the user
+
+**Be cautious, and don't push ahead.** While a design choice is still open,
+don't offer to write, add or commit the thing it affects. Lay out the open
+choices and their tradeoffs, give a recommendation, and wait for the user to
+decide. Point out assumptions and unverified claims rather than smoothing
+over them. (Following Showdown is not an open choice.)
+
+## The goal
+
+Train a Gen III singles agent for Pokémon Showdown with policy
+gradient (actor-critic, PPO-style, regularized as **Ataraxos**:
+`docs/RL.md`, "Training") on hoenn self-play, then play it with
+test-time search: a **belief net** samples **determinizations** (hoenn
+`Battle` + `Durations`) consistent with what the player has seen, and
+**rollouts** in those worlds pick the move.
+
+Hoenn is mechanics only and assumes perfect information everywhere. A
+Showdown player gets two things per decision:
+
+- **the log**: their **split** view of the battle log (the foe's HP as a
+  percentage, hidden counters gone, the foe's Pressure gone);
+- **the request**: Showdown's `|request|` JSON. It holds the legal choices
+  (active moves with PP and disabled flags, `trapped`, `forceSwitch`,
+  `wait`) and a snapshot of the player's own side (each Pokémon's
+  condition, stats, moves, item, `baseAbility`).
+
+So the training loop runs batches of **true battles**, as a Showdown server
+does, and turns each into exactly what Showdown would send each player:
+the log through `view(p)` (hoenn's `protocol::View`, `view.hpp`), and a request built from
+the true battle and its legal choices. The agent only ever sees those two,
+in training and on the ladder (the user's, 2026-10-20).
+
+```
+ true battle (hoenn, training)          Showdown server (ladder)
+        │ update, choices                       │ text stream, |request|
+        ↓                                       ↓
+   log bytes ── view(p) ──┐          text ── TextParser ──┐
+   RequestData(true) ─────┤                               ├─ RequestData(JSON)
+                          ↓                               ↓
+                   observation: (log_t, request_t), one per decision
+                          │
+          ┌───────────────┼──────────────────────────┐
+          ↓               ↓                          ↓
+     encoder input   action mask                   model
+     (tokens; no     (request only;                  │
+     modelling)      no modelling)                   │
+          │               │            ┌─────────────┼──────────────┐
+          ↓               ↓            ↓             ↓              ↓
+       policy / value / belief nets ← engineered   belief-net     determinize:
+                                       features    decoding masks  hoenn Battle
+                                                                   + Durations
+                                                        │
+                                                        ↓
+                                              search: Ataraxos rollouts
+                                              (later, maybe IS-MCTS)
+```
+
+## The model
+
+### What a model does
+
+1. **Tracks the public state**: a template hoenn `Battle` + `Durations`
+   with `sides[]` (screens, weather, side and field conditions, durations,
+   HP as a percent), shared by every determinization. Bench information is
+   private; nearly everything else is public, with a few exceptions still
+   to be listed (the user's, 2026-10-22).
+2. **Infers the hidden sets**: observation fields (item, ability, moves,
+   ...) and beliefs derived from them (the stat sets).
+3. **Gives the networks engineered features** (stat bands, item and
+   ability candidates, HP bounds), and masks for auxiliary targets (no
+   need to predict what's already known). The labels themselves come from
+   the true battle.
+4. **Gives the belief net its decoding masks**: a field's domain given the
+   fields already sampled.
+5. **Builds determinizations**: with a belief sample, a hoenn `Battle` +
+   `Durations` that passes `valid()`.
+6. **Backs a Showdown client** (1-player models only).
+
+Not from a model (the user's, 2026-10-20): the encoder input (tokens per
+message, per own Pokémon, per choice) and the policy's action mask come
+straight from the log and the request. A model is needed to sample: a
+random team is nonsense, and rejection sampling random teams against the
+history never accepts.
+
+### Signals and the two kinds of model (the user's, 2026-10-22)
+
+The game is a partially observable stochastic game with simultaneous
+moves. Each step gives one public signal and two private ones (one per
+player). A history is the sequence of signals so far. **Public
+information** is the public history; player p's **private information** is
+p's private history plus the public history. Here the public signal is the
+spectator's log; p's private signal is what p's split log and request add
+to it.
+
+A **model** is a map M from one player's private information into the
+model's parameter space. There are two kinds:
+
+- **2-player models**: for self-play RL only. Self-play doesn't search
+  (Ataraxos didn't need it, and it's expensive; worth reconsidering
+  later), so they give no belief-net masks, only engineered features:
+  smooth stat bounds, a single enum + Unknown per field rather than
+  domains, if even that. A 2-player model is M(private p1) ×
+  M(private p2), never a joint N(private p1, private p2): a joint map
+  colludes, which RL mustn't do. It's also not `Model[2]`, which would
+  compute the public part twice: one object does the public part once and
+  both private parts. Its update takes the omniscient log (which gives
+  both split logs and the spectator log) and needs no request, since it
+  reads hoenn directly: the true battle, durations, choices and result.
+  Its P2 half gives **what the foe knows about us**.
+- **1-player models**: for test-time games. They give engineered
+  features, belief-net masks and determinizations, and back the client.
+  Their update takes one player's split log and request.
+
+The public state comes out the same whichever log builds it. The template
+holds HP as a percent on both sides; a 1-player model knows p and masks
+p's split log down to public itself (exact HP to percent on p's own lines;
+p's own Pressure line dropped). So no spectator view is needed in hoenn.
+
+### 1-player models: coarse and fine (the user's, 2026-10-20 and 10-21)
+
+They differ only in the stat model; the observation fields, the evidence
+rules and the restriction loop are shared. One type templated on it:
+`InfoPokemon<CoarseStats>` / `<FineStats>`, the `Info` prefix because
+"observation" means the agent's raw (log, request) input.
+
+- **Coarse**: stats as intervals over stat values. For engineered
+  features and Ataraxos rollouts.
+- **Fine**: stats as the exact feasible sets over t ("Stats and
+  spreads"), with exact counting and weighted sampling of spreads. For
+  sharp determinizations, IS-MCTS especially.
+
+Each stat model answers the same questions for the fields it's restricted
+to: which values still fit, and a spread sampled from what's left.
+
+Every model is **sound**: the truth never leaves its sets under
+`Assumptions::None`. The coarse model's sets contain the fine model's.
+
+**Containment** (A's possibilities inside B's; the user's ask,
+2026-10-21; draft, not approved): elementwise for the observation arrays.
+For fine stats, per key: project A (clear every t bit and grid cell no
+feasible vector uses), then compare bitwise; tested by exact counting
+(A ⊆ B iff |A ∩ B| = |A|) and by enumeration on shrunk instances. Coarse:
+per-stat interval containment, sufficient but exact only when both are
+tight under the budget.
+
+### Observations and beliefs (the user's, 2026-10-20 and 10-21)
+
+- **Observations are kept apart from beliefs.** The observation fields
+  never depend on a belief; beliefs (the stat sets) are updated from them,
+  never the other way, so every later belief stays compatible with every
+  earlier state. This is correctness, not a trade-off.
+- **An observation field is an array over a hoenn enum**, indexed by
+  casting the value; hoenn's enums are never redefined. `ItemObs` and
+  `AbilityObs` are **domains**: `bool`, true "can be", false "can't be";
+  "must be" is a **singleton**; evidence only clears values. `MoveObs` is
+  ternary (below). Constructors take the species, the format and the
+  `Assumptions`, with the bans hardcoded.
+- **Item, ability and nature are independent domains.** Log observations
+  clear them directly (Leftovers announced, Flash Fire activates). The
+  stat model, **restricted** to the current domains, clears a value when no
+  spread under it fits the stat evidence (Choice Band, Adamant); repeat
+  until nothing changes. That loop is the only link between the domains
+  and the stat model.
+- **Joint constraints are the model's, not the domains'** ("Choice Band
+  only with Swarm"). The belief decoder asks the model for the next
+  field's domain given the fields already sampled; determinization rejects
+  what still fails.
+- **Assumptions**: `None` assumes only the format's rules and must never
+  be infeasible. `Competitive` adds what players assume (species items
+  only on their species; the useless items and abilities in `item_obs.hpp`
+  and `ability_obs.hpp`). If the truth breaks it (a ladder foe's Aguav
+  Berry), the model is rebuilt from the stored observations under `None`;
+  when and how is later.
+- **Evidence is retroactive** (smoothing, not just filtering). Store it in
+  a form that doesn't depend on the unknown (sleep attempts, not a
+  wake-up turn) and compute the dependent value once the unknown is fixed
+  or sampled.
+
+### The set (the user's, 2026-10-21)
+
+A **set** is everything private about one Pokémon:
+
+1. **Public on switch-in**: species, level, shiny, gender, nickname.
+2. **Hidden and salient**: the moves, then item, ability, nature, EVs and
+   IVs, tied together by damage and percent observations.
+3. **Minor**: Hidden Power's type and power, happiness.
+
+- **Active movesets are deferred**: only the stored moveset is modelled;
+  Mimic, Sketch and Transform make the active one a mixture over it, later.
+- **Under `Competitive`, Hidden Power's power is 70**, so with Hidden
+  Power in the set every IV is 2 or 3 mod 4 (0 Atk is out).
+
+The unseen moves are independent of the other hidden fields except
+through: Struggle under a possible Choice Band lock (the only one from the
+log alone); event moves (fix ability, nature, IVs, cap EVs); Hidden
+Power's type (IV low bits); Return and Frustration (happiness against
+Atk). Soft evidence (Sleep Talk's pick, the foe's choices) is the belief
+net's.
+
+### Stats and spreads (the user's, 2026-10-21)
+
+- **Every IV 0-31.** A stat depends on IV and EV points only through
+  **t = IV + points** (0-94); at level 100 it's `nature(2·base + t + 5)`.
+  The fine model keeps the set of t per stat; t costs at least
+  `max(0, t − 31)` points, at most 63 per stat and 127 in all.
+- **Stat keys**: a t set is keyed per stat by `StatKey {stat, effect,
+  ability, item}`, only the ability and item that act on that stat, the
+  rest folded to `None`. The lists are in `model/stats_fine.hpp`, checked
+  against hoenn's `damage()` and Speed by `tools/check_stat_keys.cpp`.
+- **`FineStats` holds every key from battle start** (species, format,
+  `None`), so evidence rules narrow every key and take no domains. A
+  missing key means every t; an empty set means ruled out.
+- **Evidence rules compute hits** in a scratch hoenn `Battle` the tracker
+  gives them, each key's stat, ability and item written in:
+  `as_attacker` (the foe's hit on us) and `as_defender` (ours on the foe,
+  HP × Def or SpD grids). The pinch abilities need the foe's exact HP.
+- **Pruning by nature**: a stat is monotone in its nature effect at fixed
+  t, so test the boundary nature first; for one observation reading two
+  stats (confusion's self-hit), the boundary is + on one, − on the other.
+- **Hidden Power**: its damage is ignored for now; its type (from
+  effectiveness messages) and power are their own domain, not coupled to
+  the t sets. The slack is accepted; the determinizer picks IVs fitting
+  both and rejects the rare failure.
+- **A prior never narrows the model's sets.** `model/spread_sampler.hpp`
+  draws IVs and EVs in proportion to an `IvPrior` (a mixture of per-stat
+  IV tables) times a `BudgetWeight` (default `soft(λ)`, preferring 127
+  points spent), uniform over spreads under it, with the same DP as
+  `FineStats::count`.
+
+### Movesets (2026-10-21; only `MoveObs` approved)
+
+- **`MoveObs`** (the user's): one `Knows` per `Move`: 0 can't have, 1
+  might have, 2 has, 3 contradiction. Updates go by value: seeing a move
+  makes "might" "has" and "can't" a contradiction; ruling one out the
+  reverse. So seen L ⊆ moveset ⊆ possible U; the count (1-4) isn't in the
+  field. The constructor rules out what the species can't learn
+  (`model/learnsets.hpp`, from Showdown's validator) and what the format
+  bans; combinations are left to the sampler.
+- **Evidence per move**: a move used; the foe's Imprison fails (no shared
+  move); our move stopped by Imprison (they know it); the foe's Mimic or
+  Sketch on our move fails with no public cause (they know it); Struggle
+  with no lock possible (every unseen move blocked by Taunt or our
+  Imprison; under Torment alone, no unseen moves).
+- **Evidence that isn't per move**: the foe's Imprison succeeds, Conversion's
+  type, Assist (some teammate's move), Struggle on a seen move (ties the
+  move to its slot's PP).
+- **Legality of combinations**: `model/validator.hpp` ports Showdown's
+  `validateSet` and `validateTeam` for gen 3 singles, OU only for now
+  (the user's), checked against Node by `tools/check_validator.cpp`. The
+  user's idea, not decided: run it as an implicit observation whenever a
+  set's fields change. Claude's sketch, unchecked: free moves plus moves
+  from one live source (an event or an egg chain); U is the free moves
+  plus the live sources'; a seen non-universal move narrows the ability,
+  nature, IVs and EVs to the live sources'.
+
+Questions for the user, one at a time:
+
+1. The count, and whether facts are stored beside `MoveObs`.
+2. "At least one" facts (Imprison success, Conversion, Assist): keep them
+   as clauses, or drop them (sound, looser)?
+3. Original and current movesets for Mimic, Sketch and Transform.
+4. Combination legality in the restriction loop, or left to the
+   determinizer? First measure the one-source idea on the OU species.
+5. Do event conditions feed the other domains and the stat model?
+6. Gender and shiny as observation fields (they're public).
+7. Struggle's tie between a seen move and its slot's PP.
+8. Assist across the party, unrevealed teammates included.
+
+## Search
+
+- **Ataraxos**: many sampled worlds, a short rollout per (choice, world),
+  Q = the mean leaf value. One bad world is one sample among many, so
+  coarse determinizations are tolerable. The foe's model of us adds
+  nothing here: Q is computed only for our own real choices. It could
+  matter for a search over simultaneous moves.
+- **IS-MCTS / determinized MCTS** (oak/safari's approach): a deep tree
+  over few worlds. A wrong world skews the result more, so this wants the
+  fine model. Not planned; the model, the determinizer and the search stay
+  separate so a tree search can reuse the first two.
+
+## Testing
+
+- **Public-state comparison** (the user's, 2026-10-22). Every step of a
+  rollout, compare the model's template `Battle` + `Durations` against the
+  true ones, masked to the public fields. Durations must match exactly.
+  Early Bird is banned in these tests, so sleep can be compared through
+  the `Durations` sleep field. The user is working on a way to handle
+  Early Bird; until then, wait. Together with the divergence test, this
+  checks that the model tracks both the public and the private
+  information.
+- **Determinization replay** (the user's idea, 2026-10-21; the details
+  are draft, not approved). Play a true battle to some point, usually
+  its end. Sample k **determinizations** from player p's model there.
+  Each must be consistent with p's history: replaying the battle from
+  turn 0 in that world, with both players' recorded choices and the random
+  outcomes forced to the observed ones (hoenn's calc overrides), gives the
+  same `view(p)` bytes as the true battle. The soundness checks ask
+  whether the truth stays in the model's sets; this one asks the reverse,
+  whether what the model lets through could have produced the history.
+  A rule that gives a failure the wrong cause (Imprison, Mimic, Sketch)
+  rules out the truth, so the soundness checks catch it; the replay
+  catches rules that are too loose.
+  Open:
+  - A determinization is the world now; the replay needs the starting
+    sets (the item before it was eaten or Knocked Off, the moveset before
+    Mimic or Sketch). So the sampler has to give the starting sets too, or
+    the test samples them itself.
+  - What counts as a failure. Both models are outer bounds (independent
+    domains; the coarse stats more so), so some samples will be
+    inconsistent, and the determinizer rejects those. Options: report the
+    rate per model, or require 0 failures after the determinizer's
+    rejection.
+- **Divergence test** (the user's idea, 2026-10-21; the details are draft,
+  not approved). The completeness half of soundness: soundness says the
+  truth A stays in the model; this says a value B the history rules out
+  leaves it. Worlds A and B differ in one field of one set (item, ability,
+  a move). Play a rollout in A with fixed choices. Match it in B as hoenn's
+  realizability test does (`check_showdown`, hoenn `docs/TESTING.md`): per
+  turn, the same choices, `update` rerun from fresh seeds and
+  `randomize_hidden` until B's `view(p)` equals A's, up to a try cap (the
+  user's, 2026-10-21). The first turn no try matches is a divergence; the
+  field's domain on A's log must rule B out there (the user's,
+  2026-10-21). Any swap, whatever the cause of its divergence (Leftovers'
+  message, Choice Band's damage): a divergence the model misses is a
+  failure, fixed by an observation rule or, for stats, by the stat model
+  ruling out B's worlds and so B's bit (the user's, 2026-10-21). Stat
+  tracking comes last, so stat-caused failures are expected until then.
+  False divergences (the cap missing a rare branch, or the first matched
+  B path dead-ending) are handled as they show up (the user's,
+  2026-10-21). Before the tracker exists, the divergences alone, by field
+  and first differing message, list the observations it must handle.
+  `tools/check_divergence.cpp GAMES SEED TRIES`: B on P2's set, viewer P1;
+  A and B the real value and one drawn from the field's observation under
+  `None`, either way round. P1 observes the view, the Result and its own
+  legal choices (the request). Each update's first try is A's own branch
+  (A's RNG, A's `Actions` through `Calc`); without it, a random match
+  leaves a different exact HP behind the same percent and fails later.
+  When A's foe choice isn't legal in B, tries pick B's at random. The
+  model is the observations' constructors until the tracker exists, so
+  every divergence fails. 2000 games, seed 1, 1000 tries (2026-10-21):
+  1401 diverged (item 762 of 882, ability 89 of 250, move 550 of 868);
+  the top causes are a move used, Leftovers, damage, P1's choices
+  (Arena Trap), Natural Cure.
+
+## Status
+
+Built and checked on this branch (nothing for the tracker yet):
+
+- `model/stats_fine.hpp` (`TSet`, `StatKey`, `Grid`, `FineStats`,
+  `as_attacker`, `as_defender`): `check_stats_fine`, `check_stat_keys`
+  (1M states × 2 seeds), `check_as_attacker` (≈210k hits × 2 seeds),
+  `check_as_defender` (`1000 1`), all 0 failures.
+- `model/spread_sampler.hpp`: `check_spread_sampler`, 0 failures.
+- `model/validator.hpp` + `validator_data.hpp`: `fuzz_validator.cjs` +
+  `check_validator`, 300k sets and 30k teams, 0 disagreements.
+- `ItemObs`, `AbilityObs`, `MoveObs`, `learnsets.hpp`, `teambuilder.hpp`
+  (0 mismatches against the client's moveIsNotUseless): `check_obs`,
+  `check_move_obs`.
+- `rollout_spreads`, `ban_resolution` (2000 games × 2 seeds, 0 failures;
+  without Choice Band and type items, the Atk range over every world goes
+  from 86 to 30 wide), `check_divergence` ("Testing").
+
+CI (`.github/workflows/test.yml`, the user's, 2026-10-22): builds
+`check_text_parser` with g++-14 against pokemon-labs/hoenn at
+`HOENN_COMMIT` and runs 20,000 games at seed 1 (about a minute). Bump the
+pin after the checkers pass against a newer hoenn. Birch has no remote yet,
+so it runs once the repo is on GitHub.
+
+Next: feed `as_defender` into `rollout_spreads` and `ban_resolution`;
+then the tracker, public state included, with the public-state comparison
+and the divergence test as guides (rules for the divergences from the
+top; stats last, the user's, 2026-10-21).
+
+## Prior work
+
+- **Ataraxos** (Sokota et al., arXiv 2511.07312): Stratego. Regularized
+  self-play (reverse KL to a magnet), a belief net trained afterwards, and
+  test-time search by rollouts in sampled worlds. The template for phases
+  1 and 3 of `docs/RL.md`.
+- **Metamon** (Grigsby et al., 2025, "Human-level competitive Pokémon via
+  scalable offline RL with transformers"): Showdown gens 1-4, offline RL
+  from replays, no search. It parses the log into a per-turn observation
+  (roughly the bot's team, the foe's active Pokémon and the choices) under
+  a sequence model over turns. From memory; check the paper before citing
+  details.
+- **oak / safari** (Gen 1, `~/oak`, safari's `client.py`): a tracker over
+  Showdown text into an `oak.Battle`, determinized by writing sampled sets
+  into it, then search. Fine for Gen 1, where almost nothing is hidden. In
+  Gen 3 a template `Battle` can hold only the public state; the hidden
+  sets need the observation fields (the user's, 2026-10-20 and 10-22).
+
+## Migration (from `feasible-spreads-doc`; audited and done 2026-10-22)
+
+`old-main` is the root commit of `feasible-spreads-doc`, so it holds
+nothing more. Extract the old files with `git archive feasible-spreads-doc
+| tar -x -C <scratch dir>`; the old notes are `git show
+feasible-spreads-doc:CLAUDE.md`, and their reference sections are copied to
+`docs/tracker_notes.md` (with what `main` supersedes listed at its top).
+
+**Migrated:** `stat_aux.hpp` and `SpreadMasks` (into `model/stats_fine.hpp`
+over t and `model/spread_sampler.hpp`; `hit_taken`, `hit_dealt`,
+`hp_reset` are `as_attacker`, `as_defender`, `forget_hp`); `view.hpp`
+(into hoenn as `protocol::View`, checked by hoenn's `check_view`; used by
+`check_divergence`); `tools/hits.hpp` (now with lethal hits);
+`check_hit_taken`, `check_hit_dealt`, `check_spreads` (as
+`check_as_attacker`, `check_as_defender`, `check_stats_fine` +
+`check_spread_sampler`); `rollout_spreads`. hoenn's `pass_draws` fix is
+committed there (8ab16f8). On 2026-10-22:
+
+- `src/text_parser.hpp` + `tools/check_text_parser.cpp`, unchanged but the
+  namespace. The checker now round-trips three streams per update: the
+  omniscient log, and each player's `view(p)` bytes through the
+  Formatter's `Stream::View` (Showdown's stream for that player, the
+  ladder's input), with the other side's nicknames numbered as the view
+  numbers them. 2 × 1M games (seeds 1, 2): 0 failures; CI runs 20,000.
+- `src/request_data.hpp` (the status through hoenn's `view_status`). No
+  checker of its own (it was tested only through `check_parsed_battle`),
+  and the JSON side isn't written.
+- `tools/random_team.hpp`.
+- `tools/check_log_hits.cpp`, on `model/stats_fine.hpp`'s `table_power`.
+  hoenn now draws a lethal hit as `lethal` with no crit or roll, and draws
+  nothing when every (crit, roll) is lethal; so a rolled hit is `damage`
+  or `lethal`, a lethal one's crit isn't checked, and a parsed hit with
+  nothing drawn that faints, is held by Endure or Focus Band, or hits a
+  Substitute is counted apart, unchecked. 3 × 10k games, 0 failures
+  (about 58k unchecked lethal hits each).
+
+**Not migration, now ordinary work:** sampling across worlds (the old
+`Spreads` drew a (tuple, nature) by its count, then a spread;
+`SpreadSampler` is per world); the old "Next" items: known-fraction HP
+changes (Leftovers, Spikes, recoil, Seismic Toss, ...) fed into
+`as_defender`'s chain, which each restart it today; (HP, Def, SpD) cells
+so physical and special hits share the carry; Speed from move order.
+
+**Vestigial, left on the branch:** `parsed_battle.hpp` and
+`check_parsed_battle` (the user's, 2026-10-22: a one-player template, the
+foe's moves written into it, our PP from requests; superseded by "The
+model". Its switch, Baton Pass and PP rules, with Pressure, called moves,
+Mimic, Sketch, Transform, Spite, Leppa and Grudge, are worth reading when
+the public-state tracker gets there); `src/data.h` (a stub);
+`stat_features.hpp` and `tools/features.hpp` (IVs 0 or 31, item-class
+tuples; features get redesigned for the coarse and 2-player models);
+`print_stat_aux`; `docs/feasible_spreads/`; the `check_hit_taken`
+likelihood-zero bug (it lived in the likelihood tables, which weren't
+ported); the old decisions on IVs 0 or 31, product keys, and bounding as if
+no silent item were held.
+
+Of the questions asked 2026-10-22, the user delegated 1 and 2 (2026-10-22:
+"finish the migration ... ping me if it requires a design choice"), so the
+recommendations were taken: the notes are copied, and
+`feasible-spreads-doc` stays as a local archive. `old-main` is deleted (the
+user's, 2026-10-22; its commit c38ccf9 is still in the archive's history).
+
+## Decided
+
+Decisions in the sections above carry their dates. The rest:
+
+- Kept from the old branch: the tracker reads hoenn's binary log through
+  `view.hpp`, and Showdown text is parsed into the same bytes; C++
+  headers; PP as an interval per slot; sleep as attempts while Early Bird
+  is possible.
+- Formats (the user's, 2026-10-21): every gen 3 singles format Showdown
+  has, each setting its banlist; OU, UU, Ubers, RU and NU first; the user
+  supplies the bans. OU's Baton Pass Clause correlates a side's Pokémon
+  and comes later. Hackmons and Custom: every set legal, no clauses.
+
+## Open choices
+
+1. **Requests and the model** (2026-10-22). At 06:06 the user said
+   requests no longer update the model: models summarize public signals,
+   and private information is used with the model only when determinizing
+   (both players' so the actions match, Ataraxos; neither's for IS-MCTS's
+   counterfactual worlds). Later the same day, 1-player models take the
+   split log and the request. Which holds?
+2. **Coarse model in training** (Claude's reading, unconfirmed): earlier
+   the coarse model was for features in training too (2026-10-21); now
+   the 2-player model gives training's features. Does it replace the
+   coarse model there?
+3. (Done in hoenn: `view(p)` and the foe's renumbering are hoenn's
+   `protocol::View`, `view.hpp`.)
+4. Asked 2026-10-21, not yet answered (recommendation first):
+   - Multi-hit moves: keep them as per-hit evidence (the tracker applies a
+     mid-loop burn, Rage, a Substitute break, Focus Band or Endure between
+     hits), or drop them (sound, but loses Bonemerang Marowak).
+   - Beat Up: no spread evidence; store its hits as observations now.
+     Whether unrevealed foe species are modelled is the user's call.
+   - Hidden Power's power has no evidence once its damage is ignored:
+     drop it from the field and let the sampler get it from the IVs.
+   - `ItemObs` leaves `KnockedOff` possible: rule it out as a starting
+     item, or make `ItemObs` the current item.
+   - The spread sampler is `long double` (12 ms to build on full sets,
+     26 µs a sample); `double` is 4-5× faster but `soft(λ)` below about
+     0.004 underflows into full budget only.
+5. Raised 2026-10-21, not decided: a prior from `teams/ou` spreads; a
+   joint item × nature line in `rollout_spreads`; assuming no Choice Band
+   or type item under `Competitive` (see `ban_resolution`).
+6. The moveset questions under "Movesets".
