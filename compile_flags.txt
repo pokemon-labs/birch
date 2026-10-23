@@ -4,3 +4,6 @@
 -Wpedantic
 -Isrc
 -I/home/user/hoenn/src
+-Itools
+-I/usr/include/python3.14
+-I/usr/lib/python3/dist-packages/pybind11/include

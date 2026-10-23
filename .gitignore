@@ -1,1 +1,3 @@
 a.out
+*.so
+__pycache__/

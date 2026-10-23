@@ -15,8 +15,18 @@
 // - `active[0]` for a move request: each move slot's PP, max PP and
 //   whether it's disabled, or one locked entry with no PP (a lock or
 //   Recharge). A disable whose source is hidden (Imprison, Showdown's
-//   'hidden') shows as usable. `trapped` is known trapping, `maybeTrapped`
-//   a trapping ability the player can't see.
+//   'hidden') shows as usable. With a Pokémon to switch to: `trapped` for a
+//   known trap (a trapping move, Ingrain, a lock, and gen 3's Shadow Tag,
+//   which traps openly: mods/gen3/abilities.ts:170), else `maybeTrapped`
+//   when the foe's species has a trapping ability that would hold us, its
+//   true one or not (battle.ts:1726-1757). `maybeDisabled` (and so
+//   `maybeLocked`, pokemon.ts:1121) while the foe's Imprison is up
+//   (moves.ts:9509), whether or not it shares a move.
+//
+// Showdown accepts a choice the request allows, then rejects it with an
+// error and an `update` request when it was hidden-illegal (side.ts:731-760,
+// 985-1000): a switch under a hidden trap, a move under the foe's Imprison.
+// battle_data.hpp emulates that, setting `update`.
 // - `forceSwitch` for a replacement, `wait` while the foe replaces.
 
 #pragma once
@@ -69,6 +79,7 @@ struct RequestData {
 
   uint16_t rqid;
   Kind kind;
+  bool update;   // re-sent after an error, with the rejected choice ruled out
   Active active; // Move_ only
   Pokemon side[6];
   uint8_t size;  // side's Pokémon
@@ -114,10 +125,18 @@ constexpr RequestData request_data(const Battle& battle, Player player, Result r
 
   const ActivePokemon& a = side.active;
   RequestData::Active& act = r.active;
+  bool can_switch = false;
+  for (uint8_t s = 2; s <= 6; s++) {
+    const Pokemon& p = side.get(s);
+    can_switch |= p.species != Species::None && !p.fainted();
+  }
+  const ActivePokemon& f = battle.side(foe(player)).active;
+  act.maybe_disabled = act.maybe_locked = f.volatiles.imprisoned_others;
   if (hoenn::detail::forced(a)) {
     act.locked = true;
-    act.recharge = a.volatiles.recharge;
-    if (!act.recharge) act.moves[0].id = a.locked_move;
+    act.trapped = can_switch;
+    act.recharge = a.volatiles.kind == Volatiles::Kind::Recharge;
+    if (!act.recharge) act.moves[0].id = a.volatiles.locked_move;
     return r;
   }
   // usable_moves without Imprison, which Showdown hides.
@@ -129,8 +148,22 @@ constexpr RequestData request_data(const Battle& battle, Player player, Result r
     if (ms.id == Move::None) continue;
     act.moves[i] = {ms.id, ms.pp, max_pp(ms.id), !(usable & (1 << i))};
   }
-  act.trapped = a.volatiles.trapped() || a.volatiles.rooted;
-  act.maybe_trapped = !act.trapped && hoenn::detail::trapped(battle, player);
+  if (!can_switch) return r;
+  act.trapped = a.volatiles.trapped() || a.volatiles.rooted || f.ability == Ability::ShadowTag;
+  if (act.trapped) return r;
+  // Assumes our type is known (Showdown's knownType), so a type change the
+  // foe hasn't seen isn't modelled.
+  const auto holds = [&](Ability ability) {
+    switch (ability) {
+    case Ability::ShadowTag: return a.ability != Ability::ShadowTag;
+    case Ability::ArenaTrap:
+      return !hoenn::detail::has_type(a, Type::Flying) && a.ability != Ability::Levitate;
+    case Ability::MagnetPull: return hoenn::detail::has_type(a, Type::Steel);
+    default: return false;
+    }
+  };
+  const SpeciesData& sp = get(f.species);
+  act.maybe_trapped = holds(f.ability) || holds(sp.abilities[0]) || holds(sp.abilities[1]);
   return r;
 }
 

@@ -164,10 +164,13 @@ tight under the budget.
 
 - **The log no longer updates the models directly.** Each newline-separated
   message (of `view(p)`'s bytes, or Showdown text parsed into them), and
-  the request, produce a sequence of **Obs**: plain data, one struct per
-  category (item revealed, move used, damage with the percent or the exact
-  HP, ...). Draft categories in `docs/observations.md`.
-- Models update by `model.update(latest_obs, span of previous obs)`. The
+  the request, produce a sequence of **Obs**. An Obs is one raw message
+  (the user's, 2026-10-23): `struct Obs { protocol::ArgType type; uint8_t
+  data[11]; }`, the Writer's bytes zero-padded to the longest message
+  (Switch, Drag), so a rule can look back through the history, which the
+  variable-size bytes can't be walked in. An update is a
+  `std::vector<Obs>` (`split`, `src/obs.hpp`), a log a sequence of them.
+- Models update by `model.update(latest update, span of previous updates)`. The
   span is what lets a rule see what didn't happen (no Leftovers heal) and
   apply evidence retroactively.
 - Obs is the layer between the history (log + request) and the model: one
@@ -186,8 +189,15 @@ tight under the budget.
   how `maybeTrapped` resolves, unchecked); the end has a log and no
   request; a reconnect resends the request. So tie each request to the
   chunk before it.
+- **No Viewer** (the user's, 2026-10-23; replaces 2026-10-22's typed
+  categories per `Viewer`). Showdown's channels differ only in the other
+  side's HP (hp/max becomes percent/100) and its Pressure line being
+  dropped, so the rules read every view the same way and a model takes the
+  HP the message shows (`Bookkeeping` writes it into `hp` and `stats.hp`).
+  Which view it was is the driver's.
 - Open: the name (`Obs` clashes with `ItemObs`, `AbilityObs`, `MoveObs`,
-  which are model state); whether the 2-player model reads Obs too.
+  which are model state); whether the 2-player model reads Obs too; the
+  request's Obs.
 
 ### Observations and beliefs (the user's, 2026-10-20 and 10-21)
 
@@ -312,6 +322,44 @@ Questions for the user, one at a time:
 7. Struggle's tie between a seen move and its slot's PP.
 8. Assist across the party, unrevealed teammates included.
 
+## Training (2026-10-23)
+
+The CPU side is 20-70× faster than one 4090's estimated HistoryNet
+inference (`nn/SIZES.md`, the `bench_server` sweep), so the GPU is the
+bound and everything but the env is Python (the user's).
+
+- **Env** (`src/env.hpp`, bound by `nn/birch_env.cpp`, plain pybind11 +
+  numpy): lockstep self-play, `step(picks)` answers every pending decision
+  and returns the next ones (flat tokens + offsets, requests, hoenn Choice
+  bytes + count, the games that ended). Fixed shards with their own RNGs,
+  so the output doesn't depend on the thread count. A request with one
+  choice is answered in C++ and never reaches the net; its tokens join the
+  player's next decision (the user's).
+- **Input**: each player's `view(p)` (hoenn's `protocol::View`), not the
+  omniscient log, plus the request. A hidden-illegal pick gets Showdown's
+  error and a re-request with `RequestData::update` set, its own token
+  (the user's); the rejected pick stays in the trajectory as an action.
+- **Teams**: team files as every hoenn tool takes them, pooled (the
+  user's); none means truly random teams. **`max_turns`**: a training tie,
+  100 by default (the user's: 100 turns is long for ADV OU).
+- **Policy head** (`nn/policy.py`): q from the active Pokémon's request
+  token; k per choice = key(E[Choice byte] + the target's request token:
+  move slot i, side slot s, nothing for Struggle). The user's idea of
+  learned "move 3" / "switch 2" tokens; the content added so the label
+  isn't blind.
+- **Loop** (`nn/train.py`, `actor.py`, `buffer.py`): stratego's `rl.py`
+  losses and defaults (clipped PPO, KL to the data policy, annealed KL to
+  the magnet, categorical value, λ 0.8 / 0.5, the advantage filter, one
+  epoch, EMA). An iteration plays until K games end; games in progress
+  carry over (Claude's recommendation, accepted). A minibatch is whole
+  trajectories, since a decision's input is its player's game so far; the
+  actor keeps a summary cache per (battle, player). Magnet: half moves,
+  half switches, uniform within, by default; `uniform` as an option
+  (Claude's recommendation, accepted).
+- **Evaluation**: anchors, `random` first, then checkpoints as training
+  gets better (the user's). Cross-play between parameter-search runs comes
+  later (the user's plan).
+
 ## Search
 
 - **Ataraxos**: many sampled worlds, a short rollout per (choice, world),
@@ -387,13 +435,8 @@ Questions for the user, one at a time:
   1401 diverged (item 762 of 882, ability 89 of 250, move 550 of 868);
   the top causes are a move used, Leftovers, damage, P1's choices
   (Arena Trap), Natural Cure.
-  **Obs check** (the user's, 2026-10-22): wherever A's and B's `view(p)`
-  (or requests) differ, their Obs sequences must differ too; equal Obs on
-  different views means a missing category or field. Order: build the Obs
-  categories and their extraction, extend the test to check them, then have
-  the Obs update the models and check the models. The check only measures
-  distinguishing power, so an Obs that carries the raw message would pass
-  trivially; Obs must stay semantic.
+  (The 2026-10-22 Obs check, equal Obs on different views, is dropped: with
+  raw Obs it holds by construction. 2026-10-23.)
 
 ## Status
 
@@ -409,9 +452,22 @@ Built and checked on this branch (nothing for the tracker yet):
 - `ItemObs`, `AbilityObs`, `MoveObs`, `learnsets.hpp`, `teambuilder.hpp`
   (0 mismatches against the client's moveIsNotUseless): `check_obs`,
   `check_move_obs`.
+- `src/obs.hpp` (raw Obs) and `src/bookkeeping.hpp` over them (2026-10-23,
+  draft). No checker in the repo yet; a scratch check fed the omniscient
+  log and both views into Bookkeeping and compared some public fields with
+  the true battle: 20,000 games seed 2, only `taunt` (20) and Durations
+  `encore` (2) differ, the same in every view, and the state is
+  byte-identical to the old typed Bookkeeping's on the omniscient log.
 - `rollout_spreads`, `ban_resolution` (2000 games × 2 seeds, 0 failures;
   without Choice Band and type items, the Atk range over every world goes
   from 86 to 30 wide), `check_divergence` ("Testing").
+- Training (2026-10-23, "Training"): `nn/test_env.py` (choices, offsets,
+  game ids, thread-count independence, the turn cap; random and OU teams)
+  and `nn/test_train.py` (the learner reproduces the actor's log-probs and
+  values exactly through cache wraps and carried-over games; returns match
+  a plain loop), both pass. A tiny-net CPU run on the OU teams runs end to
+  end; nothing learned yet. Not tried: GPU (bf16, compile), real speed,
+  DDP, resume.
 
 CI (`.github/workflows/test.yml`, the user's, 2026-10-22): builds
 `check_text_parser` with g++-14 against pokemon-labs/hoenn at
@@ -419,10 +475,10 @@ CI (`.github/workflows/test.yml`, the user's, 2026-10-22): builds
 pin after the checkers pass against a newer hoenn. Birch has no remote yet,
 so it runs once the repo is on GitHub.
 
-Next (the user's, 2026-10-22): define the Obs types in
-`check_divergence` ("Obs", and "Obs check" under "Testing"), starting
-from the categories in `docs/observations.md`; the Obs come before the
-models. Then feed `as_defender` into `rollout_spreads` and
+Next for training: a short default-size run on a rented 4090 (bf16, speed,
+whether anything learns).
+
+Next for the model (the user's, 2026-10-22; the Obs step done 2026-10-23 as raw Obs): feed `as_defender` into `rollout_spreads` and
 `ban_resolution`; then the tracker, public state included, with the public-state comparison
 and the divergence test as guides (rules for the divergences from the
 top; stats last, the user's, 2026-10-21).

@@ -1,0 +1,303 @@
+"""Ataraxos self-play training (draft, 2026-10-23) over birch_env.
+
+    ~/oak/.venv/bin/python nn/train.py --run runs/x [--key value ...] TEAM_FILE ...
+
+The recipe is ~/stratego's pyengine/core/rl.py (docs/ataraxos-context.md):
+clipped PPO, a reverse KL to the data policy, an annealed reverse KL to a
+magnet, a categorical (loss, tie, win) value, terminal rewards, separate
+lambdas for returns and advantages, the advantage filter, one epoch, an EMA
+of the weights. The differences are the data's (nn/buffer.py): an
+iteration plays until `games_per_iter` games end, and a minibatch is whole
+trajectories, since a decision's input is its player's game so far.
+
+Every Config field is a flag (`--gae_lambda 0.5`); a list takes several
+comma-separated values (`--anchors random,runs/a/ckpt100.pt`), so the
+team files can follow as positional arguments. The run directory gets
+config.json, log.jsonl (one line per iteration) and ckpt{it}.pt.
+"""
+
+import argparse
+import dataclasses
+import json
+import math
+import os
+import sys
+import time
+from dataclasses import dataclass, field
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import birch_env  # noqa: E402
+from actor import Actor, evaluate  # noqa: E402
+from buffer import Buffer, minibatches, returns_and_advantages  # noqa: E402
+from policy import CHOICES, Policy, PolicyConfig, pad_chunks  # noqa: E402
+
+SIZES = {
+    "default": PolicyConfig(),
+    # for smoke tests on a CPU
+    "tiny": PolicyConfig(d=64, depth=2, heads=4, ff=128, field_d=16, update_depth=1),
+}
+
+
+@dataclass
+class Config:
+    run: str = "runs/default"
+    teams: list = field(default_factory=list)  # team files; none: truly random teams
+    size: str = "default"
+    # env
+    battles: int = 1024
+    threads: int = 8
+    seed: int = 1
+    max_turns: int = 100  # the training tie (the user's, 2026-10-23: 100 is long for ADV OU)
+    # iteration
+    iters: int = 10**9
+    games_per_iter: int = 2048
+    minibatch: int = 512  # kept decisions per gradient step
+    # Ataraxos (stratego's RLConfig defaults)
+    clip_range: float = 0.2
+    td_lambda: float = 0.8
+    gae_lambda: float = 0.5
+    vf_coef: float = 1.0
+    policy_coef: float = 1.0
+    kl_coef: float = 0.1
+    temperature_coef: float = 0.05
+    temperature_decay: float = 0.3
+    temperature_ceil: float = 0.1
+    temperature_floor: float = 0.001
+    lr_coef: float = 0.5
+    lr_decay: float = 1.1
+    lr_ceil: float = 1e-4
+    lr_floor: float = 5e-6
+    weight_decay: float = 0.0
+    max_grad_norm: float = 0.267
+    adv_filt_rate: float = 0.75
+    adv_filt_thresh: float = 0.01
+    ema_decay: float = 0.999
+    # "attack_switch": half on moves, half on switches, uniform within (the
+    # default, 2026-10-23); "uniform": uniform over the legal choices
+    magnet: str = "attack_switch"
+    # evaluation: "random" or checkpoint paths
+    anchors: list = field(default_factory=lambda: ["random"])
+    eval_every: int = 50
+    eval_battles: int = 512
+    save_every: int = 100
+    device: str = "cuda" if torch.cuda.is_available() else "cpu"
+    compile: bool = False
+
+
+def power_schedule(coef, step, decay, ceil, floor):
+    return min(max(coef / (step + 1) ** decay, floor), ceil)
+
+
+def magnet(choices: torch.Tensor, legal: torch.Tensor, kind: str) -> torch.Tensor:
+    """The magnet's log-probs [B, CHOICES] (-inf off the legal ones)."""
+    legal_f = legal.float()
+    if kind == "uniform":
+        p = legal_f / legal_f.sum(-1, keepdim=True)
+    elif kind == "attack_switch":
+        move = ((choices & 3) == 1) & legal
+        swap = legal & ~move
+        nm, ns = move.sum(-1, keepdim=True), swap.sum(-1, keepdim=True)
+        groups = (nm > 0).float() + (ns > 0).float()
+        p = (move.float() / nm.clamp(min=1) + swap.float() / ns.clamp(min=1)) / groups
+    else:
+        raise ValueError(kind)
+    return torch.log(p).masked_fill(~legal, -1e9)
+
+
+class Learner:
+    def __init__(self, cfg: Config):
+        self.cfg = cfg
+        self.dev = torch.device(cfg.device)
+        self.net = Policy(SIZES[cfg.size]).to(self.dev)
+        self.ema = Policy(SIZES[cfg.size]).to(self.dev).eval()
+        self.ema.load_state_dict(self.net.state_dict())
+        for p in self.ema.parameters():
+            p.requires_grad_(False)
+        self.optim = torch.optim.AdamW(self.net.parameters(), lr=cfg.lr_ceil, weight_decay=cfg.weight_decay)
+        self.fwd = torch.compile(self.net) if cfg.compile else self.net
+        self.it = 0
+
+    def train(self, data, rng):
+        cfg, dev = self.cfg, self.dev
+        stats = {}
+        ret, adv = returns_and_advantages(data, cfg.td_lambda, cfg.gae_lambda)
+        threshold = max(float(adv.abs().quantile(cfg.adv_filt_rate)) if len(adv) < 2**24 else
+                        float(adv.abs()[torch.randperm(len(adv))[:2**24]].quantile(cfg.adv_filt_rate)),
+                        cfg.adv_filt_thresh)
+        keep = (adv.abs() >= threshold).numpy()
+        lr = power_schedule(cfg.lr_coef, self.it, cfg.lr_decay, cfg.lr_ceil, cfg.lr_floor)
+        temperature = power_schedule(cfg.temperature_coef, self.it, cfg.temperature_decay,
+                                     cfg.temperature_ceil, cfg.temperature_floor)
+        for g in self.optim.param_groups:
+            g["lr"] = lr
+        stats.update(lr=lr, temperature=temperature, adv_threshold=threshold,
+                     decisions=len(adv), kept=int(keep.sum()))
+        sums = {}
+        steps = 0
+        self.net.train()
+        for group in minibatches(data, keep, cfg.minibatch, rng):
+            out = self.step(data, group, keep, ret, adv, temperature)
+            for k, v in out.items():
+                sums[k] = sums.get(k, 0.0) + v
+            steps += 1
+        self.it += 1
+        with torch.no_grad():
+            for e, p in zip(self.ema.parameters(), self.net.parameters()):
+                e.mul_(cfg.ema_decay).add_(p.detach(), alpha=1 - cfg.ema_decay)
+        stats.update({k: v / max(1, steps) for k, v in sums.items()}, grad_steps=steps)
+        return stats
+
+    def forward(self, data, group, keep):
+        """The net on trajectories `group`: every decision's summary, then
+        the kept decisions' logits and value logits. Returns (ids [K] of the
+        kept decisions in `data`, logits [K, CHOICES], value [K, 3],
+        choices [K, CHOICES], n [K]), the tensors on the device."""
+        dev, net = self.dev, self.fwd
+        M = self.net.c.max_updates
+        start, length = data.start[group], data.length[group]
+        ids = np.concatenate([np.arange(s, s + l) for s, l in zip(start, length)])
+        local_start = np.r_[0, np.cumsum(length)[:-1]]
+        pos = np.arange(len(ids)) - np.repeat(local_start, length)
+        k = np.flatnonzero(keep[ids])  # kept decisions, local indices
+
+        off = data.offsets
+        lengths = off[ids + 1] - off[ids]
+        tok_idx = np.repeat(off[ids] - np.r_[0, np.cumsum(lengths)[:-1]], lengths) + np.arange(lengths.sum())
+        tokens = torch.from_numpy(data.tokens[tok_idx])
+        offsets = torch.from_numpy(np.r_[0, np.cumsum(lengths)].astype(np.int64))
+        lines = pad_chunks(tokens, offsets, self.net.c.max_lines).to(dev)
+        request = torch.from_numpy(data.request[ids]).to(dev)
+        choices = torch.from_numpy(data.choices[ids]).to(dev)
+        n = torch.from_numpy(data.n[ids]).to(dev)
+
+        with torch.autocast(dev.type, dtype=torch.bfloat16, enabled=dev.type == "cuda"):
+            summaries = self.net.summarize(lines, request)  # every decision of the group
+            cnt = torch.from_numpy(np.minimum(pos[k] + 1, M)).to(dev)
+            U = int(cnt.max())
+            hist_idx = torch.from_numpy(k[:, None] - U + 1 + np.arange(U)).to(dev)
+            hist = summaries[hist_idx.clamp(min=0)]
+            kk = torch.from_numpy(k).to(dev)
+            logits, value = net(hist, cnt, request[kk], choices[kk], n[kk], lines[kk])
+        return ids[k], logits, value, choices[kk], n[kk]
+
+    def step(self, data, group, keep, ret, adv, temperature):
+        cfg, dev = self.cfg, self.dev
+        ids, logits, value, choices, n = self.forward(data, group, keep)
+        legal = torch.arange(CHOICES, device=dev)[None] < n[:, None]
+        logp = torch.log_softmax(logits.float().masked_fill(~legal, -1e9), -1)
+        p = logp.exp() * legal
+        old = torch.from_numpy(data.logp[ids]).to(dev).clamp(min=-1e9).masked_fill(~legal, -1e9)
+        a = torch.from_numpy(data.pick[ids].astype(np.int64)).to(dev)[:, None]
+        A = adv[torch.from_numpy(ids)].to(dev)
+        R = ret[torch.from_numpy(ids)].to(dev)
+
+        ratio = torch.exp(logp.gather(1, a)[:, 0] - old.gather(1, a)[:, 0])
+        clipped = torch.clamp(ratio, 1 - cfg.clip_range, 1 + cfg.clip_range)
+        policy_loss = -torch.min(A * ratio, A * clipped).mean()
+        kl_data = (p * (logp - old)).sum(-1).mean()
+        kl_magnet = (p * (logp - magnet(choices, legal, cfg.magnet))).sum(-1).mean()
+        log_v = torch.log_softmax(value.float(), -1)
+        value_loss = -(R * log_v).sum(-1).mean()
+        loss = (cfg.policy_coef * policy_loss + temperature * kl_magnet + cfg.vf_coef * value_loss
+                + cfg.kl_coef * kl_data)
+
+        self.optim.zero_grad(set_to_none=True)
+        loss.backward()
+        grad_norm = torch.nn.utils.clip_grad_norm_(self.net.parameters(), cfg.max_grad_norm)
+        self.optim.step()
+        entropy = -(p * logp).sum(-1).mean()
+        return dict(loss=loss.item(), policy_loss=policy_loss.item(), value_loss=value_loss.item(),
+                    kl_data=kl_data.item(), kl_magnet=kl_magnet.item(), entropy=entropy.item(),
+                    clip_frac=((ratio - 1).abs() > cfg.clip_range).float().mean().item(),
+                    grad_norm=grad_norm.item())
+
+    def save(self, path):
+        torch.save(dict(net=self.net.state_dict(), ema=self.ema.state_dict(), optim=self.optim.state_dict(),
+                        it=self.it, config=dataclasses.asdict(self.cfg)), path)
+
+
+def load_policy(path, device):
+    """A checkpoint's EMA weights, as an anchor."""
+    ck = torch.load(path, map_location=device, weights_only=False)
+    net = Policy(SIZES[ck["config"]["size"]]).to(device).eval()
+    net.load_state_dict(ck["ema"])
+    return net
+
+
+def parse(argv) -> Config:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    for f in dataclasses.fields(Config):
+        default = f.default if f.default is not dataclasses.MISSING else f.default_factory()
+        if f.name == "teams":
+            ap.add_argument("teams", nargs="*")
+        elif isinstance(default, list):
+            ap.add_argument(f"--{f.name}", type=lambda s: [x for x in s.split(",") if x], default=default)
+        elif isinstance(default, bool):
+            ap.add_argument(f"--{f.name}", type=lambda s: s.lower() in ("1", "true", "yes"), default=default)
+        else:
+            ap.add_argument(f"--{f.name}", type=type(default), default=default)
+    return Config(**vars(ap.parse_args(argv)))
+
+
+def main(argv=None):
+    cfg = parse(argv)
+    os.makedirs(cfg.run, exist_ok=True)
+    with open(os.path.join(cfg.run, "config.json"), "w") as f:
+        json.dump(dataclasses.asdict(cfg), f, indent=1)
+    torch.manual_seed(cfg.seed)
+    rng = np.random.default_rng(cfg.seed)
+
+    def env_factory(battles, seed=cfg.seed):
+        return birch_env.SelfPlay(battles, seed, teams=cfg.teams, max_turns=cfg.max_turns, threads=cfg.threads)
+
+    learner = Learner(cfg)
+    print(f"{sum(p.numel() for p in learner.net.parameters()) / 1e6:.2f}M params on {cfg.device}")
+    env = env_factory(cfg.battles)
+    actor = Actor(learner.net, cfg.battles, cfg.device)
+    buffer = Buffer(learner.net.c.max_lines)
+    obs = env.reset()
+    log = open(os.path.join(cfg.run, "log.jsonl"), "a")
+    anchors = {a: (None if a == "random" else load_policy(a, cfg.device)) for a in cfg.anchors}
+
+    while learner.it < cfg.iters:
+        t0 = time.perf_counter()
+        decisions = 0
+        learner.net.eval()
+        while buffer.games() < cfg.games_per_iter:
+            picks, logp, value = actor.act(obs)
+            buffer.add(obs, picks, logp, value)
+            decisions += len(picks)
+            obs = env.step(picks)
+            buffer.end(obs)
+        t1 = time.perf_counter()
+        data = buffer.take()
+        stats = learner.train(data, rng)
+        t2 = time.perf_counter()
+        r = data.reward[::1]
+        stats.update(it=learner.it, games=len(data.length) // 2, act_decisions=decisions,
+                     decisions_per_s=decisions / (t1 - t0), act_s=t1 - t0, train_s=t2 - t1,
+                     mean_length=float(data.length.mean()), ties=float((r == 0).mean()),
+                     **{f"env_{k}": v for k, v in env.stats.items()})
+        if learner.it % cfg.eval_every == 0:
+            for name, opp in anchors.items():
+                w, t, l = evaluate(lambda b: env_factory(b, cfg.seed + 10**6 + learner.it), learner.ema, opp,
+                                   cfg.eval_battles, cfg.device, cfg.seed + learner.it)
+                stats[f"eval/{os.path.basename(name)}"] = (w + t / 2) / max(1, w + t + l)
+                stats[f"eval/{os.path.basename(name)}_wtl"] = [w, t, l]
+        if learner.it % cfg.save_every == 0:
+            learner.save(os.path.join(cfg.run, f"ckpt{learner.it}.pt"))
+        log.write(json.dumps(stats) + "\n")
+        log.flush()
+        keys = ("it", "games", "decisions_per_s", "train_s", "loss", "value_loss", "entropy", "kl_data",
+                "clip_frac", "kept", "mean_length", "ties")
+        print(" ".join(f"{k}={stats[k]:.4g}" if isinstance(stats.get(k), float) else f"{k}={stats.get(k)}"
+                       for k in keys) + "".join(f" {k}={v:.3f}" for k, v in stats.items()
+                                               if k.startswith("eval/") and isinstance(v, float)), flush=True)
+
+
+if __name__ == "__main__":
+    main()
