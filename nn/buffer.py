@@ -165,3 +165,25 @@ def minibatches(data: Data, keep: np.ndarray, size: int, rng):
             group, count = [], 0
     if group:
         yield np.array(group)
+
+
+def split(data: Data, group: np.ndarray, keep: np.ndarray, size: int) -> list:
+    """A minibatch's trajectories `group`, in order, cut into micro-batches
+    of whole trajectories with about `size` kept decisions each (one
+    trajectory with more is its own); `size` 0 keeps the group whole.
+    Every micro-batch has a kept decision."""
+    if size <= 0:
+        return [group]
+    kept = np.add.reduceat(keep.astype(np.int64), data.start)[group]
+    out, part, count = [], [], 0
+    for g, k in zip(group.tolist(), kept.tolist()):
+        if k == 0:
+            continue
+        part.append(g)
+        count += k
+        if count >= size:
+            out.append(np.array(part))
+            part, count = [], 0
+    if part:
+        out.append(np.array(part))
+    return out

@@ -69,10 +69,11 @@ with the date and "measured, 4090".
    decisions summarized per step. On CPU in fp32, 86 decisions took
    +0.72 GB and memory grew faster than linear (*est.*), so 512 may or may
    not fit in 24 GB. Pick the largest that leaves ~20% headroom.
-   If 512 doesn't fit, the fix is a design choice for the user
-   (summarize only the history the kept decisions need; gradient
-   accumulation; activation checkpointing), not something to change on
-   the clock. Run with what fits.
+   If 512 doesn't fit, `--microbatch` (the largest that fits) keeps
+   `--minibatch` as the step's size by accumulating gradients
+   (2026-10-24). The other fixes (summarize only the history the kept
+   decisions need; activation checkpointing) are design choices for the
+   user, not something to change on the clock.
 2. **Actor throughput** against `battles` (256, 1024, 4096, 8192) and
    threads (4, 8, 12): decisions/s, GPU utilization. Compare with the
    57k *est.*

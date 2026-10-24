@@ -47,6 +47,25 @@ def plain_returns(data, td_lambda, gae_lambda):
     return np.concatenate(out_r), np.concatenate(out_a)
 
 
+def accumulation_gap(learner, data, ret, adv, rng):
+    """One pass over a group of trajectories against micro-batches of it
+    (train.split), a random half of the decisions kept: the largest gap
+    between the two gradients, relative to the one pass's largest entry."""
+    keep = rng.random(len(data.n)) < 0.5
+    group = rng.permutation(len(data.length))[:16]
+    micros = train.split(data, group, keep, 5)
+    assert len(micros) > 1
+    kept = np.add.reduceat(keep.astype(np.int64), data.start)
+    assert sorted(np.concatenate(micros).tolist()) == sorted(g for g in group.tolist() if kept[g])
+    grads = []
+    for parts in ([group], micros):
+        learner.gradients(data, parts, keep, ret, adv, 0.05)
+        grads.append(torch.cat([p.grad.flatten() for p in learner.net.parameters() if p.grad is not None]))
+    learner.optim.zero_grad(set_to_none=True)
+    assert grads[0].shape == grads[1].shape
+    return ((grads[0] - grads[1]).abs().max() / grads[0].abs().max()).item()
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--games", type=int, default=200)
@@ -68,7 +87,7 @@ def main():
     actor = Actor(learner.net, args.battles, args.device, amp=args.amp)
     buffer = Buffer(learner.net.c.max_lines)
     obs = env.reset()
-    worst_p = worst_v = 0.0
+    worst_p = worst_v = worst_g = 0.0
     total = 0
     for take in range(args.takes):
         while buffer.games() < args.games:
@@ -94,16 +113,18 @@ def main():
         pr, pa = plain_returns(data, cfg.td_lambda, cfg.gae_lambda)
         assert np.allclose(r.numpy(), pr, atol=1e-5) and np.allclose(a.numpy(), pa, atol=1e-5)
         assert ((r >= -1e-6) & (r <= 1 + 1e-6)).all()
+        worst_g = max(worst_g, accumulation_gap(learner, data, r, a, np.random.default_rng(take)))
         total += len(data.n)
         long = int((data.length > args.max_updates).sum())
         print(f"take {take}: {len(data.length)} trajectories, {len(data.n)} decisions "
               f"({long} trajectories past max_updates), {buffer.size} carried over")
-    gaps = f"learner vs actor: log-probs {worst_p:.2e}, values {worst_v:.2e}"
+    gaps = (f"learner vs actor: log-probs {worst_p:.2e}, values {worst_v:.2e}; "
+            f"accumulated vs one-pass gradients {worst_g:.2e} (relative)")
     if args.amp:
         print(f"bf16 (not checked): {total} decisions; {gaps}")
         return
     print(f"ok: {total} decisions on {args.device}; {gaps}")
-    assert worst_p < 1e-4 and worst_v < 1e-4
+    assert worst_p < 1e-4 and worst_v < 1e-4 and worst_g < 1e-4
 
 
 if __name__ == "__main__":

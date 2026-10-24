@@ -48,7 +48,7 @@ import torch.nn.functional as F
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import birch_env  # noqa: E402
 from actor import Actor, evaluate  # noqa: E402
-from buffer import Buffer, minibatches, returns_and_advantages  # noqa: E402
+from buffer import Buffer, minibatches, returns_and_advantages, split  # noqa: E402
 from policy import CHOICES, Policy, PolicyConfig, pad_chunks  # noqa: E402
 import teams  # noqa: E402
 
@@ -76,6 +76,9 @@ class Config:
     iters: int = 10**9
     games_per_iter: int = 2048
     minibatch: int = 512  # kept decisions per gradient step
+    # kept decisions per forward/backward pass, the gradients accumulated over a
+    # minibatch's passes (the user's go-ahead, 2026-10-24); 0: one pass
+    microbatch: int = 0
     # Ataraxos (stratego's RLConfig defaults)
     clip_range: float = 0.2
     td_lambda: float = 0.8
@@ -162,7 +165,7 @@ class Learner:
         steps = 0
         self.net.train()
         for group in minibatches(data, keep, cfg.minibatch, rng):
-            out = self.step(data, group, keep, ret, adv, temperature)
+            out = self.step(data, split(data, group, keep, cfg.microbatch), keep, ret, adv, temperature)
             for k, v in out.items():
                 sums[k] = sums.get(k, 0.0) + v
             steps += 1
@@ -206,7 +209,33 @@ class Learner:
             logits, value = net(hist, cnt, request[kk], choices[kk], n[kk], lines[kk])
         return ids[k], logits, value, choices[kk], n[kk]
 
-    def step(self, data, group, keep, ret, adv, temperature):
+    def step(self, data, micros, keep, ret, adv, temperature):
+        """One optimizer step over a minibatch given as micro-batches
+        (`split`)."""
+        out = self.gradients(data, micros, keep, ret, adv, temperature)
+        grad_norm = torch.nn.utils.clip_grad_norm_(self.net.parameters(), self.cfg.max_grad_norm)
+        self.optim.step()
+        return dict(out, grad_norm=grad_norm.item())
+
+    def gradients(self, data, micros, keep, ret, adv, temperature):
+        """The minibatch's gradients in .grad, accumulated over its
+        micro-batches: each pass's losses are means over its kept decisions,
+        weighted by its share of them, so the sum is the mean over the
+        minibatch, as one pass over it would give. Returns the stats, means
+        over the minibatch's kept decisions."""
+        self.optim.zero_grad(set_to_none=True)
+        counts = [int(keep[np.concatenate([np.arange(s, s + l) for s, l in
+                                           zip(data.start[g], data.length[g])])].sum()) for g in micros]
+        total = sum(counts)
+        sums = {}
+        for g, k in zip(micros, counts):
+            loss, out = self.loss(data, g, keep, ret, adv, temperature)
+            (loss * (k / total)).backward()
+            for key, v in out.items():
+                sums[key] = sums.get(key, 0.0) + v * k / total
+        return sums
+
+    def loss(self, data, group, keep, ret, adv, temperature):
         cfg, dev = self.cfg, self.dev
         ids, logits, value, choices, n = self.forward(data, group, keep)
         legal = torch.arange(CHOICES, device=dev)[None] < n[:, None]
@@ -225,16 +254,10 @@ class Learner:
         value_loss = F.binary_cross_entropy_with_logits(value.float(), R)
         loss = (cfg.policy_coef * policy_loss + temperature * kl_magnet + cfg.vf_coef * value_loss
                 + cfg.kl_coef * kl_data)
-
-        self.optim.zero_grad(set_to_none=True)
-        loss.backward()
-        grad_norm = torch.nn.utils.clip_grad_norm_(self.net.parameters(), cfg.max_grad_norm)
-        self.optim.step()
         entropy = -(p * logp).sum(-1).mean()
-        return dict(loss=loss.item(), policy_loss=policy_loss.item(), value_loss=value_loss.item(),
-                    kl_data=kl_data.item(), kl_magnet=kl_magnet.item(), entropy=entropy.item(),
-                    clip_frac=((ratio - 1).abs() > cfg.clip_range).float().mean().item(),
-                    grad_norm=grad_norm.item())
+        return loss, dict(loss=loss.item(), policy_loss=policy_loss.item(), value_loss=value_loss.item(),
+                          kl_data=kl_data.item(), kl_magnet=kl_magnet.item(), entropy=entropy.item(),
+                          clip_frac=((ratio - 1).abs() > cfg.clip_range).float().mean().item())
 
     def save(self, path, exp3=None, rng=None, team_counts=None):
         """Written to a temporary file and renamed, so a sync never copies

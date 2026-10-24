@@ -364,7 +364,10 @@ bound and everything but the env is Python (the user's).
   epoch, EMA). An iteration plays until K games end; games in progress
   carry over (Claude's recommendation, accepted). A minibatch is whole
   trajectories, since a decision's input is its player's game so far; the
-  actor keeps a summary cache per (battle, player). Magnet: half moves,
+  actor keeps a summary cache per (battle, player). `--microbatch` splits
+  a minibatch into passes of whole trajectories and accumulates their
+  gradients, weighted by kept decisions, for one optimizer step (the
+  user's go-ahead, 2026-10-24; `test_train` checks it against one pass). Magnet: half moves,
   half switches, uniform within, by default; `uniform` as an option
   (Claude's recommendation, accepted).
 - **Evaluation**: anchors, `random` first, then checkpoints as training
