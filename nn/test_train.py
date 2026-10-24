@@ -1,6 +1,10 @@
-"""Checks the data path of nn/train.py on a CPU, in float32:
+"""Checks the data path of nn/train.py, in float32:
 
-    ~/oak/.venv/bin/python nn/test_train.py [--games N] [--max_updates M] [TEAM_FILE ...]
+    ~/oak/.venv/bin/python nn/test_train.py [--device cuda] [--amp] [--games N] [--max_updates M] [TEAM_FILE ...]
+
+On CUDA it runs float32 too (actor and learner with amp off), so the check
+stays exact. `--amp` turns bf16 autocast on and only reports the gaps, for
+measuring bf16's error against float32; it asserts nothing about them.
 
 - the learner, on the stored trajectories, gives every decision the
   log-probs and value the actor gave it (the summary cache, its wrap past
@@ -28,20 +32,19 @@ import train  # noqa: E402
 
 def plain_returns(data, td_lambda, gae_lambda):
     out_r, out_a = [], []
-    o = np.array([-1.0, 0.0, 1.0])
     for s, l, r in zip(data.start, data.length, data.reward):
-        v = torch.softmax(torch.from_numpy(data.value[s:s + l]).double(), -1).numpy()
-        target = np.vstack([v[1:], np.eye(3)[r + 1]])
+        v = torch.sigmoid(torch.from_numpy(data.value[s:s + l]).double()).numpy()
+        target = np.r_[v[1:], (r + 1) / 2]
         delta = target - v
-        ret, adv = np.zeros_like(v), np.zeros(l)
-        acc, sacc = np.zeros(3), 0.0
+        ret, adv = np.zeros(l), np.zeros(l)
+        acc, sacc = 0.0, 0.0
         for t in range(l - 1, -1, -1):
             acc = delta[t] + td_lambda * acc
-            sacc = delta[t] @ o + gae_lambda * sacc
+            sacc = 2 * delta[t] + gae_lambda * sacc
             ret[t], adv[t] = acc + v[t], sacc
         out_r.append(ret)
         out_a.append(adv)
-    return np.vstack(out_r), np.concatenate(out_a)
+    return np.concatenate(out_r), np.concatenate(out_a)
 
 
 def main():
@@ -51,16 +54,18 @@ def main():
     ap.add_argument("--max_updates", type=int, default=8)
     ap.add_argument("--max_lines", type=int, default=6)
     ap.add_argument("--takes", type=int, default=3)
+    ap.add_argument("--device", default="cpu")
+    ap.add_argument("--amp", action="store_true")
     ap.add_argument("teams", nargs="*")
     args = ap.parse_args()
     torch.manual_seed(0)
     train.SIZES["test"] = PolicyConfig(d=32, depth=2, heads=4, ff=64, field_d=8, update_depth=1,
                                        max_updates=args.max_updates, max_lines=args.max_lines)
-    cfg = train.Config(size="test", device="cpu", battles=args.battles, teams=args.teams)
+    cfg = train.Config(size="test", device=args.device, battles=args.battles, teams=args.teams, amp=args.amp)
     learner = train.Learner(cfg)
     learner.net.eval()
     env = birch_env.SelfPlay(args.battles, 3, teams=args.teams, max_turns=100, threads=4)
-    actor = Actor(learner.net, args.battles, "cpu")
+    actor = Actor(learner.net, args.battles, args.device, amp=args.amp)
     buffer = Buffer(learner.net.c.max_lines)
     obs = env.reset()
     worst_p = worst_v = 0.0
@@ -77,6 +82,7 @@ def main():
         with torch.no_grad():
             for group in np.array_split(np.arange(len(data.length)), max(1, len(data.length) // 16)):
                 ids, logits, value, choices, n = learner.forward(data, group, keep)
+                logits, value, choices, n = logits.cpu(), value.float().cpu(), choices.cpu(), n.cpu()
                 legal = torch.arange(CHOICES)[None] < n[:, None]
                 logp = torch.log_softmax(logits.float(), -1)
                 old = torch.from_numpy(data.logp[ids])
@@ -87,12 +93,16 @@ def main():
         r, a = returns_and_advantages(data, cfg.td_lambda, cfg.gae_lambda)
         pr, pa = plain_returns(data, cfg.td_lambda, cfg.gae_lambda)
         assert np.allclose(r.numpy(), pr, atol=1e-5) and np.allclose(a.numpy(), pa, atol=1e-5)
-        assert np.allclose(r.sum(-1).numpy(), 1, atol=1e-5)
+        assert ((r >= -1e-6) & (r <= 1 + 1e-6)).all()
         total += len(data.n)
         long = int((data.length > args.max_updates).sum())
         print(f"take {take}: {len(data.length)} trajectories, {len(data.n)} decisions "
               f"({long} trajectories past max_updates), {buffer.size} carried over")
-    print(f"ok: {total} decisions; learner vs actor: log-probs {worst_p:.2e}, values {worst_v:.2e}")
+    gaps = f"learner vs actor: log-probs {worst_p:.2e}, values {worst_v:.2e}"
+    if args.amp:
+        print(f"bf16 (not checked): {total} decisions; {gaps}")
+        return
+    print(f"ok: {total} decisions on {args.device}; {gaps}")
     assert worst_p < 1e-4 and worst_v < 1e-4
 
 

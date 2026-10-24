@@ -4,16 +4,31 @@
 
 The recipe is ~/stratego's pyengine/core/rl.py (docs/ataraxos-context.md):
 clipped PPO, a reverse KL to the data policy, an annealed reverse KL to a
-magnet, a categorical (loss, tie, win) value, terminal rewards, separate
-lambdas for returns and advantages, the advantage filter, one epoch, an EMA
-of the weights. The differences are the data's (nn/buffer.py): an
-iteration plays until `games_per_iter` games end, and a minibatch is whole
-trajectories, since a decision's input is its player's game so far.
+magnet, terminal rewards, separate lambdas for returns and advantages, the
+advantage filter, one epoch, an EMA of the weights. The differences:
+  - the data's (nn/buffer.py): an iteration plays until `games_per_iter`
+    games end, and a minibatch is whole trajectories, since a decision's
+    input is its player's game so far;
+  - the value is one logit trained by BCE, P(win) with a tie worth 1/2, in
+    place of the categorical (loss, tie, win) (the user's, 2026-10-23: ties
+    are rare);
+  - the setup network is Exp3 over the team pool (nn/teams.py; the user's,
+    2026-10-23), its draws counted as the Nash estimate.
 
 Every Config field is a flag (`--gae_lambda 0.5`); a list takes several
 comma-separated values (`--anchors random,runs/a/ckpt100.pt`), so the
 team files can follow as positional arguments. The run directory gets
-config.json, log.jsonl (one line per iteration) and ckpt{it}.pt.
+config.json, log.jsonl (one line per iteration), ckpt{it}.pt and, with a
+pool, teams{it}.npz (Exp3's log-weights and p, the draw counts, the names).
+
+`--resume latest` (the run's newest checkpoint) or `--resume PATH` carries on
+from a checkpoint: weights, EMA, optimizer, iteration, Exp3, the draw counts
+and the RNGs. The games in progress at the save are dropped (the user's,
+2026-10-23), and the env restarts from a seed drawn from (seed, iteration).
+The flags are this invocation's, so anchors or eval settings can change; the
+net's size can't. Each resume writes config_resume{it}.json, and log.jsonl
+gets a {"resume": it} line, after which a resumed iteration's line replaces
+any earlier one with the same `it`.
 """
 
 import argparse
@@ -21,6 +36,7 @@ import dataclasses
 import json
 import math
 import os
+import re
 import sys
 import time
 from dataclasses import dataclass, field
@@ -34,6 +50,7 @@ import birch_env  # noqa: E402
 from actor import Actor, evaluate  # noqa: E402
 from buffer import Buffer, minibatches, returns_and_advantages  # noqa: E402
 from policy import CHOICES, Policy, PolicyConfig, pad_chunks  # noqa: E402
+import teams  # noqa: E402
 
 SIZES = {
     "default": PolicyConfig(),
@@ -52,6 +69,9 @@ class Config:
     threads: int = 8
     seed: int = 1
     max_turns: int = 100  # the training tie (the user's, 2026-10-23: 100 is long for ADV OU)
+    # Exp3 over the team pool: uniform exploration, and the step size (0: gamma / pool size)
+    team_gamma: float = 0.1
+    team_eta: float = 0.0
     # iteration
     iters: int = 10**9
     games_per_iter: int = 2048
@@ -84,8 +104,10 @@ class Config:
     eval_every: int = 50
     eval_battles: int = 512
     save_every: int = 100
+    resume: str = ""  # "latest" or a checkpoint path
     device: str = "cuda" if torch.cuda.is_available() else "cpu"
     compile: bool = False
+    amp: bool = True  # bf16 autocast on CUDA, actor and learner
 
 
 def power_schedule(coef, step, decay, ceil, floor):
@@ -154,7 +176,7 @@ class Learner:
     def forward(self, data, group, keep):
         """The net on trajectories `group`: every decision's summary, then
         the kept decisions' logits and value logits. Returns (ids [K] of the
-        kept decisions in `data`, logits [K, CHOICES], value [K, 3],
+        kept decisions in `data`, logits [K, CHOICES], value logits [K],
         choices [K, CHOICES], n [K]), the tensors on the device."""
         dev, net = self.dev, self.fwd
         M = self.net.c.max_updates
@@ -174,7 +196,7 @@ class Learner:
         choices = torch.from_numpy(data.choices[ids]).to(dev)
         n = torch.from_numpy(data.n[ids]).to(dev)
 
-        with torch.autocast(dev.type, dtype=torch.bfloat16, enabled=dev.type == "cuda"):
+        with torch.autocast(dev.type, dtype=torch.bfloat16, enabled=dev.type == "cuda" and self.cfg.amp):
             summaries = self.net.summarize(lines, request)  # every decision of the group
             cnt = torch.from_numpy(np.minimum(pos[k] + 1, M)).to(dev)
             U = int(cnt.max())
@@ -200,8 +222,7 @@ class Learner:
         policy_loss = -torch.min(A * ratio, A * clipped).mean()
         kl_data = (p * (logp - old)).sum(-1).mean()
         kl_magnet = (p * (logp - magnet(choices, legal, cfg.magnet))).sum(-1).mean()
-        log_v = torch.log_softmax(value.float(), -1)
-        value_loss = -(R * log_v).sum(-1).mean()
+        value_loss = F.binary_cross_entropy_with_logits(value.float(), R)
         loss = (cfg.policy_coef * policy_loss + temperature * kl_magnet + cfg.vf_coef * value_loss
                 + cfg.kl_coef * kl_data)
 
@@ -215,9 +236,26 @@ class Learner:
                     clip_frac=((ratio - 1).abs() > cfg.clip_range).float().mean().item(),
                     grad_norm=grad_norm.item())
 
-    def save(self, path):
-        torch.save(dict(net=self.net.state_dict(), ema=self.ema.state_dict(), optim=self.optim.state_dict(),
-                        it=self.it, config=dataclasses.asdict(self.cfg)), path)
+    def save(self, path, exp3=None, rng=None, team_counts=None):
+        """Written to a temporary file and renamed, so a sync never copies
+        half a checkpoint."""
+        ck = dict(net=self.net.state_dict(), ema=self.ema.state_dict(), optim=self.optim.state_dict(),
+                  it=self.it, config=dataclasses.asdict(self.cfg),
+                  exp3=exp3.state() if exp3 is not None else None,
+                  rng=rng.bit_generator.state if rng is not None else None,
+                  torch_rng=torch.get_rng_state(),
+                  cuda_rng=torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None,
+                  team_counts=team_counts)
+        torch.save(ck, path + ".tmp")
+        os.replace(path + ".tmp", path)
+
+    def load(self, ck):
+        if ck["config"]["size"] != self.cfg.size:
+            raise ValueError(f"checkpoint is size {ck['config']['size']!r}, not {self.cfg.size!r}")
+        self.net.load_state_dict(ck["net"])
+        self.ema.load_state_dict(ck["ema"])
+        self.optim.load_state_dict(ck["optim"])
+        self.it = ck["it"]
 
 
 def load_policy(path, device):
@@ -226,6 +264,22 @@ def load_policy(path, device):
     net = Policy(SIZES[ck["config"]["size"]]).to(device).eval()
     net.load_state_dict(ck["ema"])
     return net
+
+
+def latest_checkpoint(run):
+    its = [int(m.group(1)) for f in os.listdir(run) if (m := re.fullmatch(r"ckpt(\d+)\.pt", f))]
+    if not its:
+        raise FileNotFoundError(f"no ckpt*.pt in {run}")
+    return os.path.join(run, f"ckpt{max(its)}.pt")
+
+
+def peak_gb(dev):
+    """The device's peak allocation since the last call (CUDA only)."""
+    if dev.type != "cuda":
+        return None
+    gb = torch.cuda.max_memory_allocated(dev) / 2**30
+    torch.cuda.reset_peak_memory_stats(dev)
+    return gb
 
 
 def parse(argv) -> Config:
@@ -246,8 +300,6 @@ def parse(argv) -> Config:
 def main(argv=None):
     cfg = parse(argv)
     os.makedirs(cfg.run, exist_ok=True)
-    with open(os.path.join(cfg.run, "config.json"), "w") as f:
-        json.dump(dataclasses.asdict(cfg), f, indent=1)
     torch.manual_seed(cfg.seed)
     rng = np.random.default_rng(cfg.seed)
 
@@ -256,15 +308,45 @@ def main(argv=None):
 
     learner = Learner(cfg)
     print(f"{sum(p.numel() for p in learner.net.parameters()) / 1e6:.2f}M params on {cfg.device}")
-    env = env_factory(cfg.battles)
-    actor = Actor(learner.net, cfg.battles, cfg.device)
+    ck = None
+    if cfg.resume:
+        path = latest_checkpoint(cfg.run) if cfg.resume == "latest" else cfg.resume
+        ck = torch.load(path, map_location=learner.dev, weights_only=False)
+        learner.load(ck)
+        if ck["rng"] is not None:
+            rng.bit_generator.state = ck["rng"]
+        torch.set_rng_state(ck["torch_rng"])
+        if ck["cuda_rng"] is not None and torch.cuda.is_available():
+            torch.cuda.set_rng_state_all(ck["cuda_rng"])
+        print(f"resumed from {path} at iteration {learner.it}")
+    name = f"config_resume{learner.it}.json" if ck is not None else "config.json"
+    with open(os.path.join(cfg.run, name), "w") as f:
+        json.dump(dataclasses.asdict(cfg), f, indent=1)
+    # a fresh run keeps the seed; a resumed one mustn't replay the first games
+    env_seed = cfg.seed if ck is None else int(np.random.SeedSequence([cfg.seed, learner.it]).generate_state(1)[0])
+    env = env_factory(cfg.battles, env_seed)
+    exp3 = teams.Exp3(len(env.team_probs), cfg.team_gamma, cfg.team_eta) if cfg.teams else None
+    # the env counts its own draws from zero; earlier runs' draws are added here
+    counts_before = np.zeros(len(env.team_probs), np.int64)
+    if ck is not None and exp3 is not None:
+        if ck["exp3"] is None or len(ck["exp3"]["log_w"]) != exp3.k:
+            raise ValueError("the checkpoint's team pool doesn't match the team files")
+        exp3.load(ck["exp3"])
+        counts_before = np.asarray(ck["team_counts"], np.int64)
+    if exp3 is not None:
+        env.set_team_weights(exp3.probs())
+    actor = Actor(learner.net, cfg.battles, cfg.device, amp=cfg.amp)
     buffer = Buffer(learner.net.c.max_lines)
     obs = env.reset()
     log = open(os.path.join(cfg.run, "log.jsonl"), "a")
+    if ck is not None:
+        log.write(json.dumps({"resume": learner.it}) + "\n")
+        log.flush()
     anchors = {a: (None if a == "random" else load_policy(a, cfg.device)) for a in cfg.anchors}
 
     while learner.it < cfg.iters:
         t0 = time.perf_counter()
+        peak_gb(learner.dev)
         decisions = 0
         learner.net.eval()
         while buffer.games() < cfg.games_per_iter:
@@ -273,7 +355,11 @@ def main(argv=None):
             decisions += len(picks)
             obs = env.step(picks)
             buffer.end(obs)
+            if exp3 is not None and len(obs["end_result"]):
+                exp3.update(obs["end_team"], obs["end_prob"], obs["end_result"])
+                env.set_team_weights(exp3.probs())
         t1 = time.perf_counter()
+        act_gb = peak_gb(learner.dev)
         data = buffer.take()
         stats = learner.train(data, rng)
         t2 = time.perf_counter()
@@ -282,20 +368,34 @@ def main(argv=None):
                      decisions_per_s=decisions / (t1 - t0), act_s=t1 - t0, train_s=t2 - t1,
                      mean_length=float(data.length.mean()), ties=float((r == 0).mean()),
                      **{f"env_{k}": v for k, v in env.stats.items()})
+        if learner.dev.type == "cuda":
+            stats.update(act_gb=act_gb, train_gb=peak_gb(learner.dev))
+        team_counts = counts_before + env.team_counts if exp3 is not None else None
+        if exp3 is not None:
+            stats.update(teams.summary(exp3, team_counts))
+        t3 = time.perf_counter()
         if learner.it % cfg.eval_every == 0:
             for name, opp in anchors.items():
                 w, t, l = evaluate(lambda b: env_factory(b, cfg.seed + 10**6 + learner.it), learner.ema, opp,
                                    cfg.eval_battles, cfg.device, cfg.seed + learner.it)
                 stats[f"eval/{os.path.basename(name)}"] = (w + t / 2) / max(1, w + t + l)
                 stats[f"eval/{os.path.basename(name)}_wtl"] = [w, t, l]
+        t4 = time.perf_counter()
         if learner.it % cfg.save_every == 0:
-            learner.save(os.path.join(cfg.run, f"ckpt{learner.it}.pt"))
+            learner.save(os.path.join(cfg.run, f"ckpt{learner.it}.pt"), exp3, rng, team_counts)
+            if exp3 is not None:
+                np.savez(os.path.join(cfg.run, f"teams{learner.it}.npz"), log_w=exp3.log_w, p=exp3.probs(),
+                         counts=team_counts, names=np.array(env.team_names))
+        t5 = time.perf_counter()
+        stats.update(eval_s=t4 - t3, save_s=t5 - t4, iter_s=t5 - t0)
+        if learner.dev.type == "cuda":
+            stats["eval_gb"] = peak_gb(learner.dev)
         log.write(json.dumps(stats) + "\n")
         log.flush()
-        keys = ("it", "games", "decisions_per_s", "train_s", "loss", "value_loss", "entropy", "kl_data",
-                "clip_frac", "kept", "mean_length", "ties")
+        keys = ("it", "games", "decisions_per_s", "act_s", "train_s", "iter_s", "act_gb", "train_gb", "loss", "value_loss", "entropy", "kl_data",
+                "clip_frac", "kept", "mean_length", "ties", "teams/p_eff", "teams/nash_eff")
         print(" ".join(f"{k}={stats[k]:.4g}" if isinstance(stats.get(k), float) else f"{k}={stats.get(k)}"
-                       for k in keys) + "".join(f" {k}={v:.3f}" for k, v in stats.items()
+                       for k in keys if k in stats) + "".join(f" {k}={v:.3f}" for k, v in stats.items()
                                                if k.startswith("eval/") and isinstance(v, float)), flush=True)
 
 

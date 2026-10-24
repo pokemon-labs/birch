@@ -6,8 +6,11 @@
 // player with a request to answer and at least two choices. A request with
 // one choice is answered here and never reaches the network; its update's
 // tokens join the player's next decision. A finished battle is reported as
-// an End and restarts on two new teams: two drawn from the pool, uniformly
-// and independently, or with no pool two truly random ones (random_team.hpp).
+// an End and restarts on two new teams: two drawn from the pool,
+// independently from the team weights (`set_team_weights`, uniform until
+// set; nn/teams.py's Exp3 sets them), or with no pool two truly random ones
+// (random_team.hpp). Each End carries its teams and the probability each was
+// drawn with, for Exp3's importance weights; `team_counts` counts the draws.
 // With `max_turns`, a battle still going as turn max_turns + 1 starts is a
 // tie, as Showdown's turn limit is (turn 1000 played, data.hpp's MAX_TURNS).
 //
@@ -17,6 +20,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cassert>
 #include <cstdint>
@@ -40,8 +44,9 @@ using namespace hoenn;
 
 // Every team in `files`, pooled, as every hoenn tool takes them (hoenn's
 // docs/TESTING.md, "Team input"); `errors` counts the teams that don't parse,
-// which are skipped.
-inline std::vector<Team> load_teams(const std::vector<std::string>& files, size_t& errors) {
+// which are skipped. `names` gets each kept team's name (the `===` line).
+inline std::vector<Team> load_teams(const std::vector<std::string>& files, size_t& errors,
+                                    std::vector<std::string>* names = nullptr) {
   std::vector<Team> teams;
   RNG rng{0};
   errors = 0;
@@ -51,8 +56,12 @@ inline std::vector<Team> load_teams(const std::vector<std::string>& files, size_
     std::stringstream ss;
     ss << in.rdbuf();
     for (const auto& team : showdown::parse_teams(ss.str(), rng)) {
-      if (team.value) teams.push_back(team.value->pokemon);
-      else errors++;
+      if (team.value) {
+        teams.push_back(team.value->pokemon);
+        if (names) names->push_back(team.value->name);
+      } else {
+        errors++;
+      }
     }
   }
   return teams;
@@ -66,10 +75,18 @@ struct Decision {
   std::array<Choice, MAX_CHOICES> options;
 };
 
+// A game's teams: pool indices and the probability each was drawn with (-1
+// and 0 without a pool).
+struct Teams {
+  std::array<int32_t, 2> index{-1, -1};
+  std::array<double, 2> prob{0, 0};
+};
+
 struct End {
   uint32_t battle;
   uint32_t game;
   Result::Type type; // P1's view: Win, Lose or Tie
+  Teams teams;
 };
 
 struct Shard {
@@ -80,6 +97,7 @@ struct Shard {
   std::vector<uint32_t> lengths;  // tokens per decision
   std::vector<int16_t> requests;  // REQUEST_FIELDS per decision
   std::vector<End> ends;          // since the last step began
+  std::vector<uint64_t> team_counts; // draws per pool team, both sides
   uint64_t forced = 0, errors = 0, games = 0, capped = 0;
 };
 
@@ -88,10 +106,11 @@ class SelfPlay {
   // An empty `teams` plays truly random teams; `max_turns` 0 is hoenn's limit.
   SelfPlay(size_t battles, uint64_t seed, size_t shards, int threads, std::vector<Team> teams,
            uint16_t max_turns)
-      : battles_(new BattleData[battles]), size_(battles), games_(battles, 0),
+      : battles_(new BattleData[battles]), size_(battles), games_(battles, 0), teams_of_(battles),
         shards_(std::min(shards, battles)), threads_(threads), teams_(std::move(teams)),
         max_turns_(max_turns) {
     assert(battles > 0 && shards > 0);
+    set_team_weights(std::vector<double>(teams_.size(), 1.0));
     const size_t k = shards_.size();
     for (size_t s = 0; s < k; s++) {
       Shard& sh = shards_[s];
@@ -99,8 +118,31 @@ class SelfPlay {
       sh.end = battles * (s + 1) / k;
       std::seed_seq seq{seed, uint64_t(s)};
       sh.rng.seed(seq);
+      sh.team_counts.assign(teams_.size(), 0);
     }
   }
+
+  // The distribution new games draw teams from, one weight per pool team
+  // (normalized here). Call between steps.
+  void set_team_weights(const std::vector<double>& w) {
+    if (w.size() != teams_.size()) throw std::invalid_argument("one weight per team");
+    double total = 0;
+    for (double x : w) {
+      if (!(x >= 0)) throw std::invalid_argument("weights must be nonnegative");
+      total += x;
+    }
+    if (!teams_.empty() && !(total > 0)) throw std::invalid_argument("weights sum to 0");
+    prob_.resize(w.size());
+    cdf_.resize(w.size());
+    double acc = 0;
+    for (size_t i = 0; i < w.size(); i++) {
+      prob_[i] = w[i] / total;
+      acc += prob_[i];
+      cdf_[i] = acc;
+    }
+  }
+  const std::vector<double>& team_probs() const { return prob_; }
+  size_t pool_size() const { return teams_.size(); }
 
   // Starts every battle and gathers the first decisions.
   void reset() {
@@ -158,10 +200,24 @@ class SelfPlay {
   std::unique_ptr<BattleData[]> battles_;
   size_t size_;
   std::vector<uint32_t> games_;
+  std::vector<Teams> teams_of_; // each battle's current game's
   std::vector<Shard> shards_;
   int threads_;
   std::vector<Team> teams_;
   uint16_t max_turns_;
+  std::vector<double> prob_, cdf_;
+
+  size_t draw(Shard& sh) {
+    const double u = std::uniform_real_distribution<double>(0, cdf_.back())(sh.rng);
+    // cdf_[i - 1] <= u < cdf_[i], so prob_[i] > 0; u == cdf_.back() (a
+    // rounding the distribution allows) takes the last team with weight.
+    size_t i = size_t(std::upper_bound(cdf_.begin(), cdf_.end(), u) - cdf_.begin());
+    if (i == cdf_.size()) {
+      for (i--; prob_[i] == 0; i--) {}
+    }
+    sh.team_counts[i]++;
+    return i;
+  }
 
   void start(Shard& sh, size_t b) {
     if (teams_.empty()) {
@@ -170,13 +226,17 @@ class SelfPlay {
       battles_[b].reset(*helpers::init_battle(sh.rng(), t1, t2));
       return;
     }
-    const Team& t1 = teams_[sh.rng() % teams_.size()];
-    const Team& t2 = teams_[sh.rng() % teams_.size()];
-    battles_[b].reset(*helpers::init_battle(sh.rng(), t1, t2));
+    Teams& t = teams_of_[b];
+    for (size_t s = 0; s < 2; s++) {
+      const size_t i = draw(sh);
+      t.index[s] = int32_t(i);
+      t.prob[s] = prob_[i];
+    }
+    battles_[b].reset(*helpers::init_battle(sh.rng(), teams_[t.index[0]], teams_[t.index[1]]));
   }
 
   void end(Shard& sh, size_t b, Result::Type type) {
-    sh.ends.push_back({uint32_t(b), games_[b], type});
+    sh.ends.push_back({uint32_t(b), games_[b], type, teams_of_[b]});
     sh.games++;
     games_[b]++;
     start(sh, b);

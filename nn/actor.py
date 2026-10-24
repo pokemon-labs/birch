@@ -31,10 +31,12 @@ def subset(obs, rows):
 
 
 class Actor:
-    def __init__(self, net: Policy, battles: int, device, dtype=torch.bfloat16):
+    def __init__(self, net: Policy, battles: int, device, dtype=torch.bfloat16, amp=True):
+        """`amp`: autocast to `dtype` on CUDA (CPU always runs float32)."""
         self.net = net
         self.device = torch.device(device)
         self.dtype = dtype
+        self.amp = amp and self.device.type == "cuda"
         c = net.c
         self.M = c.max_updates
         self.cache = torch.zeros(battles * 2, self.M, c.d, device=self.device)
@@ -44,11 +46,11 @@ class Actor:
     @torch.no_grad()
     def act(self, obs, greedy=False):
         """Returns (picks u8 [D] numpy, log-probs [D, CHOICES] f32, value
-        logits [D, 3] f32), the tensors on the device."""
+        logits [D] f32), the tensors on the device."""
         D = len(obs["n"])
         if D == 0:
             z = torch.zeros(0, CHOICES, device=self.device)
-            return np.zeros(0, np.uint8), z, torch.zeros(0, 3, device=self.device)
+            return np.zeros(0, np.uint8), z, torch.zeros(0, device=self.device)
         dev = self.device
         key = to(obs["battle"].astype(np.int64) * 2 + obs["player"], dev)
         game = to(obs["game"].astype(np.int64), dev)
@@ -60,7 +62,7 @@ class Actor:
         request = to(obs["request"], dev)
         choices = to(obs["choices"], dev)
         n = to(obs["n"], dev)
-        with torch.autocast(dev.type, dtype=self.dtype, enabled=dev.type == "cuda"):
+        with torch.autocast(dev.type, dtype=self.dtype, enabled=self.amp):
             s = self.net.summarize(lines, request)
             self.cache[key, self.count[key] % self.M] = s.float()
             self.count[key] += 1

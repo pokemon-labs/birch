@@ -30,7 +30,7 @@ class Data:
     n: np.ndarray         # [N]
     pick: np.ndarray      # [N]
     logp: np.ndarray      # [N, CHOICES] the data policy's
-    value: np.ndarray     # [N, 3] the data policy's value logits
+    value: np.ndarray     # [N] the data policy's value logit
     start: np.ndarray     # [G]
     length: np.ndarray    # [G]
     reward: np.ndarray    # [G] the player's: 1, 0, -1
@@ -117,34 +117,33 @@ class Buffer:
         return data
 
 
-OUTCOMES = torch.tensor([-1.0, 0.0, 1.0])
-
-
 @torch.no_grad()
 def returns_and_advantages(data: Data, td_lambda: float, gae_lambda: float):
-    """Stratego's buffer.process_data, per trajectory: rewards terminal only,
-    gamma 1. A step's target is the next step's value distribution, or the
-    one-hot result at the last step; returns are TD(td_lambda) over value
-    distributions, advantages GAE(gae_lambda) over their means. Returns
-    (returns [N, 3], advantages [N])."""
+    """Stratego's buffer.process_data, per trajectory, over one win
+    probability p (a tie 1/2) in place of the (loss, tie, win) distribution:
+    rewards terminal only, gamma 1. A step's target is the next step's p, or
+    the result (1, 1/2, 0) at the last step; returns are TD(td_lambda) over p,
+    advantages GAE(gae_lambda) over 2p - 1, the paper's expected outcome
+    (win 1, loss -1), so its 0.01 filter threshold and the policy loss's
+    weight against the KLs keep their scale. Returns (returns [N] in [0, 1],
+    advantages [N])."""
     G, T = len(data.length), int(data.length.max())
     N = len(data.n)
     pos = np.arange(N) - np.repeat(data.start, data.length)
     row = np.repeat(np.arange(G), data.length)
-    V = torch.zeros(G, T + 1, 3)
-    V[row, pos] = torch.softmax(torch.from_numpy(data.value), -1)
-    V[torch.arange(G), torch.from_numpy(data.length)] = torch.nn.functional.one_hot(
-        torch.from_numpy(data.reward + 1), 3).float()
+    V = torch.zeros(G, T + 1)
+    V[row, pos] = torch.sigmoid(torch.from_numpy(data.value).float())
+    V[torch.arange(G), torch.from_numpy(data.length)] = (torch.from_numpy(data.reward).float() + 1) / 2
     valid = torch.zeros(G, T, dtype=torch.bool)
     valid[row, pos] = True
-    delta = (V[:, 1:] - V[:, :-1]) * valid[..., None]  # [G, T, 3]
-    sdelta = delta @ OUTCOMES
-    ret = torch.zeros(G, T, 3)
+    delta = (V[:, 1:] - V[:, :-1]) * valid  # [G, T]
+    ret = torch.zeros(G, T)
     adv = torch.zeros(G, T)
-    acc, sacc = torch.zeros(G, 3), torch.zeros(G)
+    acc, sacc = torch.zeros(G), torch.zeros(G)
     for t in range(T - 1, -1, -1):
-        acc = delta[:, t] + td_lambda * acc * valid[:, t + 1:t + 2].float() if t + 1 < T else delta[:, t]
-        sacc = sdelta[:, t] + gae_lambda * sacc * valid[:, t + 1].float() if t + 1 < T else sdelta[:, t]
+        nxt = valid[:, t + 1].float() if t + 1 < T else torch.zeros(G)
+        acc = delta[:, t] + td_lambda * acc * nxt
+        sacc = 2 * delta[:, t] + gae_lambda * sacc * nxt
         ret[:, t] = acc
         adv[:, t] = sacc
     ret = ret + V[:, :-1]

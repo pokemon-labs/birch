@@ -9,7 +9,9 @@ up to 9, in the env's order. The logit of choice c is q . k_c / sqrt(d):
     target the HistoryEncoder's output for what c points to: move slot i's
     request token for move(i), side slot s's for swap(s), nothing for
     move(0) (Struggle, the only move(0) that reaches the net).
-Value: logits over (loss, tie, win), from the value token.
+Value: one logit, P(win) with a tie worth 1/2, from the value token (the
+user's, 2026-10-23: ties are rare in Pokémon, so BCE on one logit replaces
+the paper's categorical (loss, tie, win)).
 
 One update for the net is one decision: the player's tokens since they last
 chose and the request that asks for this choice. Its summary is computed
@@ -28,8 +30,6 @@ from history_net import HistoryConfig, HistoryNet  # noqa: E402
 from move_net import ACTIVE_MOVES, KIND, REQUEST_TOKENS  # noqa: E402
 
 CHOICES = 9  # hoenn's MAX_CHOICES
-# (loss, tie, win) as a scalar
-OUTCOMES = (-1.0, 0.0, 1.0)
 
 
 @dataclass
@@ -50,13 +50,14 @@ class Policy(HistoryNet):
         super().__init__(c)
         self.choice = nn.Embedding(256, c.d)
         nn.init.normal_(self.choice.weight, std=c.pos_std)
+        self.value_head = nn.Linear(c.d, 1)
 
     def forward(self, summaries, count, request, choices, n, latest=None):
         """summaries [B, U, d] (left-padded, the current decision's last),
         count [B] the real ones, request [B, REQUEST_FIELDS], choices [B,
         CHOICES] Choice bytes, n [B] how many are real, latest [B, l,
         COLUMNS] this decision's lines (if raw_latest). Returns (logits [B,
-        CHOICES], -inf past n; value logits [B, 3])."""
+        CHOICES], -inf past n; value logit [B])."""
         B, U = summaries.shape[:2]
         dev = summaries.device
         real = torch.arange(U, device=dev)[None] >= U - count[:, None]
@@ -68,7 +69,7 @@ class Policy(HistoryNet):
             parts.append(self.embed_lines(latest) + self.line_pos[:l] + self.raw_type)
             pads.append(latest[..., KIND] == 0)
         h = self.norm(self.history_encoder(torch.cat(parts, 1), src_key_padding_mask=torch.cat(pads, 1)))
-        value = self.value_head(h[:, 0])
+        value = self.value_head(h[:, 0])[:, 0]
         req = h[:, 1:1 + REQUEST_TOKENS]
         moves, mons = req[:, 1:1 + ACTIVE_MOVES], req[:, 1 + ACTIVE_MOVES:]
         q = self.query(mons[:, 0])

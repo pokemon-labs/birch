@@ -340,13 +340,24 @@ bound and everything but the env is Python (the user's).
   error and a re-request with `RequestData::update` set, its own token
   (the user's); the rejected pick stays in the trajectory as an action.
 - **Teams**: team files as every hoenn tool takes them, pooled (the
-  user's); none means truly random teams. **`max_turns`**: a training tie,
+  user's); none means truly random teams. **Exp3 over the pool**
+  (`nn/teams.py`, the user's, 2026-10-23) replaces Ataraxos's setup net:
+  both sides draw from one p = (1 − γ) softmax(log w) + γ/K; a game is two
+  rounds, P1's team rewarded s = (result + 1)/2, P2's 1 − s, each over the
+  probability it was drawn with (the env reports it). The weights persist
+  over the run; the draw counts (`team_counts`) are the Nash estimate.
+  γ 0.1, η = γ/K by default (Claude's). **`max_turns`**: a training tie,
   100 by default (the user's: 100 turns is long for ADV OU).
 - **Policy head** (`nn/policy.py`): q from the active Pokémon's request
   token; k per choice = key(E[Choice byte] + the target's request token:
   move slot i, side slot s, nothing for Struggle). The user's idea of
   learned "move 3" / "switch 2" tokens; the content added so the label
   isn't blind.
+- **Value head**: one logit, P(win) with a tie worth 1/2, by BCE against
+  TD(0.8) returns (the user's, 2026-10-23: ties are rare, so not the
+  paper's categorical). Advantages are GAE(0.5) over 2p − 1, the paper's
+  expected outcome, so the 0.01 filter and the loss weights keep their
+  scale (Claude's).
 - **Loop** (`nn/train.py`, `actor.py`, `buffer.py`): stratego's `rl.py`
   losses and defaults (clipped PPO, KL to the data policy, annealed KL to
   the magnet, categorical value, λ 0.8 / 0.5, the advantage filter, one
@@ -463,7 +474,8 @@ Built and checked on this branch (nothing for the tracker yet):
   from 86 to 30 wide), `check_divergence` ("Testing").
 - Training (2026-10-23, "Training"): `nn/test_env.py` (choices, offsets,
   game ids, thread-count independence, the turn cap; random and OU teams)
-  and `nn/test_train.py` (the learner reproduces the actor's log-probs and
+  `nn/test_teams.py` (draws follow the weights, chi-square; Exp3 against
+  itself reaches a known Nash) and `nn/test_train.py` (the learner reproduces the actor's log-probs and
   values exactly through cache wraps and carried-over games; returns match
   a plain loop), both pass. A tiny-net CPU run on the OU teams runs end to
   end; nothing learned yet. Not tried: GPU (bf16, compile), real speed,
@@ -476,7 +488,15 @@ pin after the checkers pass against a newer hoenn. Birch has no remote yet,
 so it runs once the repo is on GitHub.
 
 Next for training: a short default-size run on a rented 4090 (bf16, speed,
-whether anything learns).
+whether anything learns). Claude's draft plan for a 24 h rental:
+`docs/gpu_24h.md`. Its pre-rental items are done (2026-10-23, the user's
+go-ahead): `--resume` (games in progress dropped, the user's;
+`nn/test_resume.py`), per-phase time and GPU memory in `log.jsonl`,
+`test_train --device cuda` in fp32 (`--amp` reports the bf16 gap), and
+`nn/box/push.sh`, `setup.sh`, `sync.sh`. CPU smoke tests
+(2026-10-23): the tiny net runs end to end; the default net was OOM-killed
+on the 7.6 GB laptop, and one learner step took +0.72 GB fp32 for 86
+summarized decisions, growing faster than linear.
 
 Next for the model (the user's, 2026-10-22; the Obs step done 2026-10-23 as raw Obs): feed `as_defender` into `rollout_spreads` and
 `ban_resolution`; then the tracker, public state included, with the public-state comparison

@@ -19,7 +19,14 @@
 //     slot above; 0 past n), n u8 [D], at least 2
 //   end_battle u32 [E], end_game u32 [E], end_result i8 [E] (P1's: 1 win,
 //     -1 loss, 0 tie): the games that ended in this call
+//   end_team i32 [E, 2], end_prob f64 [E, 2]: each side's pool team and
+//     the probability it was drawn with (-1 and 0 without a pool)
 // `picks` is one index per decision, into its choices.
+//
+// `set_team_weights(w)` sets the distribution new games draw teams from
+// (f64 [pool], normalized; uniform until set); `team_probs`, `team_counts`
+// (draws per team, both sides, since construction) and `team_names` are
+// properties.
 
 #include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
@@ -32,6 +39,12 @@
 
 namespace py = pybind11;
 using birch::SelfPlay;
+
+// The pool's team names, kept beside the env.
+struct Env : SelfPlay {
+  using SelfPlay::SelfPlay;
+  std::vector<std::string> names;
+};
 
 namespace {
 
@@ -61,6 +74,8 @@ py::dict observe(const SelfPlay& env) {
   auto end_battle = array<uint32_t>({py::ssize_t(E)});
   auto end_game = array<uint32_t>({py::ssize_t(E)});
   auto end_result = array<int8_t>({py::ssize_t(E)});
+  auto end_team = array<int32_t>({py::ssize_t(E), 2});
+  auto end_prob = array<double>({py::ssize_t(E), 2});
 
   uint32_t* pb = battle.mutable_data();
   uint32_t* pg = game.mutable_data();
@@ -73,6 +88,8 @@ py::dict observe(const SelfPlay& env) {
   uint32_t* eb = end_battle.mutable_data();
   uint32_t* eg = end_game.mutable_data();
   int8_t* er = end_result.mutable_data();
+  int32_t* et = end_team.mutable_data();
+  double* ep = end_prob.mutable_data();
   po[D] = int64_t(T);
   {
     py::gil_scoped_release release;
@@ -100,6 +117,10 @@ py::dict observe(const SelfPlay& env) {
         eb[e0[s] + k] = e.battle;
         eg[e0[s] + k] = e.game;
         er[e0[s] + k] = e.type == hoenn::Result::Win ? 1 : e.type == hoenn::Result::Lose ? -1 : 0;
+        for (size_t side = 0; side < 2; side++) {
+          et[(e0[s] + k) * 2 + side] = e.teams.index[side];
+          ep[(e0[s] + k) * 2 + side] = e.teams.prob[side];
+        }
       }
     }
   }
@@ -115,6 +136,8 @@ py::dict observe(const SelfPlay& env) {
   out["end_battle"] = end_battle;
   out["end_game"] = end_game;
   out["end_result"] = end_result;
+  out["end_team"] = end_team;
+  out["end_prob"] = end_prob;
   return out;
 }
 
@@ -126,19 +149,22 @@ PYBIND11_MODULE(birch_env, m) {
   m.attr("REQUEST_FIELDS") = int(birch::REQUEST_FIELDS);
   m.attr("MAX_CHOICES") = int(hoenn::MAX_CHOICES);
 
-  py::class_<SelfPlay>(m, "SelfPlay")
+  py::class_<Env>(m, "SelfPlay")
       .def(py::init([](size_t battles, uint64_t seed, std::vector<std::string> teams,
                        uint16_t max_turns, size_t shards, int threads) {
              size_t errors = 0;
-             std::vector<hoenn::Team> pool = birch::load_teams(teams, errors);
+             std::vector<std::string> names;
+             std::vector<hoenn::Team> pool = birch::load_teams(teams, errors, &names);
              if (!teams.empty() && pool.empty()) throw std::invalid_argument("no team parses");
              if (errors) py::print("birch_env:", errors, "teams don't parse, skipped");
-             return new SelfPlay(battles, seed, shards, threads, std::move(pool), max_turns);
+             Env* env = new Env(battles, seed, shards, threads, std::move(pool), max_turns);
+             env->names = std::move(names);
+             return env;
            }),
            py::arg("battles"), py::arg("seed") = 1, py::arg("teams") = std::vector<std::string>{},
            py::arg("max_turns") = 0, py::arg("shards") = 64, py::arg("threads") = 8)
       .def("reset",
-           [](SelfPlay& env) {
+           [](Env& env) {
              {
                py::gil_scoped_release release;
                env.reset();
@@ -146,7 +172,7 @@ PYBIND11_MODULE(birch_env, m) {
              return observe(env);
            })
       .def("step",
-           [](SelfPlay& env, py::array_t<uint8_t, py::array::c_style | py::array::forcecast> picks) {
+           [](Env& env, py::array_t<uint8_t, py::array::c_style | py::array::forcecast> picks) {
              if (picks.ndim() != 1 || size_t(picks.size()) != env.decisions()) {
                throw std::invalid_argument("step: one pick per decision");
              }
@@ -164,9 +190,31 @@ PYBIND11_MODULE(birch_env, m) {
              return observe(env);
            },
            py::arg("picks"))
+      .def("set_team_weights",
+           [](Env& env, py::array_t<double, py::array::c_style | py::array::forcecast> w) {
+             if (w.ndim() != 1) throw std::invalid_argument("set_team_weights: one weight per team");
+             env.set_team_weights(std::vector<double>(w.data(), w.data() + w.size()));
+           },
+           py::arg("w"))
+      .def_property_readonly("team_probs",
+                             [](const Env& env) {
+                               const auto& p = env.team_probs();
+                               return py::array_t<double>(py::ssize_t(p.size()), p.data());
+                             })
+      .def_property_readonly("team_counts",
+                             [](const Env& env) {
+                               auto out = array<int64_t>({py::ssize_t(env.pool_size())});
+                               int64_t* o = out.mutable_data();
+                               std::fill(o, o + env.pool_size(), 0);
+                               for (const birch::Shard& sh : env.shards()) {
+                                 for (size_t i = 0; i < sh.team_counts.size(); i++) o[i] += sh.team_counts[i];
+                               }
+                               return out;
+                             })
+      .def_property_readonly("team_names", [](const Env& env) { return env.names; })
       .def_property_readonly("battles", &SelfPlay::size)
       .def_property_readonly("decisions", &SelfPlay::decisions)
-      .def_property_readonly("stats", [](const SelfPlay& env) {
+      .def_property_readonly("stats", [](const Env& env) {
         uint64_t forced = 0, errors = 0, games = 0, capped = 0;
         for (const birch::Shard& sh : env.shards()) {
           forced += sh.forced, errors += sh.errors, games += sh.games, capped += sh.capped;
