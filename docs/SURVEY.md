@@ -4,7 +4,7 @@ Three sources compared: the paper (`docs/ataraxos.pdf`, Methods and
 S3.1–S3.4), its code (`~/stratego/pyengine/core/rl.py`, `buffer.py`,
 `scripts/train/rl_main.py`), and ours (`nn/train.py`, `buffer.py`,
 `actor.py`, `teams.py`, `policy.py`). Numbers marked *est.* are unmeasured
-(no GPU yet; `nn/SIZES.md`, `docs/gpu_24h.md`).
+(no GPU yet; `nn/sizing/SIZES.md`, `docs/gpu_24h.md`).
 
 ## What all three share
 

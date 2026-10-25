@@ -1,5 +1,5 @@
 """Parameters, FLOPs and CPU throughput of nn/move_net.py, and a 4090 estimate
-from the FLOPs.  ~/.venv/bin/python nn/size.py"""
+from the FLOPs.  ~/.venv/bin/python nn/sizing/size.py"""
 
 import sys
 import time
@@ -7,7 +7,7 @@ import time
 import torch
 from torch.utils.flop_counter import FlopCounterMode
 
-sys.path.insert(0, __file__.rsplit("/", 1)[0])
+sys.path.insert(0, __file__.rsplit("/", 2)[0])  # nn/
 from move_net import CHOICES, COLUMNS, REQUEST_FIELDS, Config, MoveNet
 
 

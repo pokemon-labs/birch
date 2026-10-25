@@ -108,7 +108,7 @@ void gather(Env& env, Shard& s) {
       const size_t i = size_t(p);
       if (d.asked[i] || !d.needs_choice(p)) continue;
       Item it{uint32_t(b), p, 0, {}};
-      it.n = birch::choices(d.battle, d.request[i], p, it.options);
+      it.n = birch::choices(d.request[i], it.options);
       s.tokens.insert(s.tokens.end(), d.chunk[i].begin(), d.chunk[i].end());
       d.chunk[i].clear();
       const size_t at = s.requests.size();

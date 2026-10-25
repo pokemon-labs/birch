@@ -13,11 +13,15 @@
 //   Power with its type, Return and Frustration with their power.
 //   `baseAbility` (gen 3 sends no current ability) and `item`.
 // - `active[0]` for a move request: each move slot's PP, max PP and
-//   whether it's disabled, or one locked entry with no PP (a lock or
-//   Recharge). A disable whose source is hidden (Imprison, Showdown's
-//   'hidden') shows as usable. With a Pokémon to switch to: `trapped` for a
-//   known trap (a trapping move, Ingrain, a lock, and gen 3's Shadow Tag,
-//   which traps openly: mods/gen3/abilities.ts:170), else `maybeTrapped`
+//   whether it's disabled, or one entry with no PP: a lock or Recharge
+//   (getMoveRequestData:1105, getMoves:986), or Struggle when no move is
+//   usable (getMoves returns none, getMoveRequestData:1124). A lock always
+//   says `trapped`, with or without a Pokémon to switch to (:1137). (Gen 3
+//   has no semi-lock: no gen 3 effect has onSemiLockMove.) A disable whose
+//   source is hidden (Imprison, Showdown's 'hidden') shows as usable. With a
+//   Pokémon to switch to: `trapped` for a known trap (a trapping move,
+//   Ingrain, and gen 3's Shadow Tag, which traps openly:
+//   mods/gen3/abilities.ts:170), else `maybeTrapped`
 //   when the foe's species has a trapping ability that would hold us, its
 //   true one or not (battle.ts:1726-1757). `maybeDisabled` (and so
 //   `maybeLocked`, pokemon.ts:1121) while the foe's Imprison is up
@@ -53,7 +57,8 @@ struct RequestData {
 
   struct Active {
     ActiveMove moves[4];
-    // One move with no PP: the locked move, or Recharge (moves[0].id None).
+    // One move with no PP: the locked move, Struggle, or Recharge
+    // (moves[0].id None).
     bool locked;
     bool recharge;
     bool trapped;
@@ -134,7 +139,7 @@ constexpr RequestData request_data(const Battle& battle, Player player, Result r
   act.maybe_disabled = act.maybe_locked = f.volatiles.imprisoned_others;
   if (hoenn::detail::forced(a)) {
     act.locked = true;
-    act.trapped = can_switch;
+    act.trapped = true;
     act.recharge = a.volatiles.kind == Volatiles::Kind::Recharge;
     if (!act.recharge) act.moves[0].id = a.volatiles.locked_move;
     return r;
@@ -143,10 +148,15 @@ constexpr RequestData request_data(const Battle& battle, Player player, Result r
   Battle copy = battle;
   copy.side(foe(player)).active.volatiles.imprisoned_others = false;
   const uint8_t usable = hoenn::detail::usable_moves(copy, player);
-  for (uint8_t i = 0; i < 4; i++) {
-    const MoveSlot& ms = a.moves[i];
-    if (ms.id == Move::None) continue;
-    act.moves[i] = {ms.id, ms.pp, max_pp(ms.id), !(usable & (1 << i))};
+  if (usable == 0) {
+    act.locked = true;
+    act.moves[0].id = Move::Struggle;
+  } else {
+    for (uint8_t i = 0; i < 4; i++) {
+      const MoveSlot& ms = a.moves[i];
+      if (ms.id == Move::None) continue;
+      act.moves[i] = {ms.id, ms.pp, max_pp(ms.id), !(usable & (1 << i))};
+    }
   }
   if (!can_switch) return r;
   act.trapped = a.volatiles.trapped() || a.volatiles.rooted || f.ability == Ability::ShadowTag;

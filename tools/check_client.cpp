@@ -1,0 +1,404 @@
+// Checks src/client.hpp against training's input: each player's Client,
+// fed what Showdown would send it, must give the network the same tokens,
+// request fields and choices BattleData (and so the env) gives that player.
+//
+// Per update, each player's message is its view (hoenn's View) printed by
+// the Formatter's Stream::View with the other side numbered as the view
+// numbers it, wrapped as Showdown's room sends it: the room's header lines
+// before the first update, a blank line and a timestamp, `upkeep` before
+// `turn`, a chat line now and then. Then each player's request, written as
+// Showdown's JSON (sim/side.ts getRequestData, sim/pokemon.ts
+// getMoveRequestData). A hidden-illegal choice gets an `error` line and the
+// `update` request. Choices are uniform over the request's, hidden-illegal
+// ones included; a battle stops at turn 300.
+//
+// The JSON writer is this file's reading of Showdown, so the reader is
+// checked against it here and against Showdown itself only on a server
+// (nn/showdown.py).
+//
+// Usage: check_client [GAMES] [SEED]
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <memory>
+#include <random>
+#include <string>
+#include <vector>
+
+#include "client.hpp"
+#include "data/display.hpp"
+#include "format.hpp"
+#include "helpers.hpp"
+#include "random_team.hpp"
+#include "view.hpp"
+
+using namespace hoenn;
+using birch::BattleData;
+using birch::Client;
+using birch::RequestData;
+
+namespace {
+
+std::string id_of(Item item) {
+  if (item == Item::None) return "";
+  for (const names::ItemName& n : names::ITEM_IDS) {
+    if (n.item == item) return std::string(n.id);
+  }
+  return "";
+}
+
+std::string quote(std::string_view s) {
+  std::string out = "\"";
+  for (const char c : s) {
+    if (c == '"' || c == '\\') out += '\\';
+    out += c;
+  }
+  return out + "\"";
+}
+
+std::string status_text(Status s) {
+  if (s.asleep()) return " slp";
+  if (s.badly_poisoned()) return " tox";
+  if (s.poisoned()) return " psn";
+  if (s.burned()) return " brn";
+  if (s.frozen()) return " frz";
+  if (s.paralyzed()) return " par";
+  return "";
+}
+
+// A move's ID in an active entry (Hidden Power untyped, as moveSlot.id) or
+// in side.pokemon (typed, and Return and Frustration with their power).
+std::string move_text(Move m, uint8_t power, bool side) {
+  if (is_hidden_power(m) && !side) return "hiddenpower";
+  std::string s(names::MOVE_IDS[uint16_t(m)]);
+  if (side && power) s += std::to_string(power);
+  return s;
+}
+
+// `r` as Showdown's JSON for `player`, whose Pokémon in slot s are named by
+// `names` at party position side.order[s - 1].
+std::string to_json(const RequestData& r, const Side& side, const format::Names& names,
+                    Player player) {
+  std::string j = "{";
+  if (r.kind == RequestData::Move_) {
+    const RequestData::Active& a = r.active;
+    j += "\"active\":[{\"moves\":[";
+    if (a.locked) {
+      if (a.recharge) j += "{\"move\":\"Recharge\",\"id\":\"recharge\"}";
+      else if (a.moves[0].id == Move::Struggle)
+        j += "{\"move\":\"Struggle\",\"id\":\"struggle\",\"target\":\"randomNormal\",\"disabled\":false}";
+      else
+        j += "{\"move\":" + quote(display::MOVE_NAMES[uint16_t(a.moves[0].id)]) +
+             ",\"id\":" + quote(move_text(a.moves[0].id, 0, false)) + "}";
+    } else {
+      bool first = true;
+      for (const RequestData::ActiveMove& m : a.moves) {
+        if (m.id == Move::None) continue;
+        if (!first) j += ",";
+        first = false;
+        j += "{\"move\":" + quote(display::MOVE_NAMES[uint16_t(m.id)]) +
+             ",\"id\":" + quote(move_text(m.id, 0, false)) + ",\"pp\":" + std::to_string(m.pp) +
+             ",\"maxpp\":" + std::to_string(m.maxpp) + ",\"target\":\"normal\",\"disabled\":" +
+             (m.disabled ? "true" : "false") + "}";
+      }
+    }
+    j += "]";
+    if (a.trapped) j += ",\"trapped\":true";
+    if (a.maybe_trapped) j += ",\"maybeTrapped\":true";
+    if (a.maybe_disabled) j += ",\"maybeDisabled\":true";
+    if (a.maybe_locked) j += ",\"maybeLocked\":true";
+    j += "}],";
+  } else if (r.kind == RequestData::Switch) {
+    j += "\"forceSwitch\":[true],";
+  } else {
+    j += "\"wait\":true,";
+  }
+  const size_t s = size_t(player);
+  j += "\"side\":{\"name\":" + quote(names.player[s]) + ",\"id\":\"p" + std::to_string(s + 1) +
+       "\",\"pokemon\":[";
+  for (uint8_t i = 0; i < r.size; i++) {
+    const RequestData::Pokemon& q = r.side[i];
+    if (i) j += ",";
+    std::string details(display::SPECIES_NAMES[uint16_t(q.species)]);
+    if (q.level != 100) details += ", L" + std::to_string(q.level);
+    if (q.gender == Gender::Male) details += ", M";
+    if (q.gender == Gender::Female) details += ", F";
+    const std::string condition = q.hp == 0 ? "0 fnt"
+                                            : std::to_string(q.hp) + "/" + std::to_string(q.max_hp) +
+                                                  status_text(q.status);
+    j += "{\"ident\":" + quote("p" + std::to_string(s + 1) + ": " + names.nickname[s][side.order[i] - 1]) +
+         ",\"details\":" + quote(details) + ",\"condition\":" + quote(condition) +
+         ",\"active\":" + (q.active ? "true" : "false") + ",\"stats\":{\"atk\":" +
+         std::to_string(q.stats.atk) + ",\"def\":" + std::to_string(q.stats.def) +
+         ",\"spa\":" + std::to_string(q.stats.spa) + ",\"spd\":" + std::to_string(q.stats.spd) +
+         ",\"spe\":" + std::to_string(q.stats.spe) + "},\"moves\":[";
+    bool first = true;
+    for (uint8_t k = 0; k < 4; k++) {
+      if (q.moves[k] == Move::None) continue;
+      if (!first) j += ",";
+      first = false;
+      j += quote(move_text(q.moves[k], q.power[k], true));
+    }
+    j += "],\"baseAbility\":" + quote(names::ABILITY_IDS[uint8_t(q.base_ability)]) +
+         ",\"item\":" + quote(id_of(q.item)) + ",\"pokeball\":\"pokeball\"}";
+  }
+  j += "]}";
+  if (r.kind != RequestData::Wait) j += ",\"noCancel\":true";
+  if (r.update) j += ",\"update\":true";
+  j += ",\"rqid\":" + std::to_string(r.rqid) + "}";
+  return j;
+}
+
+// As check_text_parser's: `names` with the other side numbered as `view` does.
+void view_names(const format::Names& names, const protocol::View& view, format::Names& viewed) {
+  viewed = names;
+  const size_t other = size_t(foe(view.player));
+  for (size_t i = 0; i < 6; i++) viewed.nickname[other][i].clear();
+  for (size_t i = 0; i < 6; i++) {
+    const uint8_t k = view.numbers[i];
+    if (k == 0) continue;
+    viewed.nickname[other][k - 1] = names.nickname[other][i];
+    viewed.shiny[other][k - 1] = names.shiny[other][i];
+  }
+}
+
+struct Counts {
+  uint64_t games = 0, decisions = 0, forced = 0, errors = 0, tokens = 0, capped = 0;
+  std::map<std::string, uint64_t> failures;
+  std::map<std::string, uint64_t> unknown;
+  int printed = 0;
+};
+
+struct Game {
+  BattleData d;
+  format::Names names;
+  protocol::View views[2] = {{Player::P1}, {Player::P2}};
+  format::Names viewed[2];
+  Client clients[2];
+  uint16_t rqid = 0;
+  bool started = false;
+  bool failed = false;
+  std::mt19937_64* rng;
+  Counts* n;
+  uint64_t game;
+
+  void fail(const std::string& what, const std::string& detail = "") {
+    failed = true;
+    n->failures[what]++;
+    if (n->printed < 12 && n->failures[what] <= 2) {
+      n->printed++;
+      std::printf("FAIL %s (game %llu, turn %u)\n%s", what.c_str(), (unsigned long long)game,
+                  d.battle.turn, detail.c_str());
+    }
+  }
+
+  int team_size(Player p) const {
+    int k = 0;
+    for (uint8_t s = 1; s <= 6; s++) k += d.battle.side(p).get(s).species != Species::None;
+    return k;
+  }
+
+  // Each player's message for the update in d.buffer, then its request.
+  void send_update() {
+    const std::span<const uint8_t> bytes(d.buffer.data(), d.writer.pos);
+    for (Player p : {Player::P1, Player::P2}) {
+      const size_t i = size_t(p);
+      std::vector<uint8_t> copy(bytes.begin(), bytes.end());
+      copy.resize(views[i].apply(copy));
+      view_names(names, views[i], viewed[i]);
+      format::Formatter formatter(viewed[i], false, format::Stream::View);
+      std::string msg;
+      if (!started) {
+        msg += "|init|battle\n|title|" + names.player[0] + " vs. " + names.player[1] + "\n|j|☆" +
+               names.player[i] + "\n|player|p1|" + names.player[0] + "|1|\n|player|p2|" +
+               names.player[1] + "|2|\n|teamsize|p1|" + std::to_string(team_size(Player::P1)) +
+               "\n|teamsize|p2|" + std::to_string(team_size(Player::P2)) +
+               "\n|gen|3\n|tier|[Gen 3] OU\n|rule|Sleep Clause Mod: Limit one foe put to sleep\n|\n|t:|1700000000\n|start\n";
+      } else {
+        msg += "|\n|t:|1700000000\n";
+      }
+      if ((*rng)() % 16 == 0) msg += "|c|☆" + names.player[1 - i] + "|gl hf\n";
+      for (const std::string& l : formatter.format(copy)) {
+        if (l.starts_with("|turn|")) msg += "|upkeep\n";
+        msg += l + "\n";
+      }
+      if ((*rng)() % 64 == 0) msg += "|inactive|Battle timer is ON\n";
+      deliver(p, msg);
+    }
+    started = true;
+    if (d.over()) return;
+    for (Player p : {Player::P1, Player::P2}) {
+      d.request[size_t(p)].rqid = ++rqid;
+      ask(p);
+    }
+  }
+
+  void deliver(Player p, const std::string& msg) {
+    if (failed) return;
+    try {
+      clients[size_t(p)].feed(msg);
+    } catch (const std::exception& e) {
+      fail(std::string("feed: ") + e.what());
+    }
+  }
+
+  void ask(Player p) {
+    if (failed) return;
+    const size_t i = size_t(p);
+    const std::string json = to_json(d.request[i], d.battle.side(p), names, p);
+    try {
+      clients[i].request(json);
+    } catch (const std::exception& e) {
+      fail(std::string("request: ") + e.what(), "  " + json + "\n");
+    }
+  }
+
+  // Compares p's Client with BattleData at a decision; `take`: the env's
+  // network sees it (two or more choices), so the tokens are compared and
+  // taken.
+  void compare(Player p, bool take) {
+    if (failed) return;
+    const size_t i = size_t(p);
+    Client& c = clients[i];
+    std::array<int16_t, birch::REQUEST_FIELDS> fields;
+    birch::encode(d.request[i], fields.data());
+    std::array<Choice, MAX_CHOICES> options{};
+    const uint8_t k = birch::choices(d.request[i], options);
+    if (fields != c.fields) {
+      std::string detail = "  " + to_json(d.request[i], d.battle.side(p), names, p) + "\n  fields:";
+      for (size_t f = 0; f < fields.size(); f++) {
+        if (fields[f] != c.fields[f]) {
+          detail += " [" + std::to_string(f) + "] " + std::to_string(fields[f]) + " vs " +
+                    std::to_string(c.fields[f]);
+        }
+      }
+      return fail("request fields", detail + "\n");
+    }
+    if (k != c.n || !std::equal(options.begin(), options.begin() + k, c.options.begin())) {
+      return fail("choices");
+    }
+    for (uint8_t x = 0; x < k; x++) {
+      const Choice ch = options[x];
+      const std::string want =
+          "/choose " +
+          (ch.type() == Choice::Move ? "move " + std::to_string(ch.data() ? ch.data() : 1)
+                                     : "switch " + std::to_string(ch.data())) +
+          "|" + std::to_string(d.request[i].rqid);
+      if (c.choice(x) != want) return fail("choice text", "  " + c.choice(x) + " vs " + want + "\n");
+    }
+    if (!take) return;
+    const std::vector<birch::Token>& want = d.chunk[i];
+    n->tokens += want.size();
+    if (want.size() != c.tokens.size() ||
+        std::memcmp(want.data(), c.tokens.data(), want.size() * sizeof(birch::Token)) != 0) {
+      size_t at = 0;
+      while (at < want.size() && at < c.tokens.size() &&
+             std::memcmp(&want[at], &c.tokens[at], sizeof(birch::Token)) == 0) {
+        at++;
+      }
+      std::string detail = "  " + std::to_string(want.size()) + " vs " +
+                           std::to_string(c.tokens.size()) + " tokens, first difference at " +
+                           std::to_string(at) + "\n";
+      const auto row = [](const birch::Token& t) {
+        std::string r;
+        for (int16_t x : t.c) r += " " + std::to_string(x);
+        return r;
+      };
+      for (size_t k = at; k < at + 3; k++) {
+        if (k < want.size()) detail += "  want" + row(want[k]) + "\n";
+        if (k < c.tokens.size()) detail += "  got " + row(c.tokens[k]) + "\n";
+      }
+      std::string what = "tokens";
+      if (at < want.size()) what += " at kind " + std::to_string(want[at].c[birch::KIND]);
+      return fail(what, detail);
+    }
+    d.chunk[i].clear();
+    c.tokens.clear();
+  }
+
+  void play(const Battle& battle) {
+    d.reset(battle);
+    send_update();
+    while (!d.over() && !failed) {
+      if (d.battle.turn > 300) {
+        n->capped++;
+        break;
+      }
+      bool acted = false;
+      for (Player p : {Player::P1, Player::P2}) {
+        if (failed || d.over() || !d.needs_choice(p)) continue;
+        acted = true;
+        std::array<Choice, MAX_CHOICES> options{};
+        const uint8_t k = birch::choices(d.request[size_t(p)], options);
+        compare(p, k > 1);
+        if (k > 1) n->decisions++;
+        else n->forced++;
+        const Choice c = options[std::uniform_int_distribution<uint8_t>(0, k - 1)(*rng)];
+        switch (d.choose(p, c)) {
+        case BattleData::Error:
+          n->errors++;
+          deliver(p, "|error|[Invalid choice] Can't do that: hidden from you\n");
+          d.request[size_t(p)].rqid = ++rqid;
+          ask(p);
+          break;
+        case BattleData::Held: break;
+        case BattleData::Advanced:
+        case BattleData::Ended: send_update(); break;
+        }
+        break;
+      }
+      if (!acted) break;
+    }
+    for (const Client& c : clients) {
+      for (const std::string& t : c.unknown) n->unknown[t]++;
+    }
+    n->games++;
+  }
+};
+
+} // namespace
+
+int main(int argc, char** argv) {
+  const uint64_t games = argc > 1 ? std::strtoull(argv[1], nullptr, 10) : 1000;
+  const uint64_t seed = argc > 2 ? std::strtoull(argv[2], nullptr, 10) : 1;
+
+  std::mt19937_64 rng(seed);
+  Counts n;
+  for (uint64_t g = 0; g < games; g++) {
+    const Team t1 = random_team(rng);
+    const Team t2 = random_team(rng);
+    auto game = std::make_unique<Game>();
+    game->rng = &rng;
+    game->n = &n;
+    game->game = g;
+    game->names.player = {"Alice Smith", "bob"};
+    const Team* teams[2] = {&t1, &t2};
+    for (size_t s = 0; s < 2; s++) {
+      std::map<std::string, int> seen;
+      for (size_t i = 0; i < teams[s]->size(); i++) {
+        std::string nick(display::SPECIES_NAMES[uint16_t((*teams[s])[i].species)]);
+        const int k = ++seen[nick];
+        if (k > 1) nick += " " + std::to_string(k);
+        game->names.nickname[s][i] = nick;
+      }
+    }
+    game->play(*helpers::init_battle(rng(), t1, t2));
+  }
+  std::printf("%llu games (%llu capped at turn 300), %llu decisions, %llu forced, %llu errors, "
+              "%llu tokens compared\n",
+              (unsigned long long)n.games, (unsigned long long)n.capped,
+              (unsigned long long)n.decisions, (unsigned long long)n.forced,
+              (unsigned long long)n.errors, (unsigned long long)n.tokens);
+  for (const auto& [tag, count] : n.unknown) {
+    std::printf("  unknown tag %-20s %llu\n", tag.c_str(), (unsigned long long)count);
+  }
+  uint64_t total = 0;
+  for (const auto& [what, count] : n.failures) {
+    std::printf("  %-50s %llu\n", what.c_str(), (unsigned long long)count);
+    total += count;
+  }
+  std::printf("%llu games failed\n", (unsigned long long)total);
+  return total ? 1 : 0;
+}

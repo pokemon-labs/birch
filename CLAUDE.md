@@ -335,7 +335,7 @@ Questions for the user, one at a time:
 ## Training (2026-10-23)
 
 The CPU side is 20-70× faster than one 4090's estimated HistoryNet
-inference (`nn/SIZES.md`, the `bench_server` sweep), so the GPU is the
+inference (`nn/sizing/SIZES.md`, the `bench_server` sweep), so the GPU is the
 bound and everything but the env is Python (the user's).
 
 - **Env** (`src/env.hpp`, bound by `nn/birch_env.cpp`, plain pybind11 +

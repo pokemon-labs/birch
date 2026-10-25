@@ -307,7 +307,7 @@ class SelfPlay {
           const size_t i = size_t(p);
           if (d.asked[i] || !d.needs_choice(p)) continue;
           Decision x{uint32_t(b), games_[b], p, 0, {}};
-          x.n = choices(d.battle, d.request[i], p, x.options);
+          x.n = choices(d.request[i], x.options);
           if (x.n == 1) {
             sh.forced++;
             answer(sh, b, p, x.options[0]);

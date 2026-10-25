@@ -1,7 +1,7 @@
 # Network sizes and estimated 4090 inference time
 
 Every time here is **estimated, not measured**: no 4090 yet.
-`~/.venv/bin/python nn/estimate_4090.py` regenerates every number. Replace
+`~/.venv/bin/python nn/sizing/estimate_4090.py` regenerates every number. Replace
 them with measurements once a 4090 is rented.
 
 ## Summary (2026-10-23)
@@ -39,7 +39,7 @@ game, about 38 per side.
 
 ## How the estimate works
 
-`nn/estimate_4090.py` uses a per-kernel roofline. Each kernel of one forward
+`nn/sizing/estimate_4090.py` uses a per-kernel roofline. Each kernel of one forward
 pass takes `max(FLOPs / (peak × 0.6), bytes / (1008 GB/s × 0.8))` plus a
 fixed cost per kernel: 2 µs with CUDA graphs ("graphed"), 6 µs in eager mode.
 By default weights and activations are bf16, attention is fused (flash), and
@@ -178,7 +178,7 @@ For `tools/bench_server.cpp`: about `GPU_MS 0.16`, `ITEM_US 110`.
 It's compute-bound from B ≈ 64, at about 77 TFLOP/s achieved. It re-reads
 256 tokens each decision, though a decision adds only about 5.
 
-## Cached causal move net (`nn/cached_move_net.py`, set aside)
+## Cached causal move net (`nn/sizing/cached_move_net.py`, set aside)
 
 The move net's size, but the log is causal, so each log token goes through
 the trunk once and its keys and values are cached. Per decision:
@@ -222,7 +222,7 @@ summaries, likely faster than 85k. That hasn't been estimated.
 
 ## bench_server sweep (2026-10-23)
 
-Raw lines in `nn/.sweep_raw.txt`. Ryzen 7 5825U laptop (8 cores, 16
+Raw lines in `nn/sizing/sweep_raw.txt`. Ryzen 7 5825U laptop (8 cores, 16
 threads), on AC with the `performance` governor. 7 s per run, seeds 1 and 2.
 Hoenn runs as `Options<FixedLog, NullChance, NullCalc>`: the log is written,
 chance and calc are off. It covers pools 1, 2 and 4 on 8 and 16 threads, and

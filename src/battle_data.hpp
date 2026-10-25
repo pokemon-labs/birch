@@ -6,6 +6,7 @@
 // the foe's Imprison. hoenn has no such choice, so `choose` answers it as
 // Showdown does (side.ts:731-760, 985-1000): an error, and the player's
 // request updated to rule it out, with no update and nothing for the foe.
+// A move when no move is usable is Struggle, with no error (side.ts:699).
 //
 // Each player reads its own view of the log (view.hpp's View, Showdown's
 // stream for that player): each update's bytes are rewritten per player and
@@ -34,15 +35,15 @@ using namespace hoenn;
 
 using Logged = Options<protocol::FixedLog, NullChance, NullCalc>;
 
-// What the request allows `player`: Showdown's legal choices.
-inline uint8_t choices(const Battle& battle, const RequestData& q, Player player,
-                       std::span<Choice, MAX_CHOICES> out) {
+// What the request allows: Showdown's legal choices, from the request alone,
+// so training and the ladder (client.hpp) compute them alike. Request side
+// slot s + 1 is hoenn's slot s + 1, and a choice of a one-entry list (a
+// lock, Struggle, Recharge) is move(0).
+inline uint8_t choices(const RequestData& q, std::span<Choice, MAX_CHOICES> out) {
   uint8_t n = 0;
   const auto switches = [&] {
-    const Side& side = battle.side(player);
-    for (uint8_t s = 2; s <= 6; s++) {
-      const Pokemon& p = side.get(s);
-      if (p.species != Species::None && !p.fainted()) out[n++] = Choice::swap(s);
+    for (uint8_t s = 1; s < q.size; s++) {
+      if (q.side[s].hp != 0) out[n++] = Choice::swap(uint8_t(s + 1));
     }
   };
   switch (q.kind) {
@@ -51,13 +52,12 @@ inline uint8_t choices(const Battle& battle, const RequestData& q, Player player
   case RequestData::Move_:
     if (q.active.locked) {
       out[n++] = Choice::move(0);
-      break;
+    } else {
+      for (uint8_t i = 0; i < 4; i++) {
+        const RequestData::ActiveMove& m = q.active.moves[i];
+        if (m.id != Move::None && !m.disabled) out[n++] = Choice::move(uint8_t(i + 1));
+      }
     }
-    for (uint8_t i = 0; i < 4; i++) {
-      const RequestData::ActiveMove& m = q.active.moves[i];
-      if (m.id != Move::None && !m.disabled) out[n++] = Choice::move(uint8_t(i + 1));
-    }
-    if (n == 0) out[n++] = Choice::move(0); // Struggle
     if (!q.active.trapped) switches();
     break;
   }
@@ -112,8 +112,17 @@ struct BattleData {
     assert(needs_choice(p));
     std::array<Choice, MAX_CHOICES> legal{};
     const uint8_t n = hoenn::choices(battle, p, result.request(p), legal);
-    bool ok = false;
-    for (uint8_t k = 0; k < n; k++) ok |= legal[k] == c;
+    bool ok = false, struggle = false;
+    for (uint8_t k = 0; k < n; k++) {
+      ok |= legal[k] == c;
+      struggle |= legal[k] == Choice::move(0);
+    }
+    // With no move usable (every one under the foe's hidden Imprison), any
+    // move is Struggle (side.ts:699, before the disabled check at :729).
+    if (!ok && struggle && c.type() == Choice::Move) {
+      c = Choice::move(0);
+      ok = true;
+    }
     if (!ok) {
       RequestData::Active& a = request[i].active;
       if (c.type() == Choice::Switch) {

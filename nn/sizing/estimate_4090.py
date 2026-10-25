@@ -1,6 +1,6 @@
 """Estimated RTX 4090 batched inference time for nn/move_net.py and
-nn/cached_move_net.py, without a GPU.
-~/.venv/bin/python nn/estimate_4090.py
+nn/sizing/cached_move_net.py, without a GPU.
+~/.venv/bin/python nn/sizing/estimate_4090.py
 
 A per-kernel roofline: each kernel takes max(FLOPs / achieved compute,
 bytes / achieved bandwidth) + a fixed per-kernel cost, summed over the
@@ -14,7 +14,7 @@ import sys
 import torch
 from torch.utils.flop_counter import FlopCounterMode
 
-sys.path.insert(0, __file__.rsplit("/", 1)[0])
+sys.path.insert(0, __file__.rsplit("/", 2)[0])  # nn/
 from cached_move_net import CachedConfig, CachedMoveNet
 from history_net import SLOTS, HistoryConfig, HistoryNet
 from move_net import CHOICES, COLUMNS, REQUEST_FIELDS, REQUEST_TOKENS, Config, MoveNet

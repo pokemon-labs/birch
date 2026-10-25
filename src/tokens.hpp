@@ -8,7 +8,9 @@
 // position 0 for a side itself (Win, SideStart).
 //
 // The layouts are protocol.hpp's encodings; message_size gives each one's
-// length and tokenize asserts it read exactly that.
+// length and tokenize asserts it read exactly that. A typed Hidden Power is
+// written as Move::HiddenPower, as Showdown's text shows it (the request
+// gives our own types).
 
 #pragma once
 
@@ -301,6 +303,10 @@ inline void tokenize(std::span<const uint8_t> bytes, Player viewer, std::vector<
     default: assert(false && "not a gen3 message");
     }
     assert(r.p == &bytes[i + 1 + size]);
+    // The text names every Hidden Power "Hidden Power": its type isn't shown.
+    for (const Column col : {MOVE, MOVE2}) {
+      if (is_hidden_power(Move(c[col]))) c[col] = int16_t(Move::HiddenPower);
+    }
     out.push_back(t);
     i += 1 + size;
   }

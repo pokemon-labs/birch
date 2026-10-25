@@ -36,7 +36,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-sys.path.insert(0, __file__.rsplit("/", 1)[0])
+sys.path.insert(0, __file__.rsplit("/", 2)[0])  # nn/
 from move_net import ACTIVE_MOVES, CHOICES, COLUMNS, KIND, REQUEST_FIELDS, REQUEST_TOKENS, Config, MoveNet
 
 

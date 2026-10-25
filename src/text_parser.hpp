@@ -41,6 +41,10 @@
 // - Mail, whose name is empty as Other's: "" is Other.
 // - A [still] or [notarget] with no move line to amend in its update, or a
 //   [still] that erased an -anim line.
+//
+// Text it can't read (a line it doesn't know, an unknown name or nickname, a
+// malformed field) throws ParseError, so a ladder client can give up on one
+// battle without crashing.
 
 #pragma once
 
@@ -51,6 +55,7 @@
 #include <cstring>
 #include <cstdint>
 #include <map>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -66,6 +71,10 @@ namespace birch {
 using namespace hoenn;
 using protocol::ArgType;
 
+struct ParseError : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+
 class TextParser {
  public:
   // `names` must give each Pokémon of a side a distinct nickname.
@@ -76,7 +85,7 @@ class TextParser {
     std::vector<std::string_view> ls;
     for (size_t i = 0; i < lines.size(); i++) {
       if (lines[i].starts_with("|split|")) {
-        assert(i + 2 < lines.size());
+        if (i + 2 >= lines.size()) throw ParseError("a |split| with no lines after it");
         ls.push_back(lines[i + 1]);
         i += 2;
       } else {
@@ -90,7 +99,11 @@ class TextParser {
     still_ = miss_ = notarget_ = 0;
     for (size_t i = 0; i < ls.size(); i++) {
       const std::string_view next = i + 1 < ls.size() ? ls[i + 1] : std::string_view();
-      line(split(ls[i]), next);
+      try {
+        line(split(ls[i]), next);
+      } catch (const ParseError& e) {
+        throw ParseError(std::string(e.what()) + " in \"" + std::string(ls[i]) + "\"");
+      }
     }
     flush();
     b(uint8_t(ArgType::None));
@@ -99,7 +112,14 @@ class TextParser {
 
  private:
   static constexpr size_t NONE = SIZE_MAX;
-  using Parts = std::vector<std::string_view>;
+
+  // A line's '|'-separated fields; a field past the end throws.
+  struct Parts : std::vector<std::string_view> {
+    const std::string_view& operator[](size_t i) const {
+      if (i >= size()) throw ParseError("a field missing");
+      return data()[i];
+    }
+  };
 
   const format::Names& names_;
   std::vector<uint8_t> out_;
@@ -153,6 +173,10 @@ class TextParser {
 
   // --- Reading.
 
+  static void need(bool ok, const std::string& what) {
+    if (!ok) throw ParseError(what);
+  }
+
   static Parts split(std::string_view s) {
     Parts p;
     size_t start = 0;
@@ -177,17 +201,15 @@ class TextParser {
     return s;
   }
 
-  static std::string_view after(std::string_view s, std::string_view prefix) {
-    if (!s.starts_with(prefix)) std::fprintf(stderr, "expected \"%.*s\" in \"%.*s\"\n", int(prefix.size()), prefix.data(), int(s.size()), s.data());
-    assert(s.starts_with(prefix));
+  std::string_view after(std::string_view s, std::string_view prefix) const {
+    need(s.starts_with(prefix), "expected \"" + std::string(prefix) + "\"");
     return s.substr(prefix.size());
   }
 
-  template <typename Map> static uint16_t find(const Map& m, std::string_view k) {
+  template <typename Map> uint16_t find(const Map& m, std::string_view k) const {
     const auto it = m.find(k);
-    if (it == m.end()) std::fprintf(stderr, "unknown name \"%.*s\"\n", int(k.size()), k.data());
-    assert(it != m.end() && "unknown name");
-    return it == m.end() ? 0 : it->second;
+    need(it != m.end(), "unknown name \"" + std::string(k) + "\"");
+    return it->second;
   }
 
   Move move_named(std::string_view s) const { return Move(find(moves_, s)); }
@@ -204,26 +226,28 @@ class TextParser {
 
   // "p1a: NICK" (active) or "p1: NICK" (benched).
   Ident ident(std::string_view s) const {
-    assert(s.size() > 4 && s[0] == 'p');
-    const Player p = s[1] == '1' ? Player::P1 : Player::P2;
     const size_t colon = s.find(": ");
+    need(s.size() > 4 && s[0] == 'p' && (s[1] == '1' || s[1] == '2') &&
+             (colon == 2 || colon == 3),
+         "bad ident \"" + std::string(s) + "\"");
+    const Player p = s[1] == '1' ? Player::P1 : Player::P2;
     const std::string_view nick = s.substr(colon + 2);
     for (uint8_t i = 0; i < 6; i++) {
       if (names_.nickname[uint8_t(p)][i] == nick) return {ID::init(p, uint8_t(i + 1)), colon == 2};
     }
-    assert(false && "unknown nickname");
+    need(false, "unknown nickname \"" + std::string(nick) + "\"");
     return {protocol::NO_ID, false};
   }
   ID of(std::string_view s) const { return ident(after(s, "[of] ")).id; }
 
-  static uint8_t status_bits(std::string_view s) {
+  uint8_t status_bits(std::string_view s) const {
     if (s == "slp") return Status::slp(1).bits;
     if (s == "tox") return Status::TOX;
     if (s == "psn") return Status::PSN;
     if (s == "brn") return Status::BRN;
     if (s == "frz") return Status::FRZ;
     if (s == "par") return Status::PAR;
-    assert(s.empty());
+    need(s.empty(), "unknown status \"" + std::string(s) + "\"");
     return 0;
   }
 
@@ -238,6 +262,7 @@ class TextParser {
       return;
     }
     const size_t slash = s.find('/'), space = s.find(' ');
+    need(slash != std::string_view::npos, "bad HP \"" + std::string(s) + "\"");
     const uint16_t h = number(s.substr(0, slash));
     max = number(s.substr(slash + 1, space == std::string_view::npos ? space : space - slash - 1));
     st = space == std::string_view::npos ? 0 : status_bits(s.substr(space + 1));
@@ -246,10 +271,11 @@ class TextParser {
     b(st);
   }
 
-  static uint16_t number(std::string_view s) {
+  uint16_t number(std::string_view s) const {
     uint32_t n = 0;
+    need(!s.empty() && s.size() <= 5, "bad number \"" + std::string(s) + "\"");
     for (const char c : s) {
-      assert(c >= '0' && c <= '9');
+      need(c >= '0' && c <= '9', "bad number \"" + std::string(s) + "\"");
       n = n * 10 + uint32_t(c - '0');
     }
     return uint16_t(n);
@@ -289,9 +315,9 @@ class TextParser {
   }
 
   void tables() {
-    for (uint16_t i = 1; i < SPECIES; i++) species_.emplace(display::SPECIES_NAMES[i], i);
+    for (uint16_t i = 1; i < hoenn::SPECIES; i++) species_.emplace(display::SPECIES_NAMES[i], i);
     // The first of a name: "Hidden Power" is the untyped one.
-    for (uint16_t i = 1; i < MOVES; i++) {
+    for (uint16_t i = 1; i < hoenn::MOVES; i++) {
       moves_.emplace(display::MOVE_NAMES[i], i);
       std::string idn;
       for (const char c : display::MOVE_NAMES[i]) {
@@ -299,8 +325,8 @@ class TextParser {
       }
       move_ids_.emplace(idn, i);
     }
-    for (uint16_t i = 1; i < ABILITIES; i++) abilities_.emplace(display::ABILITY_NAMES[i], i);
-    for (uint16_t i = 1; i < ITEMS; i++) {
+    for (uint16_t i = 1; i < hoenn::ABILITIES; i++) abilities_.emplace(display::ABILITY_NAMES[i], i);
+    for (uint16_t i = 1; i < hoenn::ITEMS; i++) {
       if (!display::ITEM_NAMES[i].empty()) items_.emplace(display::ITEM_NAMES[i], i);
     }
     static constexpr const char* TYPE_NAMES[TYPES] = {
@@ -361,7 +387,8 @@ class TextParser {
     const bool future = future_;
     future_ = tag == "-end" && p.size() == 4 &&
               (p[3] == "move: Future Sight" || p[3] == "move: Doom Desire");
-    const bool perish = !future && last_move_ == Move::PerishSong && p[2] == last_source_;
+    const bool perish = !future && last_move_ == Move::PerishSong && p.size() > 2 &&
+                      p[2] == last_source_;
     if (tag == "-miss" && (future || (!perish && (miss_ || move_at_ == NONE)))) {
       // With no move line, the [miss] went nowhere (a future attack's).
       if (miss_) miss_--;
@@ -396,7 +423,7 @@ class TextParser {
   // --- Lines.
 
   void line(const Parts& p, std::string_view next) {
-    assert(p.size() >= 2 && p[0].empty());
+    need(p.size() >= 2 && p[0].empty(), "not a protocol line");
     const std::string_view tag = p[1];
     amend(p, next);
     if (tag == "move" || tag == "-anim") {
@@ -422,7 +449,7 @@ class TextParser {
         if (p[i] == "[still]") still++;
         else if (p[i] == "[miss]") miss++;
         else if (p[i] == "[notarget]") notarget++;
-        else assert(false && "unknown move attribute");
+        else need(false, "unknown move attribute");
       }
       const ID target = p[4].empty() || p[4] == "null" ? target_of(source, m) : ident(p[4]).id;
       t(is_move ? ArgType::Move : ArgType::Anim);
@@ -533,7 +560,8 @@ class TextParser {
       static constexpr std::string_view STATS[7] = {"atk", "def", "spe", "spa", "spd",
                                                     "accuracy", "evasion"};
       uint8_t stat = 0;
-      while (STATS[stat] != p[3]) stat++;
+      while (stat < 7 && STATS[stat] != p[3]) stat++;
+      need(stat < 7, "unknown stat");
       if (tag == "-unboost") stat |= protocol::BOOST_DOWN;
       const bool item = p.size() > 5;
       if (item) stat |= protocol::BOOST_ITEM;
@@ -624,7 +652,8 @@ class TextParser {
       static constexpr std::string_view NAMES[5] = {"none", "RainDance", "SunnyDay", "Sandstorm",
                                                     "Hail"};
       uint8_t w = 0;
-      while (NAMES[w] != p[2]) w++;
+      while (w < 5 && NAMES[w] != p[2]) w++;
+      need(w < 5, "unknown weather");
       t(ArgType::Weather);
       b(w);
       if (p.size() == 3) {
@@ -685,7 +714,7 @@ class TextParser {
       }
       return;
     }
-    assert(false && "unknown line");
+    need(false, "unknown line");
   }
 
   // "Species, L50, M, shiny" -> its comma-separated parts.
@@ -764,11 +793,12 @@ class TextParser {
       b(uint8_t(ability_named(after(p[4], "[from] ability: "))));
       id(of_id);
     } else {
-      assert(p[4] == "[from] move: Wish");
+      need(p[4] == "[from] move: Wish", "unknown heal");
       b(uint8_t(H::Wish));
       const std::string_view nick = after(p[5], "[wisher] ");
       uint8_t pos = 0;
-      while (names_.nickname[uint8_t(x.player())][pos] != nick) pos++;
+      while (pos < 6 && names_.nickname[uint8_t(x.player())][pos] != nick) pos++;
+      need(pos < 6, "unknown wisher");
       b(uint8_t(pos + 1));
     }
   }
@@ -796,7 +826,7 @@ class TextParser {
                 : r == "Disable"       ? C::Disable
                 : r == "move: Imprison" ? C::Imprison
                                        : C::Damp;
-    assert(c != C::Damp || r == "ability: Damp");
+    need(c != C::Damp || r == "ability: Damp", "unknown cant");
     b(uint8_t(c));
     move(move_named(p[4]));
     if (c == C::Damp) id(of(p[5]));

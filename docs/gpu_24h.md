@@ -6,7 +6,7 @@ learns, and what to run next time. A rough budget: 16 h of main run is
 about 4,000 iterations, or 0.6B decisions (see "Phase 3"). Ataraxos used
 208B. So expect the first checkpoint to beat `random` and little more.
 
-Every number below marked *est.* comes from `nn/SIZES.md` or the CPU smoke
+Every number below marked *est.* comes from `nn/sizing/SIZES.md` or the CPU smoke
 tests (2026-10-23) and is unmeasured on a GPU.
 
 ## Before renting (done 2026-10-23)
@@ -61,7 +61,7 @@ The smoke tests turned up five gaps; all are closed:
 
 ## Phase 1: measure (≈ 0:45–2:30)
 
-These replace the estimates in `nn/SIZES.md`. Write every number there
+These replace the estimates in `nn/sizing/SIZES.md`. Write every number there
 with the date and "measured, 4090".
 
 1. **Learner memory and time per minibatch** at default size, bf16:
@@ -154,7 +154,7 @@ different size. With the defaults, lr stays at its ceiling for about
 - Pull every checkpoint, `log.jsonl`, `teams*.npz` and the checker
   outputs. Check the files open on the laptop before destroying the
   instance.
-- Write the measurements into `nn/SIZES.md`, and the outcome of Phase 2
+- Write the measurements into `nn/sizing/SIZES.md`, and the outcome of Phase 2
   and the main run into CLAUDE.md's "Training" status.
 
 ## If time runs short
