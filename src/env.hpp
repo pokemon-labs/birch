@@ -67,6 +67,38 @@ inline std::vector<Team> load_teams(const std::vector<std::string>& files, size_
   return teams;
 }
 
+// A set as SET_FIELDS int16s, for nn/matchup.py: species (0 for an empty
+// slot), the 4 moves (Hidden Power as its typed move, from the IVs; 0 past
+// the last), item, ability, nature, level, gender, happiness, then the IVs,
+// the EVs and the stats, each in hoenn's Stats order (HP, Atk, Def, Spe, SpA,
+// SpD).
+enum SetField : uint8_t {
+  SET_SPECIES, SET_MOVES, SET_ITEM = SET_MOVES + 4, SET_ABILITY, SET_NATURE, SET_LEVEL, SET_GENDER,
+  SET_HAPPINESS, SET_IVS, SET_EVS = SET_IVS + 6, SET_STATS = SET_EVS + 6, SET_FIELDS = SET_STATS + 6,
+};
+
+inline void encode_set(const helpers::Pokemon& p, int16_t* out) {
+  const auto stats6 = [](const Stats& s) { return std::array<uint16_t, 6>{s.hp, s.atk, s.def, s.spe, s.spa, s.spd}; };
+  const HiddenPower hp = hidden_power(p.ivs);
+  out[SET_SPECIES] = int16_t(p.species);
+  for (size_t i = 0; i < 4; i++) {
+    out[SET_MOVES + i] = int16_t(p.moves[i] == Move::HiddenPower ? hp.move : p.moves[i]);
+  }
+  out[SET_ITEM] = int16_t(p.item);
+  out[SET_ABILITY] = int16_t(p.ability);
+  out[SET_NATURE] = int16_t(p.nature);
+  out[SET_LEVEL] = p.level;
+  out[SET_GENDER] = int16_t(p.gender);
+  out[SET_HAPPINESS] = p.happiness;
+  const auto ivs = stats6(p.ivs), evs = stats6(p.evs);
+  const auto stats = stats6(calc_stats(p.species, p.nature, p.ivs, p.evs, p.level));
+  for (size_t i = 0; i < 6; i++) {
+    out[SET_IVS + i] = int16_t(ivs[i]);
+    out[SET_EVS + i] = int16_t(evs[i]);
+    out[SET_STATS + i] = int16_t(stats[i]);
+  }
+}
+
 struct Decision {
   uint32_t battle;
   uint32_t game; // the battle's game count when it was asked
@@ -143,6 +175,7 @@ class SelfPlay {
   }
   const std::vector<double>& team_probs() const { return prob_; }
   size_t pool_size() const { return teams_.size(); }
+  const std::vector<Team>& pool() const { return teams_; }
 
   // Starts every battle and gathers the first decisions.
   void reset() {

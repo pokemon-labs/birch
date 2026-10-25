@@ -384,6 +384,41 @@ bound and everything but the env is Python (the user's).
   user's go-ahead, 2026-10-24; `test_train` checks it against one pass). Magnet: half moves,
   half switches, uniform within, by default; `uniform` as an option
   (Claude's recommendation, accepted).
+- **Batch sizes** (the user's, 2026-10-25; not yet the code's defaults):
+  `games_per_iter` 16384 and `minibatch` 6144, `--microbatch` for memory.
+  The paper took ~6k kept decisions a step (`docs/SURVEY.md`, item 1);
+  raising the games with the batch keeps ~50 steps an iteration (*est.*,
+  ~310k kept) and brings the iteration-counted schedules closer to the
+  paper's per decision (item 2). Check `grad_norm` and the iteration time
+  on the 4090.
+- **Matchup net** (the user's, 2026-10-25; `nn/matchup.py`, in
+  `train.py` as `--matchup`, on by default with a pool): for team
+  building later. Exp3 stays; the matchup net trains on the same games and
+  feeds nothing back yet. Input: a whole pool team (species, moves, item,
+  ability, nature, EVs, IVs; slot 0 marked as the lead). Output P(A beats
+  B) = σ(M(A, B)), a tie 1/2, by BCE on s = (result + 1)/2.
+  - Form: M(A, B) = g(A, B) − g(B, A), antisymmetric by construction.
+    Per-team self-attention over the 6 sets, then cross-attention between
+    the two teams (the user's first idea, x(A)·y(B) − x(B)·y(A), was
+    replaced by attention, Claude's recommendation, accepted).
+  - Size: d 384, FF 1536, 6 self + 4 cross layers (the user's, agreed as
+    "≈ 15M"); built, it's 19.3M (the estimate left out the g head, 1.2M,
+    and the embeddings). A cross layer attends to both teams' tokens with
+    an own / foe embedding on the keys, so one pass gives g(A, B) and
+    g(B, A) (Claude's). *Est.* 0.42 GFLOP forward a game, ~2–2.5% of the move net's compute
+    per game at 5 epochs; activations ~2 GB at 2048 pairs a step in bf16.
+  - Data as Ataraxos's setup net (paper S3.3): the games that finished in
+    the iteration, no window (the user's); 5 epochs, batch 1024, Adam
+    LR 5e-5, grad norm clip 0.5, its own EMA 0.999; from iteration 0.
+  - Pool only, no truly random teams (the user's); the env exposes the
+    pool's sets as `team_sets` (`src/env.hpp`'s `encode_set`: Hidden Power
+    typed, stats computed). Auxiliary targets (margin, per-Pokémon
+    outcomes) paused (the user's); win/loss alone is the baseline.
+  - Evaluate on held-out pairs and held-out teams (Claude's, not
+    approved), against the empirical per-pair rate and a skew form over
+    team-ID embeddings. Logged now: each iteration's loss and Brier on its
+    games before training on them (`matchup/before_*`, net and EMA), a
+    held-out score over mostly seen pairs.
 - **Evaluation**: anchors, `random` first, then checkpoints as training
   gets better (the user's). Cross-play between parameter-search runs comes
   later (the user's plan).
@@ -503,7 +538,11 @@ Built and checked on this branch (nothing for the tracker yet):
   `nn/test_teams.py` (draws follow the weights, chi-square; Exp3 against
   itself reaches a known Nash) and `nn/test_train.py` (the learner reproduces the actor's log-probs and
   values exactly through cache wraps and carried-over games; returns match
-  a plain loop) and `nn/test_resume.py` all pass (2026-10-25, hoenn
+  a plain loop), `nn/test_resume.py` (the matchup net's optimizer carries
+  on) and `nn/test_matchup.py` (`team_sets`; antisymmetry, M(A, A) = 0,
+  bench order and move order ignored, the lead not; a known synthetic
+  matchup over the OU pool's sets fit to 0.559 against Bayes 0.554, from
+  log 2; state round trip) all pass (2026-10-25, hoenn
   cdcd5db). Torch is in `~/oak/.venv`, not the system Python; build
   `birch_env` with the system pybind11 (both are Python 3.14) and run the
   tests with `~/oak/.venv/bin/python`. A tiny-net CPU run on the OU teams

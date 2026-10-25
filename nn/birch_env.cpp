@@ -26,7 +26,9 @@
 // `set_team_weights(w)` sets the distribution new games draw teams from
 // (f64 [pool], normalized; uniform until set); `team_probs`, `team_counts`
 // (draws per team, both sides, since construction) and `team_names` are
-// properties.
+// properties. `team_sets` is the pool's sets, i16 [pool, 6, SET_FIELDS]
+// (src/env.hpp's encode_set; a team's empty slots are 0), for
+// nn/matchup.py.
 
 #include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
@@ -148,6 +150,7 @@ PYBIND11_MODULE(birch_env, m) {
   m.attr("COLUMNS") = int(birch::COLUMNS);
   m.attr("REQUEST_FIELDS") = int(birch::REQUEST_FIELDS);
   m.attr("MAX_CHOICES") = int(hoenn::MAX_CHOICES);
+  m.attr("SET_FIELDS") = int(birch::SET_FIELDS);
 
   py::class_<Env>(m, "SelfPlay")
       .def(py::init([](size_t battles, uint64_t seed, std::vector<std::string> teams,
@@ -212,6 +215,19 @@ PYBIND11_MODULE(birch_env, m) {
                                return out;
                              })
       .def_property_readonly("team_names", [](const Env& env) { return env.names; })
+      .def_property_readonly("team_sets",
+                             [](const Env& env) {
+                               const auto& pool = env.pool();
+                               auto out = array<int16_t>({py::ssize_t(pool.size()), 6, py::ssize_t(birch::SET_FIELDS)});
+                               int16_t* o = out.mutable_data();
+                               std::fill(o, o + out.size(), 0);
+                               for (size_t t = 0; t < pool.size(); t++) {
+                                 for (size_t i = 0; i < pool[t].size() && i < 6; i++) {
+                                   birch::encode_set(pool[t][i], o + (t * 6 + i) * birch::SET_FIELDS);
+                                 }
+                               }
+                               return out;
+                             })
       .def_property_readonly("battles", &SelfPlay::size)
       .def_property_readonly("decisions", &SelfPlay::decisions)
       .def_property_readonly("stats", [](const Env& env) {
