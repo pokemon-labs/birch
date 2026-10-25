@@ -1,6 +1,6 @@
 """Acting on the env's decisions (draft, 2026-10-23): a per-(battle, player)
 cache of update summaries on the device, so each decision encodes only its
-new chunk; and the anchors' evaluation.
+new chunk. Evaluation is nn/agents.py's.
 
 A game's summaries come from the weights of the moment they were computed,
 so within one game they can mix weights; the learner recomputes them all.
@@ -74,36 +74,3 @@ class Actor:
         logp = torch.log_softmax(logits.float(), -1)
         picks = logp.argmax(-1) if greedy else torch.multinomial(logp.exp(), 1)[:, 0]
         return picks.to(torch.uint8).cpu().numpy(), logp, value.float()
-
-
-def random_picks(obs, rng):
-    return (rng.random(len(obs["n"])) * obs["n"]).astype(np.uint8)
-
-
-def evaluate(env_factory, net, opponent, battles, device, seed, max_steps=100_000):
-    """`net` against `opponent` (a Policy, or None for random play): `net`
-    plays P1 in the even battles and P2 in the odd ones, and each battle's
-    first game counts, so long games aren't undercounted. Returns `net`'s
-    (wins, ties, losses)."""
-    env = env_factory(battles)
-    ours = Actor(net, battles, device)
-    theirs = Actor(opponent, battles, device) if opponent is not None else None
-    rng = np.random.default_rng(seed)
-    result = np.full(battles, -2, dtype=np.int64)  # net's: 1 win, 0 tie, -1 loss
-    obs = env.reset()
-    for _ in range(max_steps):
-        mine = (obs["battle"] % 2) == obs["player"]
-        picks = np.zeros(len(obs["n"]), np.uint8)
-        for rows, actor in ((np.flatnonzero(mine), ours), (np.flatnonzero(~mine), theirs)):
-            if len(rows) == 0:
-                continue
-            sub = subset(obs, rows)
-            picks[rows] = actor.act(sub)[0] if actor is not None else random_picks(sub, rng)
-        obs = env.step(picks)
-        for b, g, r in zip(obs["end_battle"], obs["end_game"], obs["end_result"]):
-            if g == 0:
-                result[b] = r if b % 2 == 0 else -r
-        if (result != -2).all():
-            break
-    done = result[result != -2]
-    return int((done == 1).sum()), int((done == 0).sum()), int((done == -1).sum())

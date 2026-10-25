@@ -37,6 +37,13 @@ class PolicyConfig(HistoryConfig):
     pass
 
 
+SIZES = {
+    "default": PolicyConfig(),
+    # for smoke tests on a CPU
+    "tiny": PolicyConfig(d=64, depth=2, heads=4, ff=128, field_d=16, update_depth=1),
+}
+
+
 def targets(choices: torch.Tensor) -> torch.Tensor:
     """Choice bytes [B, C] -> the index of each one's target in
     cat(nothing, 4 moves, 6 side slots): move(i) -> i (0 for Struggle),

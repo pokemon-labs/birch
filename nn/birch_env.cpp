@@ -8,7 +8,8 @@
 //
 // SelfPlay(battles, seed=1, teams=[], max_turns=0, shards=64, threads=8):
 // `teams` is a list of team files, pooled (none: truly random teams);
-// `max_turns` ties a battle as turn max_turns + 1 starts (0: hoenn's 1000).
+// `max_turns` ends a battle as turn max_turns + 1 starts, a tie with
+// end_capped set (0: hoenn's 1000).
 //
 // `reset()` and `step(picks)` return the next decisions as a dict:
 //   battle u32 [D], game u32 [D], player u8 [D] (0 P1, 1 P2)
@@ -18,7 +19,8 @@
 //   choices u8 [D, MAX_CHOICES] (hoenn's Choice bits: type in bits 0-1,
 //     slot above; 0 past n), n u8 [D], at least 2
 //   end_battle u32 [E], end_game u32 [E], end_result i8 [E] (P1's: 1 win,
-//     -1 loss, 0 tie): the games that ended in this call
+//     -1 loss, 0 tie): the games that ended in this call; end_capped u8 [E],
+//     1 for a tie by max_turns
 //   end_team i32 [E, 2], end_prob f64 [E, 2]: each side's pool team and
 //     the probability it was drawn with (-1 and 0 without a pool)
 // `picks` is one index per decision, into its choices.
@@ -29,6 +31,13 @@
 // properties. `team_sets` is the pool's sets, i16 [pool, 6, SET_FIELDS]
 // (src/env.hpp's encode_set; a team's empty slots are 0), for
 // nn/matchup.py.
+//
+// `game_data()` gives hoenn's tables for heuristic agents (nn/agents.py), as
+// a dict of arrays indexed by the enums: move_bp, move_type, move_accuracy,
+// move_hidden_power [MOVES] (None's row 0); species_types [SPECIES, 2], species_stats
+// [SPECIES, 6] (HP, Atk, Def, Spe, SpA, SpD), species_abilities [SPECIES, 2];
+// type_chart [TYPES, TYPES] (effectiveness x 10); and the constants
+// ARG_SWITCH, ARG_DRAG, TYPE_MYSTERY, TYPE_GROUND, ABILITY_LEVITATE.
 
 #include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
@@ -76,6 +85,7 @@ py::dict observe(const SelfPlay& env) {
   auto end_battle = array<uint32_t>({py::ssize_t(E)});
   auto end_game = array<uint32_t>({py::ssize_t(E)});
   auto end_result = array<int8_t>({py::ssize_t(E)});
+  auto end_capped = array<uint8_t>({py::ssize_t(E)});
   auto end_team = array<int32_t>({py::ssize_t(E), 2});
   auto end_prob = array<double>({py::ssize_t(E), 2});
 
@@ -90,6 +100,7 @@ py::dict observe(const SelfPlay& env) {
   uint32_t* eb = end_battle.mutable_data();
   uint32_t* eg = end_game.mutable_data();
   int8_t* er = end_result.mutable_data();
+  uint8_t* ec = end_capped.mutable_data();
   int32_t* et = end_team.mutable_data();
   double* ep = end_prob.mutable_data();
   po[D] = int64_t(T);
@@ -119,6 +130,7 @@ py::dict observe(const SelfPlay& env) {
         eb[e0[s] + k] = e.battle;
         eg[e0[s] + k] = e.game;
         er[e0[s] + k] = e.type == hoenn::Result::Win ? 1 : e.type == hoenn::Result::Lose ? -1 : 0;
+        ec[e0[s] + k] = e.capped;
         for (size_t side = 0; side < 2; side++) {
           et[(e0[s] + k) * 2 + side] = e.teams.index[side];
           ep[(e0[s] + k) * 2 + side] = e.teams.prob[side];
@@ -138,8 +150,59 @@ py::dict observe(const SelfPlay& env) {
   out["end_battle"] = end_battle;
   out["end_game"] = end_game;
   out["end_result"] = end_result;
+  out["end_capped"] = end_capped;
   out["end_team"] = end_team;
   out["end_prob"] = end_prob;
+  return out;
+}
+
+py::dict game_data() {
+  using namespace hoenn;
+  auto move_bp = array<int16_t>({py::ssize_t(MOVES)});
+  auto move_type = array<int16_t>({py::ssize_t(MOVES)});
+  auto move_accuracy = array<int16_t>({py::ssize_t(MOVES)});
+  auto move_hidden_power = array<bool>({py::ssize_t(MOVES)});
+  for (uint16_t m = 0; m < MOVES; m++) {
+    const bool none = m == 0;
+    move_bp.mutable_data()[m] = none ? 0 : get(Move(m)).bp;
+    move_type.mutable_data()[m] = none ? 0 : int16_t(get(Move(m)).type);
+    move_accuracy.mutable_data()[m] = none ? 0 : get(Move(m)).accuracy;
+    move_hidden_power.mutable_data()[m] = !none && get(Move(m)).effect == Effect::HiddenPower;
+  }
+  auto types = array<int16_t>({py::ssize_t(SPECIES), 2});
+  auto stats = array<int16_t>({py::ssize_t(SPECIES), 6});
+  auto abilities = array<int16_t>({py::ssize_t(SPECIES), 2});
+  std::fill(types.mutable_data(), types.mutable_data() + types.size(), 0);
+  std::fill(stats.mutable_data(), stats.mutable_data() + stats.size(), 0);
+  std::fill(abilities.mutable_data(), abilities.mutable_data() + abilities.size(), 0);
+  for (uint16_t s = 1; s < SPECIES; s++) {
+    const SpeciesData& d = get(Species(s));
+    const BaseStats& b = d.stats;
+    const int16_t row[6] = {b.hp, b.atk, b.def, b.spe, b.spa, b.spd};
+    for (size_t i = 0; i < 2; i++) {
+      types.mutable_data()[s * 2 + i] = int16_t(d.types[i]);
+      abilities.mutable_data()[s * 2 + i] = int16_t(d.abilities[i]);
+    }
+    for (size_t i = 0; i < 6; i++) stats.mutable_data()[s * 6 + i] = row[i];
+  }
+  auto chart = array<int16_t>({py::ssize_t(TYPES), py::ssize_t(TYPES)});
+  for (uint8_t a = 0; a < TYPES; a++) {
+    for (uint8_t d = 0; d < TYPES; d++) chart.mutable_data()[a * TYPES + d] = int16_t(effectiveness(Type(a), Type(d)));
+  }
+  py::dict out;
+  out["move_bp"] = move_bp;
+  out["move_type"] = move_type;
+  out["move_accuracy"] = move_accuracy;
+  out["move_hidden_power"] = move_hidden_power;
+  out["species_types"] = types;
+  out["species_stats"] = stats;
+  out["species_abilities"] = abilities;
+  out["type_chart"] = chart;
+  out["ARG_SWITCH"] = int(protocol::ArgType::Switch);
+  out["ARG_DRAG"] = int(protocol::ArgType::Drag);
+  out["TYPE_MYSTERY"] = int(Type::Mystery);
+  out["TYPE_GROUND"] = int(Type::Ground);
+  out["ABILITY_LEVITATE"] = int(Ability::Levitate);
   return out;
 }
 
@@ -151,6 +214,7 @@ PYBIND11_MODULE(birch_env, m) {
   m.attr("REQUEST_FIELDS") = int(birch::REQUEST_FIELDS);
   m.attr("MAX_CHOICES") = int(hoenn::MAX_CHOICES);
   m.attr("SET_FIELDS") = int(birch::SET_FIELDS);
+  m.def("game_data", &game_data);
 
   py::class_<Env>(m, "SelfPlay")
       .def(py::init([](size_t battles, uint64_t seed, std::vector<std::string> teams,
@@ -239,7 +303,7 @@ PYBIND11_MODULE(birch_env, m) {
         d["forced"] = forced; // one-choice requests answered without the net
         d["errors"] = errors; // picks Showdown would reject (an `update` request follows)
         d["games"] = games;
-        d["capped"] = capped; // games tied by max_turns
+        d["capped"] = capped; // games ended by max_turns
         return d;
       });
 }

@@ -1,0 +1,230 @@
+"""Agents and matches (2026-10-25): anything that picks from what a Showdown
+player sees.
+
+An agent gets the env's decisions (`act(obs)`, obs as nn/birch_env.cpp
+gives it, or a subset of one: battle, game, player, tokens, offsets,
+request, choices, n) and returns one pick per decision, an index into its
+choices. That is the net's whole input: its view of the log as tokens and
+the request, which src/client.hpp gives on Showdown exactly as the env does
+in training (tools/check_client.cpp). So every agent here reads only what a
+Showdown player can, and the same agent can play the ladder once a driver
+feeds it the Client's output.
+
+- NetAgent: a Policy, through the actor's summary cache.
+- RandomAgent: uniform over the legal choices.
+- MaxDamage: the move with the highest expected damage score against the
+  foe's active Pokémon, from the request and the log alone (below).
+
+`match(env_factory, a, b, battles, seed)` plays `a` against `b`: `a` is P1
+in the even battles and P2 in the odd ones; each battle's first game
+counts. `make_agent(name, ...)` turns an anchor name into an agent:
+"random", "maxdamage", or a checkpoint path.
+"""
+
+import sys
+
+import numpy as np
+import torch
+
+sys.path.insert(0, __file__.rsplit("/", 1)[0])
+import birch_env  # noqa: E402
+from actor import Actor, subset  # noqa: E402
+from policy import SIZES, Policy  # noqa: E402
+
+# request field layout (src/tokens.hpp's encode)
+HEADER, ACTIVE_MOVE, SIDE = 9, 4, 23
+SIDE0 = HEADER + 4 * ACTIVE_MOVE
+F_SPECIES, F_ACTIVE, F_ATK, F_DEF, F_SPE, F_SPA, F_SPD, F_MOVES, F_POWERS = 0, 6, 7, 8, 9, 10, 11, 12, 16
+# token columns (src/tokens.hpp's Column)
+KIND, ACTOR_COL, SPECIES_COL = 0, 3, 7
+MOVE, SWITCH = 1, 2  # hoenn's Choice::Type
+
+
+class Agent:
+    """`start(battles)` before a match; `act(obs)` -> picks u8 [D]."""
+
+    def start(self, battles: int):
+        pass
+
+    def act(self, obs) -> np.ndarray:
+        raise NotImplementedError
+
+
+class NetAgent(Agent):
+    def __init__(self, net, device, amp=True, greedy=False):
+        self.net, self.device, self.amp, self.greedy = net, device, amp, greedy
+
+    def start(self, battles):
+        self.actor = Actor(self.net, battles, self.device, amp=self.amp)
+
+    def act(self, obs):
+        return self.actor.act(obs, greedy=self.greedy)[0]
+
+
+class RandomAgent(Agent):
+    def __init__(self, seed=0):
+        self.rng = np.random.default_rng(seed)
+
+    def act(self, obs):
+        return (self.rng.random(len(obs["n"])) * obs["n"]).astype(np.uint8)
+
+
+class MaxDamage(Agent):
+    """The usual first benchmark for Pokémon bots. A move's score is
+
+        power x accuracy x STAB x effectiveness x our attacking stat
+          / the foe's base defending stat
+
+    with gen 3's split by the move's type (special types use SpA against
+    SpD). Power is hoenn's base power; Return and Frustration take theirs
+    from the request; Hidden Power counts as 70 (the request gives its type,
+    not its power); fixed-damage, counter and OHKO moves (base power 1) and
+    status moves score 0. Ground moves score 0 against a species whose only
+    ability is Levitate. The foe is the last species the log switched or
+    dragged in on its side, tracked per battle and game; its set is never
+    guessed. It attacks with the best scored move, ties broken at random;
+    with nothing scored, or no move to pick, it takes a random choice,
+    except that a switch alone (a faint or a forced switch) brings in the
+    Pokémon whose best move scores highest. Abilities, items, boosts,
+    weather and screens are ignored."""
+
+    def __init__(self, seed=0):
+        self.rng = np.random.default_rng(seed)
+        d = birch_env.game_data()
+        self.bp = d["move_bp"].astype(np.float64)
+        self.move_type = d["move_type"]
+        self.acc = d["move_accuracy"].astype(np.float64)
+        self.types = d["species_types"]
+        self.base = d["species_stats"].astype(np.float64)
+        self.abilities = d["species_abilities"]
+        self.chart = d["type_chart"].astype(np.float64) / 10
+        self.mystery = d["TYPE_MYSTERY"]
+        self.levitate = d["ABILITY_LEVITATE"]
+        self.ground = d["TYPE_GROUND"]
+        self.switch_kinds = (d["ARG_SWITCH"], d["ARG_DRAG"])
+        self.hidden_power = d["move_hidden_power"]
+        self.foe = {}  # (battle, player) -> (game, species)
+
+    def start(self, battles):
+        self.foe = {}
+
+    def _track(self, obs):
+        off, tok = obs["offsets"], obs["tokens"]
+        for i, (b, p, g) in enumerate(zip(obs["battle"].tolist(), obs["player"].tolist(), obs["game"].tolist())):
+            key = (b, p)
+            old = self.foe.get(key)
+            species = old[1] if old is not None and old[0] == g else 0
+            t = tok[off[i]:off[i + 1]]
+            # ident 1 + (side << 3 | position): the foe's side is 1
+            hit = np.isin(t[:, KIND], self.switch_kinds) & (((t[:, ACTOR_COL] - 1) >> 3) == 1)
+            if hit.any():
+                species = int(t[np.flatnonzero(hit)[-1], SPECIES_COL])
+            self.foe[key] = (g, species)
+
+    def _score(self, move, power, species, atk, spa, foe):
+        if move <= 0:
+            return 0.0
+        bp = power if power > 0 else 70.0 if self.hidden_power[move] else self.bp[move]
+        if bp <= 1:
+            return 0.0
+        t = self.move_type[move]
+        special = t > self.mystery
+        own = self.types[species]
+        stab = 1.5 if t in own else 1.0
+        if foe > 0:
+            ft = self.types[foe]
+            eff = self.chart[t, ft[0]] * (self.chart[t, ft[1]] if ft[1] != ft[0] else 1.0)
+            if t == self.ground and self.abilities[foe, 0] == self.levitate and self.abilities[foe, 1] in (0, self.levitate):
+                eff = 0.0
+            defense = self.base[foe, 5 if special else 2]
+        else:
+            eff, defense = 1.0, 100.0
+        acc = self.acc[move] / 100 if self.acc[move] > 0 else 1.0
+        return bp * acc * stab * eff * (spa if special else atk) / (2 * defense + 5)
+
+    def _best(self, req_side, foe):
+        sp = int(req_side[F_SPECIES])
+        if sp <= 0:
+            return 0.0
+        return max(self._score(int(req_side[F_MOVES + k]), float(req_side[F_POWERS + k]), sp,
+                               float(req_side[F_ATK]), float(req_side[F_SPA]), foe) for k in range(4))
+
+    def act(self, obs):
+        self._track(obs)
+        D = len(obs["n"])
+        picks = np.zeros(D, np.uint8)
+        for i in range(D):
+            n = int(obs["n"][i])
+            ch = obs["choices"][i, :n]
+            kind, slot = ch & 3, ch >> 2
+            req = obs["request"][i]
+            sides = req[SIDE0:].reshape(6, SIDE)
+            foe = self.foe[(int(obs["battle"][i]), int(obs["player"][i]))][1]
+            active = sides[np.flatnonzero(sides[:, F_ACTIVE])[0]] if sides[:, F_ACTIVE].any() else sides[0]
+            moves = np.flatnonzero(kind == MOVE)
+            if len(moves):
+                scores = np.zeros(len(moves))
+                for j, c in enumerate(moves):
+                    k = int(slot[c])
+                    if k == 0:  # a lock, Struggle or Recharge: the only move there is
+                        scores[j] = 1e-9
+                        continue
+                    m = int(req[HEADER + (k - 1) * ACTIVE_MOVE])
+                    power = float(active[F_POWERS + k - 1]) if active[F_MOVES + k - 1] == m else 0.0
+                    scores[j] = self._score(m, power, int(active[F_SPECIES]), float(active[F_ATK]),
+                                            float(active[F_SPA]), foe)
+                if scores.max() > 0:
+                    best = np.flatnonzero(scores == scores.max())
+                    picks[i] = moves[self.rng.choice(best)]
+                    continue
+                picks[i] = self.rng.integers(n)
+                continue
+            # switches only: the one whose best move scores highest
+            scores = np.array([self._best(sides[int(slot[c]) - 1], foe) for c in range(n)])
+            best = np.flatnonzero(scores == scores.max())
+            picks[i] = self.rng.choice(best)
+        return picks
+
+
+def load_policy(path, device, weights="ema"):
+    """A checkpoint's weights ("ema" or "net") as a Policy."""
+    ck = torch.load(path, map_location=device, weights_only=False)
+    net = Policy(SIZES[ck["config"]["size"]]).to(device).eval()
+    net.load_state_dict(ck[weights])
+    return net
+
+
+def make_agent(name, device, seed=0, amp=True):
+    """An anchor by name: "random", "maxdamage", or a checkpoint path (its
+    EMA weights)."""
+    if name == "random":
+        return RandomAgent(seed)
+    if name == "maxdamage":
+        return MaxDamage(seed)
+    return NetAgent(load_policy(name, device), device, amp)
+
+
+def match(env_factory, a: Agent, b: Agent, battles: int, max_steps=100_000):
+    """`a` against `b` over `battles` battles: `a` plays P1 in the even
+    battles and P2 in the odd ones, and each battle's first game counts, so
+    long games aren't undercounted. Returns `a`'s (wins, ties, losses);
+    a game ended by the env's turn cap is a tie."""
+    env = env_factory(battles)
+    a.start(battles)
+    b.start(battles)
+    result = np.full(battles, -2, dtype=np.int64)  # a's: 1 win, 0 tie, -1 loss
+    obs = env.reset()  # a game with no decision to send can end here already
+    for step in range(max_steps + 1):
+        for bt, g, r in zip(obs["end_battle"], obs["end_game"], obs["end_result"]):
+            if g == 0:
+                result[bt] = r if bt % 2 == 0 else -r
+        if (result != -2).all() or step == max_steps:
+            break
+        mine = (obs["battle"] % 2) == obs["player"]
+        picks = np.zeros(len(obs["n"]), np.uint8)
+        for rows, agent in ((np.flatnonzero(mine), a), (np.flatnonzero(~mine), b)):
+            if len(rows):
+                picks[rows] = agent.act(subset(obs, rows))
+        obs = env.step(picks)
+    done = result[result != -2]
+    return int((done == 1).sum()), int((done == 0).sum()), int((done == -1).sum())

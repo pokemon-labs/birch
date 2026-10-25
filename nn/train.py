@@ -15,7 +15,17 @@ advantage filter, one epoch, an EMA of the weights. The differences:
   - the setup network is Exp3 over the team pool (nn/teams.py; the user's,
     2026-10-23), its draws counted as the Nash estimate;
   - with a pool, the matchup net (nn/matchup.py, for team building later)
-    trains on each iteration's ended games after the move net's step.
+    trains on each iteration's ended games after the move net's step;
+  - a game ended by the turn cap (`max_turns`) is dropped: no trajectory,
+    no Exp3 round, no matchup example (the user's, 2026-10-25: the cap is
+    set so it rarely binds past the start);
+  - the LR and magnet schedules count trained decisions, one step per
+    `schedule_decisions` (5M, about one of the paper's iterations), where
+    stratego's code counts iterations (Claude's, 2026-10-25), so a change of
+    `games_per_iter` doesn't change how fast they anneal; 0 counts
+    iterations as stratego does;
+  - evaluation plays both the EMA and the current weights against each
+    anchor (nn/agents.py: "random", "maxdamage" or a checkpoint).
 
 Every Config field is a flag (`--gae_lambda 0.5`); a list takes several
 comma-separated values (`--anchors random,runs/a/ckpt100.pt`), so the
@@ -55,19 +65,13 @@ import torch.nn.functional as F
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import birch_env  # noqa: E402
-from actor import Actor, evaluate  # noqa: E402
+from actor import Actor  # noqa: E402
+from agents import NetAgent, make_agent, match  # noqa: E402
 from buffer import Buffer, minibatches, returns_and_advantages, split  # noqa: E402
-from policy import CHOICES, Policy, PolicyConfig, pad_chunks  # noqa: E402
+from policy import CHOICES, SIZES, Policy, pad_chunks  # noqa: E402
 import metrics  # noqa: E402
 import teams  # noqa: E402
 from matchup import Matchup  # noqa: E402
-
-SIZES = {
-    "default": PolicyConfig(),
-    # for smoke tests on a CPU
-    "tiny": PolicyConfig(d=64, depth=2, heads=4, ff=128, field_d=16, update_depth=1),
-}
-
 
 @dataclass
 class Config:
@@ -78,7 +82,9 @@ class Config:
     battles: int = 1024
     threads: int = 8
     seed: int = 1
-    max_turns: int = 100  # the training tie (the user's, 2026-10-23: 100 is long for ADV OU)
+    # the turn cap; a capped game is dropped (the user's, 2026-10-25: 200,
+    # so it rarely binds once play is past the start)
+    max_turns: int = 200
     # Exp3 over the team pool (nn/teams.py): uniform exploration gamma_t =
     # max(floor, gamma (1 + rounds / tau)^-decay), rounds two per game, about
     # 0.04 at 16M rounds (a 24 h rental; the user's, 2026-10-25), tau 0 fixed;
@@ -95,11 +101,13 @@ class Config:
     matchup_batch: int = 1024
     matchup_lr: float = 5e-5
     matchup_clip: float = 0.5
-    matchup_ema: float = 0.999
+    matchup_ema: float = 0.99  # per iteration, as the move net's
     # iteration
     iters: int = 10**9
-    games_per_iter: int = 2048
-    minibatch: int = 512  # kept decisions per gradient step
+    # the user's, 2026-10-25: ~6k kept decisions a step, as the paper's 16
+    # GPUs; ~50 steps an iteration (est.)
+    games_per_iter: int = 16384
+    minibatch: int = 6144  # kept decisions per gradient step
     # kept decisions per forward/backward pass, the gradients accumulated over a
     # minibatch's passes (the user's go-ahead, 2026-10-24); 0: one pass
     microbatch: int = 0
@@ -113,24 +121,29 @@ class Config:
     temperature_coef: float = 0.05
     temperature_decay: float = 0.3
     temperature_ceil: float = 0.1
-    temperature_floor: float = 0.001
+    temperature_floor: float = 0.005  # stratego's 0.001; Claude's, 2026-10-25
     lr_coef: float = 0.5
     lr_decay: float = 1.1
     lr_ceil: float = 1e-4
     lr_floor: float = 5e-6
+    # trained decisions per schedule step (0: one per iteration, as stratego)
+    schedule_decisions: float = 5e6
     weight_decay: float = 0.0
     max_grad_norm: float = 0.267
     adv_filt_rate: float = 0.75
     adv_filt_thresh: float = 0.01
-    ema_decay: float = 0.999
+    # per iteration: stratego's 0.999 over 42k iterations; 0.99 averages the
+    # last ~100 of a run of hundreds (the user's, 2026-10-25)
+    ema_decay: float = 0.99
     # "attack_switch": half on moves, half on switches, uniform within (the
     # default, 2026-10-23); "uniform": uniform over the legal choices
     magnet: str = "attack_switch"
-    # evaluation: "random" or checkpoint paths
-    anchors: list = field(default_factory=lambda: ["random"])
-    eval_every: int = 50
+    # evaluation (nn/agents.py): "random", "maxdamage" or checkpoint paths;
+    # every ~15 min and saves every ~30 min at ~125 s an iteration (est.)
+    anchors: list = field(default_factory=lambda: ["random", "maxdamage"])
+    eval_every: int = 7
     eval_battles: int = 512
-    save_every: int = 100
+    save_every: int = 15
     resume: str = ""  # "latest" or a checkpoint path
     device: str = "cuda" if torch.cuda.is_available() else "cpu"
     compile: bool = False
@@ -172,6 +185,11 @@ class Learner:
         self.optim = torch.optim.AdamW(self.net.parameters(), lr=cfg.lr_ceil, weight_decay=cfg.weight_decay)
         self.fwd = torch.compile(self.net) if cfg.compile else self.net
         self.it = 0
+        self.decisions = 0  # trained, for the schedules
+
+    def schedule_step(self):
+        cfg = self.cfg
+        return self.decisions / cfg.schedule_decisions if cfg.schedule_decisions > 0 else self.it
 
     def train(self, data, rng):
         cfg, dev = self.cfg, self.dev
@@ -181,12 +199,13 @@ class Learner:
                         float(adv.abs()[torch.randperm(len(adv))[:2**24]].quantile(cfg.adv_filt_rate)),
                         cfg.adv_filt_thresh)
         keep = (adv.abs() >= threshold).numpy()
-        lr = power_schedule(cfg.lr_coef, self.it, cfg.lr_decay, cfg.lr_ceil, cfg.lr_floor)
-        temperature = power_schedule(cfg.temperature_coef, self.it, cfg.temperature_decay,
+        step = self.schedule_step()
+        lr = power_schedule(cfg.lr_coef, step, cfg.lr_decay, cfg.lr_ceil, cfg.lr_floor)
+        temperature = power_schedule(cfg.temperature_coef, step, cfg.temperature_decay,
                                      cfg.temperature_ceil, cfg.temperature_floor)
         for g in self.optim.param_groups:
             g["lr"] = lr
-        stats.update(lr=lr, temperature=temperature, adv_threshold=threshold,
+        stats.update(lr=lr, temperature=temperature, schedule_step=step, adv_threshold=threshold,
                      decisions=len(adv), kept=int(keep.sum()))
         stats.update(metrics.data_stats(data, ret, adv))
         before = [p.detach().clone() for p in self.net.parameters()]
@@ -199,6 +218,7 @@ class Learner:
                 sums[k] = max(sums.get(k, v), v) if k.endswith("_max") else sums.get(k, 0.0) + v
             steps += 1
         self.it += 1
+        self.decisions += len(data.n)
         with torch.no_grad():
             for e, p in zip(self.ema.parameters(), self.net.parameters()):
                 e.mul_(cfg.ema_decay).add_(p.detach(), alpha=1 - cfg.ema_decay)
@@ -301,7 +321,7 @@ class Learner:
         """Written to a temporary file and renamed, so a sync never copies
         half a checkpoint."""
         ck = dict(net=self.net.state_dict(), ema=self.ema.state_dict(), optim=self.optim.state_dict(),
-                  it=self.it, config=dataclasses.asdict(self.cfg),
+                  it=self.it, decisions=self.decisions, config=dataclasses.asdict(self.cfg),
                   exp3=exp3.state() if exp3 is not None else None,
                   rng=rng.bit_generator.state if rng is not None else None,
                   torch_rng=torch.get_rng_state(),
@@ -317,14 +337,7 @@ class Learner:
         self.ema.load_state_dict(ck["ema"])
         self.optim.load_state_dict(ck["optim"])
         self.it = ck["it"]
-
-
-def load_policy(path, device):
-    """A checkpoint's EMA weights, as an anchor."""
-    ck = torch.load(path, map_location=device, weights_only=False)
-    net = Policy(SIZES[ck["config"]["size"]]).to(device).eval()
-    net.load_state_dict(ck["ema"])
-    return net
+        self.decisions = ck.get("decisions", 0)
 
 
 def latest_checkpoint(run):
@@ -434,12 +447,23 @@ def main(argv=None):
                 print("the checkpoint has no matchup net; it starts fresh")
     actor = Actor(learner.net, cfg.battles, cfg.device, amp=cfg.amp)
     buffer = Buffer(learner.net.c.max_lines)
+    ends_team, ends_result = [], []
+
+    def ended(obs):
+        done = obs["end_capped"] == 0  # capped games are dropped
+        if exp3 is not None and done.any():
+            exp3.update(obs["end_team"][done], obs["end_prob"][done], obs["end_result"][done])
+            env.set_team_weights(exp3.probs())
+            ends_team.append(obs["end_team"][done])
+            ends_result.append(obs["end_result"][done])
+
     obs = env.reset()
+    ended(obs)  # a game with no decision to send can end in reset
     log = open(os.path.join(cfg.run, "log.jsonl"), "a")
     if ck is not None:
         log.write(json.dumps({"resume": learner.it}) + "\n")
         log.flush()
-    anchors = {a: (None if a == "random" else load_policy(a, cfg.device)) for a in cfg.anchors}
+    anchors = {a: make_agent(a, cfg.device, cfg.seed, cfg.amp) for a in cfg.anchors}
     start_gpu_log(cfg)
     env_before = env.stats
 
@@ -449,7 +473,6 @@ def main(argv=None):
         peak_gb(learner.dev)
         decisions = 0
         net_s = env_s = 0.0
-        ends_team, ends_result = [], []
         learner.net.eval()
         while buffer.games() < cfg.games_per_iter:
             ta = time.perf_counter()
@@ -462,11 +485,7 @@ def main(argv=None):
             env_s += time.perf_counter() - tc
             net_s += tb - ta
             buffer.end(obs)
-            if exp3 is not None and len(obs["end_result"]):
-                exp3.update(obs["end_team"], obs["end_prob"], obs["end_result"])
-                env.set_team_weights(exp3.probs())
-                ends_team.append(obs["end_team"])
-                ends_result.append(obs["end_result"])
+            ended(obs)
         t1 = time.perf_counter()
         act_gb = peak_gb(learner.dev)
         data = buffer.take()
@@ -478,6 +497,8 @@ def main(argv=None):
             stats["matchup_s"] = time.perf_counter() - t2
             if learner.dev.type == "cuda":
                 stats["matchup_gb"] = peak_gb(learner.dev)
+        ends_team.clear()
+        ends_result.clear()
         r = data.reward[::1]
         env_now = env.stats
         d_env = {k: env_now[k] - env_before[k] for k in env_now}
@@ -498,13 +519,17 @@ def main(argv=None):
             stats.update(teams.summary(exp3, team_counts))
         t3 = time.perf_counter()
         if learner.it % cfg.eval_every == 0:
-            for name, opp in anchors.items():
-                w, t, l = evaluate(lambda b: env_factory(b, cfg.seed + 10**6 + learner.it), learner.ema, opp,
-                                   cfg.eval_battles, cfg.device, cfg.seed + learner.it)
-                score = (w + t / 2) / max(1, w + t + l)
-                stats[f"eval/{os.path.basename(name)}"] = score
-                stats[f"eval/{os.path.basename(name)}_wtl"] = [w, t, l]
-                stats[f"eval/{os.path.basename(name)}_ci95"] = list(metrics.wilson(score, w + t + l))
+            # the EMA as eval/, the current weights as eval_net/, on the same battles
+            for prefix, net in (("eval", learner.ema), ("eval_net", learner.net)):
+                net.eval()
+                ours = NetAgent(net, cfg.device, cfg.amp)
+                for name, opp in anchors.items():
+                    w, t, l = match(lambda b: env_factory(b, cfg.seed + 10**6 + learner.it), ours, opp,
+                                    cfg.eval_battles)
+                    score = (w + t / 2) / max(1, w + t + l)
+                    stats[f"{prefix}/{os.path.basename(name)}"] = score
+                    stats[f"{prefix}/{os.path.basename(name)}_wtl"] = [w, t, l]
+                    stats[f"{prefix}/{os.path.basename(name)}_ci95"] = list(metrics.wilson(score, w + t + l))
         t4 = time.perf_counter()
         if learner.it % cfg.save_every == 0:
             learner.save(os.path.join(cfg.run, f"ckpt{learner.it}.pt"), exp3, rng, team_counts, mu)
@@ -525,7 +550,7 @@ def main(argv=None):
                 "matchup/before_ema_loss")
         print(" ".join(f"{k}={stats[k]:.4g}" if isinstance(stats.get(k), float) else f"{k}={stats.get(k)}"
                        for k in keys if k in stats) + "".join(f" {k}={v:.3f}" for k, v in stats.items()
-                                               if k.startswith("eval/") and isinstance(v, float)), flush=True)
+                                               if k.startswith("eval") and isinstance(v, float)), flush=True)
 
 
 if __name__ == "__main__":

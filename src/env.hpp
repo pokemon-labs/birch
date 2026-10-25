@@ -11,8 +11,10 @@
 // set; nn/teams.py's Exp3 sets them), or with no pool two truly random ones
 // (random_team.hpp). Each End carries its teams and the probability each was
 // drawn with, for Exp3's importance weights; `team_counts` counts the draws.
-// With `max_turns`, a battle still going as turn max_turns + 1 starts is a
-// tie, as Showdown's turn limit is (turn 1000 played, data.hpp's MAX_TURNS).
+// With `max_turns`, a battle still going as turn max_turns + 1 starts ends
+// as a tie with `capped` set, as Showdown's turn limit is (turn 1000 played,
+// data.hpp's MAX_TURNS); the trainer drops capped games (the user's,
+// 2026-10-25).
 //
 // The battles are split into fixed shards, each with its own RNG and run on
 // any thread, so the output depends on the seed and the shard count, not on
@@ -119,6 +121,7 @@ struct End {
   uint32_t game;
   Result::Type type; // P1's view: Win, Lose or Tie
   Teams teams;
+  bool capped = false; // a Tie by max_turns
 };
 
 struct Shard {
@@ -268,8 +271,8 @@ class SelfPlay {
     battles_[b].reset(*helpers::init_battle(sh.rng(), teams_[t.index[0]], teams_[t.index[1]]));
   }
 
-  void end(Shard& sh, size_t b, Result::Type type) {
-    sh.ends.push_back({uint32_t(b), games_[b], type, teams_of_[b]});
+  void end(Shard& sh, size_t b, Result::Type type, bool capped = false) {
+    sh.ends.push_back({uint32_t(b), games_[b], type, teams_of_[b], capped});
     sh.games++;
     games_[b]++;
     start(sh, b);
@@ -283,7 +286,7 @@ class SelfPlay {
     case BattleData::Advanced:
       if (max_turns_ && d.battle.turn > max_turns_) {
         sh.capped++;
-        end(sh, b, Result::Tie);
+        end(sh, b, Result::Tie, true);
       }
       break;
     case BattleData::Ended:

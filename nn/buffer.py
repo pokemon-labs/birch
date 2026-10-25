@@ -8,7 +8,8 @@ and the KL to the data policy are for.
 
 The store is columnar: each step's decisions are appended as arrays, and a
 trajectory is a list of global decision ids. `take` gathers the finished
-trajectories and compacts the store to the open ones.
+trajectories and compacts the store to the open ones. Games ended by the
+turn cap are dropped, never trained on.
 """
 
 from dataclasses import dataclass
@@ -46,11 +47,14 @@ class Buffer:
         self.done = []           # (ids, reward, player)
 
     def end(self, obs):
-        """Closes the games that ended in this env call. Call before `add`."""
-        for b, g, r in zip(obs["end_battle"].tolist(), obs["end_game"].tolist(), obs["end_result"].tolist()):
+        """Closes the games that ended in this env call. Call before `add`.
+        A game ended by the turn cap is dropped (the user's, 2026-10-25):
+        its decisions are never trained on and it doesn't count."""
+        for b, g, r, c in zip(obs["end_battle"].tolist(), obs["end_game"].tolist(), obs["end_result"].tolist(),
+                              obs["end_capped"].tolist()):
             for p, sign in ((0, 1), (1, -1)):
                 t = self.open.pop((b, p), None)
-                if t is not None and t[0] == g and t[1]:
+                if t is not None and t[0] == g and t[1] and not c:
                     self.done.append((t[1], sign * r, p))
 
     def add(self, obs, pick, logp, value):
