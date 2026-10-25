@@ -68,8 +68,8 @@ const hpTyped = MOVES.map((n, i) => i).filter(i => MOVES[i].startsWith('HiddenPo
 const moveIndex = {};
 MOVES.forEach((n, i) => { if (i && !n.startsWith('HiddenPower')) moveIndex[toID(moveName[i])] = i; });
 moveIndex.hiddenpower = MOVES.indexOf('HiddenPower');
-// Items hoenn names one for one (not Other, Mail, KnockedOff).
-const items = ITEMS.map((n, i) => [n, i]).filter(([n]) => !['Other', 'Mail', 'KnockedOff'].includes(n))
+// Items hoenn names one for one (not Other or Mail).
+const items = ITEMS.map((n, i) => [n, i]).filter(([n]) => !['Other', 'Mail'].includes(n))
   .map(([n, i]) => [n === 'None' ? '' : itemNames.find(([, e]) => e === n)?.[0], i])
   .filter(([id]) => id === '' || (id && dex.items.get(id).exists));
 const abilities = abilityIds.map((id, i) => [id ? dex.abilities.get(id).name : '', i]).slice(1);

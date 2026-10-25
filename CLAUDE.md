@@ -131,7 +131,10 @@ model's parameter space. There are two kinds:
 The public state comes out the same whichever log builds it. The template
 holds HP as a percent on both sides; a 1-player model knows p and masks
 p's split log down to public itself (exact HP to percent on p's own lines;
-p's own Pressure line dropped). So no spectator view is needed in hoenn.
+p's own Pressure line dropped). So the models need no spectator view.
+(hoenn has one anyway since e082617: `protocol::Spectator`, Showdown's
+channel 0, P2's view of P1's view. Available for tests or the 2-player
+model's public part; nothing uses it yet.)
 
 ### 1-player models: coarse and fine (the user's, 2026-10-20 and 10-21)
 
@@ -188,7 +191,14 @@ tight under the budget.
   gives `|error|` and an `update: true` request with no new log (probably
   how `maybeTrapped` resolves, unchecked); the end has a log and no
   request; a reconnect resends the request. So tie each request to the
-  chunk before it.
+  chunk before it. Since hoenn's port of Showdown c0845f3 (2026-10-24), a
+  replacement that faints to Spikes is asked again while the other side's
+  replacement waits (gen 3 `checkFainted` after each switch; hoenn's
+  `Request::next`), so one faint phase can give two switch requests in a
+  row. `test_env` passes with it. The same port moved some log lines:
+  Destiny Bond and Grudge print before the faint line, Pursuit's faints
+  before the switch, and a future attack's faint waits for the residuals'
+  end.
 - **No Viewer** (the user's, 2026-10-23; replaces 2026-10-22's typed
   categories per `Viewer`). Showdown's channels differ only in the other
   side's HP (hp/max becomes percent/100) and its Pressure line being
@@ -463,15 +473,20 @@ Built and checked on this branch (nothing for the tracker yet):
 - `model/spread_sampler.hpp`: `check_spread_sampler`, 0 failures.
 - `model/validator.hpp` + `validator_data.hpp`: `fuzz_validator.cjs` +
   `check_validator`, 300k sets and 30k teams, 0 disagreements.
+  Regenerated 2026-10-25 against hoenn's Showdown pin c0845f3
+  (`gen_validator_data.cjs` takes `complexBans` as an array or a Map); OU
+  now bans Guillotine, Horn Drill, Fissure and Sheer Cold outright. 200k
+  sets and 20k teams (seeds 1, 2), 0 disagreements.
 - `ItemObs`, `AbilityObs`, `MoveObs`, `learnsets.hpp`, `teambuilder.hpp`
   (0 mismatches against the client's moveIsNotUseless): `check_obs`,
   `check_move_obs`.
 - `src/obs.hpp` (raw Obs) and `src/bookkeeping.hpp` over them (2026-10-23,
-  draft). No checker in the repo yet; a scratch check fed the omniscient
-  log and both views into Bookkeeping and compared some public fields with
-  the true battle: 20,000 games seed 2, only `taunt` (20) and Durations
-  `encore` (2) differ, the same in every view, and the state is
-  byte-identical to the old typed Bookkeeping's on the omniscient log.
+  draft), checked by `tools/check_bookkeeping.cpp`: the omniscient log and
+  both views against the true battle on the fields its header lists. 5000
+  games seed 2 (2026-10-25, hoenn cdcd5db): only Durations `disable` (24,
+  the same before the hoenn update) differs. Not tracked yet: hoenn's new
+  `Side::truant_turn`, `knocked_off` and `attract_source` (2026-10-24),
+  which the public-state template will need.
 - `rollout_spreads`, `ban_resolution` (2000 games × 2 seeds, 0 failures;
   without Choice Band and type items, the Atk range over every world goes
   from 86 to 30 wide), `check_divergence` ("Testing").
@@ -480,14 +495,19 @@ Built and checked on this branch (nothing for the tracker yet):
   `nn/test_teams.py` (draws follow the weights, chi-square; Exp3 against
   itself reaches a known Nash) and `nn/test_train.py` (the learner reproduces the actor's log-probs and
   values exactly through cache wraps and carried-over games; returns match
-  a plain loop), both pass. A tiny-net CPU run on the OU teams runs end to
-  end; nothing learned yet. Not tried: GPU (bf16, compile), real speed,
-  DDP, resume.
+  a plain loop) and `nn/test_resume.py` all pass (2026-10-25, hoenn
+  cdcd5db). Torch is in `~/oak/.venv`, not the system Python; build
+  `birch_env` with the system pybind11 (both are Python 3.14) and run the
+  tests with `~/oak/.venv/bin/python`. A tiny-net CPU run on the OU teams
+  runs end to end; nothing learned yet. Not tried: GPU (bf16, compile),
+  real speed, DDP.
 
 CI (`.github/workflows/test.yml`, the user's, 2026-10-22): builds
 `check_text_parser` with g++-14 against pokemon-labs/hoenn at
 `HOENN_COMMIT` and runs 20,000 games at seed 1 (about a minute). Bump the
-pin after the checkers pass against a newer hoenn. Birch has no remote yet,
+pin after the checkers pass against a newer hoenn. Pinned at cdcd5db
+(2026-10-25; was a9811e3): every tool builds, and the checkers and nn tests
+pass there. Birch has no remote yet,
 so it runs once the repo is on GitHub.
 
 Next for training: a short default-size run on a rented 4090 (bf16, speed,
@@ -622,8 +642,12 @@ Decisions in the sections above carry their dates. The rest:
      Whether unrevealed foe species are modelled is the user's call.
    - Hidden Power's power has no evidence once its damage is ignored:
      drop it from the field and let the sampler get it from the IVs.
-   - `ItemObs` leaves `KnockedOff` possible: rule it out as a starting
-     item, or make `ItemObs` the current item.
+   - `ItemObs` and Knock Off (restated 2026-10-25: hoenn removed
+     `Item::KnockedOff`; Knock Off leaves `Item::None` and
+     `Side::knocked_off` marks the Pokémon, which can take an item again
+     by Trick or Thief and drops it at switch-in, as Showdown c0845f3).
+     Claude's recommendation: `ItemObs` is the starting item, and the
+     current item and `knocked_off` are public state.
    - The spread sampler is `long double` (12 ms to build on full sets,
      26 µs a sample); `double` is 4-5× faster but `soft(λ)` below about
      0.004 underflows into full budget only.

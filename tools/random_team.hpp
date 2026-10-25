@@ -19,7 +19,7 @@ using Team = std::vector<helpers::Pokemon>;
 // species (repeats allowed), any ability, 1-4 distinct moves but Struggle
 // (bare Hidden Power), any item or none 10% of the time, level 1-100, IVs
 // 0-31, EVs 0-255 with no total, any nature, happiness 0-255, any gender.
-// Only what Showdown names: no Cacophony, Mail or KnockedOff.
+// Only what Showdown names: no Cacophony or Mail.
 inline Team random_team(std::mt19937_64& rng) {
   const auto pick = [&](uint32_t n) { return uint32_t(rng() % n); };
   Team team(1 + pick(6));

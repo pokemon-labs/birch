@@ -232,7 +232,6 @@ function formatRules(key, id) {
     return v.checkSpecies(set, s, s, {}) !== null;
   });
   const bannedItems = ITEMS.map(n => {
-    if (n === 'KnockedOff') return true;
     const members = n === 'None' ? [''] : itemNames.filter(([, e]) => e === n).map(([i]) => i);
     // Legal if some Showdown item it stands for is.
     return !members.some(i => {
@@ -266,7 +265,8 @@ function formatRules(key, id) {
     }
     throw new Error(`ban atom ${a}`);
   };
-  const bans = list => list.map(([rule, , limit, atoms]) => {
+  // An array before Showdown c0845f3, a Map by rule ID since.
+  const bans = list => [...(Array.isArray(list) ? list : list.values())].map(([rule, , limit, atoms]) => {
     const a = atoms.map(atom);
     return a.includes(null) ? null : {rule, limit, atoms: a};
   }).filter(Boolean);

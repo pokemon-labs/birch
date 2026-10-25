@@ -695,7 +695,7 @@ constexpr void Bookkeeping::apply(const Obs& latest, const History& history) {
     case S::Yawn: v.yawn = 2; break;
     case S::Disable:
       reveal(who, m.move(2));
-      v.disabled_move = m.move(2);
+      v.disabled_move = hoenn::is_hidden_power(m.move(2)) ? hoenn::Move::HiddenPower : m.move(2);
       d.disable = acted(history, who.player()) ? 1 : 2;
       break;
     case S::TypeChange:

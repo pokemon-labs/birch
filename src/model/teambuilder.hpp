@@ -17,7 +17,7 @@
 namespace birch {
 
 // The teambuilder's item headers, best first. Unlisted: not offered in gen 3
-// (Showdown marks it nonstandard), and None and KnockedOff.
+// (Showdown marks it nonstandard), and None.
 enum class ItemTier : uint8_t {
   Popular,
   Items,
@@ -79,7 +79,6 @@ constexpr ItemTier item_tier(hoenn::Item item) {
   case Item::SmokeBall:
   case Item::Everstone:
   case Item::LuckyEgg:
-  case Item::KnockedOff:
     return ItemTier::Unlisted;
 
   // Other is mostly Useless (balls, stones, fossils, flavour berries), but
