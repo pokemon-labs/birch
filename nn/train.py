@@ -19,7 +19,9 @@ Every Config field is a flag (`--gae_lambda 0.5`); a list takes several
 comma-separated values (`--anchors random,runs/a/ckpt100.pt`), so the
 team files can follow as positional arguments. The run directory gets
 config.json, log.jsonl (one line per iteration), ckpt{it}.pt and, with a
-pool, teams{it}.npz (Exp3's log-weights and p, the draw counts, the names).
+pool, teams{it}.npz (Exp3's log-weights, p and q_avg, the draw counts, the names).
+On CUDA, gpu.csv samples nvidia-smi (`--gpu_log` seconds); log.jsonl's
+`time` lines it up with the phases. The diagnostics are nn/metrics.py's.
 
 `--resume latest` (the run's newest checkpoint) or `--resume PATH` carries on
 from a checkpoint: weights, EMA, optimizer, iteration, Exp3, the draw counts
@@ -32,11 +34,15 @@ any earlier one with the same `it`.
 """
 
 import argparse
+import atexit
 import dataclasses
 import json
 import math
 import os
 import re
+import resource
+import shutil
+import subprocess
 import sys
 import time
 from dataclasses import dataclass, field
@@ -50,6 +56,7 @@ import birch_env  # noqa: E402
 from actor import Actor, evaluate  # noqa: E402
 from buffer import Buffer, minibatches, returns_and_advantages, split  # noqa: E402
 from policy import CHOICES, Policy, PolicyConfig, pad_chunks  # noqa: E402
+import metrics  # noqa: E402
 import teams  # noqa: E402
 
 SIZES = {
@@ -69,8 +76,14 @@ class Config:
     threads: int = 8
     seed: int = 1
     max_turns: int = 100  # the training tie (the user's, 2026-10-23: 100 is long for ADV OU)
-    # Exp3 over the team pool: uniform exploration, and the step size (0: gamma / pool size)
+    # Exp3 over the team pool (nn/teams.py): uniform exploration gamma_t =
+    # max(floor, gamma (1 + rounds / tau)^-decay), rounds two per game, about
+    # 0.04 at 16M rounds (a 24 h rental; the user's, 2026-10-25), tau 0 fixed;
+    # the step size (0: gamma_t / pool size)
     team_gamma: float = 0.1
+    team_gamma_floor: float = 0.01
+    team_gamma_tau: float = 3e6
+    team_gamma_decay: float = 0.5
     team_eta: float = 0.0
     # iteration
     iters: int = 10**9
@@ -111,6 +124,9 @@ class Config:
     device: str = "cuda" if torch.cuda.is_available() else "cpu"
     compile: bool = False
     amp: bool = True  # bf16 autocast on CUDA, actor and learner
+    # seconds between nvidia-smi samples into the run's gpu.csv (utilization,
+    # memory, power, clocks), to read against log.jsonl's phase times; 0: off
+    gpu_log: float = 2.0
 
 
 def power_schedule(coef, step, decay, ceil, floor):
@@ -161,19 +177,25 @@ class Learner:
             g["lr"] = lr
         stats.update(lr=lr, temperature=temperature, adv_threshold=threshold,
                      decisions=len(adv), kept=int(keep.sum()))
+        stats.update(metrics.data_stats(data, ret, adv))
+        before = [p.detach().clone() for p in self.net.parameters()]
         sums = {}
         steps = 0
         self.net.train()
         for group in minibatches(data, keep, cfg.minibatch, rng):
             out = self.step(data, split(data, group, keep, cfg.microbatch), keep, ret, adv, temperature)
             for k, v in out.items():
-                sums[k] = sums.get(k, 0.0) + v
+                sums[k] = max(sums.get(k, v), v) if k.endswith("_max") else sums.get(k, 0.0) + v
             steps += 1
         self.it += 1
         with torch.no_grad():
             for e, p in zip(self.ema.parameters(), self.net.parameters()):
                 e.mul_(cfg.ema_decay).add_(p.detach(), alpha=1 - cfg.ema_decay)
-        stats.update({k: v / max(1, steps) for k, v in sums.items()}, grad_steps=steps)
+            # the iteration's step against the weights' size
+            delta = sum(float((p - b).double().pow(2).sum()) for p, b in zip(self.net.parameters(), before))
+            norm = sum(float(b.double().pow(2).sum()) for b in before)
+        stats.update({k: v if k.endswith("_max") else v / max(1, steps) for k, v in sums.items()},
+                     grad_steps=steps, param_norm=math.sqrt(norm), update_ratio=math.sqrt(delta / max(norm, 1e-30)))
         return stats
 
     def forward(self, data, group, keep):
@@ -213,9 +235,11 @@ class Learner:
         """One optimizer step over a minibatch given as micro-batches
         (`split`)."""
         out = self.gradients(data, micros, keep, ret, adv, temperature)
-        grad_norm = torch.nn.utils.clip_grad_norm_(self.net.parameters(), self.cfg.max_grad_norm)
+        grad_norm = torch.nn.utils.clip_grad_norm_(self.net.parameters(), self.cfg.max_grad_norm).item()
         self.optim.step()
-        return dict(out, grad_norm=grad_norm.item())
+        # grad_norm is before clipping; grad_clipped averages to the share of steps clipped
+        return dict(out, grad_norm=grad_norm, grad_norm_max=grad_norm,
+                    grad_clipped=float(grad_norm > self.cfg.max_grad_norm))
 
     def gradients(self, data, micros, keep, ret, adv, temperature):
         """The minibatch's gradients in .grad, accumulated over its
@@ -232,7 +256,7 @@ class Learner:
             loss, out = self.loss(data, g, keep, ret, adv, temperature)
             (loss * (k / total)).backward()
             for key, v in out.items():
-                sums[key] = sums.get(key, 0.0) + v * k / total
+                sums[key] = max(sums.get(key, v), v) if key.endswith("_max") else sums.get(key, 0.0) + v * k / total
         return sums
 
     def loss(self, data, group, keep, ret, adv, temperature):
@@ -254,10 +278,13 @@ class Learner:
         value_loss = F.binary_cross_entropy_with_logits(value.float(), R)
         loss = (cfg.policy_coef * policy_loss + temperature * kl_magnet + cfg.vf_coef * value_loss
                 + cfg.kl_coef * kl_data)
-        entropy = -(p * logp).sum(-1).mean()
+        ent = -(p * logp).sum(-1)
+        entropy = ent.mean()
         return loss, dict(loss=loss.item(), policy_loss=policy_loss.item(), value_loss=value_loss.item(),
                           kl_data=kl_data.item(), kl_magnet=kl_magnet.item(), entropy=entropy.item(),
-                          clip_frac=((ratio - 1).abs() > cfg.clip_range).float().mean().item())
+                          entropy_norm_learner=(ent / torch.log(n.float())).mean().item(),
+                          clip_frac=((ratio - 1).abs() > cfg.clip_range).float().mean().item(),
+                          ratio_mean=ratio.mean().item(), ratio_max=ratio.max().item())
 
     def save(self, path, exp3=None, rng=None, team_counts=None):
         """Written to a temporary file and renamed, so a sync never copies
@@ -305,6 +332,31 @@ def peak_gb(dev):
     return gb
 
 
+def cpu_seconds():
+    """This process's user + system CPU time, all threads (the env's included)."""
+    t = os.times()
+    return t.user + t.system
+
+
+def rss_peak_gb():
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 2**20  # KiB on Linux
+
+
+def start_gpu_log(cfg):
+    """nvidia-smi sampling into the run's gpu.csv every cfg.gpu_log seconds,
+    appended across resumes; None on CPU, without nvidia-smi, or off. It's
+    stopped at a normal exit or Ctrl-C; a killed trainer leaves it running."""
+    if cfg.gpu_log <= 0 or not str(cfg.device).startswith("cuda") or shutil.which("nvidia-smi") is None:
+        return None
+    out = open(os.path.join(cfg.run, "gpu.csv"), "a")
+    proc = subprocess.Popen(
+        ["nvidia-smi", "--query-gpu=timestamp,utilization.gpu,utilization.memory,memory.used,power.draw,"
+         "power.limit,clocks.sm,temperature.gpu", "--format=csv,nounits", f"--loop-ms={int(cfg.gpu_log * 1000)}"],
+        stdout=out, stderr=subprocess.DEVNULL)
+    atexit.register(proc.terminate)
+    return proc
+
+
 def parse(argv) -> Config:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     for f in dataclasses.fields(Config):
@@ -348,7 +400,8 @@ def main(argv=None):
     # a fresh run keeps the seed; a resumed one mustn't replay the first games
     env_seed = cfg.seed if ck is None else int(np.random.SeedSequence([cfg.seed, learner.it]).generate_state(1)[0])
     env = env_factory(cfg.battles, env_seed)
-    exp3 = teams.Exp3(len(env.team_probs), cfg.team_gamma, cfg.team_eta) if cfg.teams else None
+    exp3 = teams.Exp3(len(env.team_probs), cfg.team_gamma, cfg.team_eta, cfg.team_gamma_floor,
+                      cfg.team_gamma_tau, cfg.team_gamma_decay) if cfg.teams else None
     # the env counts its own draws from zero; earlier runs' draws are added here
     counts_before = np.zeros(len(env.team_probs), np.int64)
     if ck is not None and exp3 is not None:
@@ -366,17 +419,26 @@ def main(argv=None):
         log.write(json.dumps({"resume": learner.it}) + "\n")
         log.flush()
     anchors = {a: (None if a == "random" else load_policy(a, cfg.device)) for a in cfg.anchors}
+    start_gpu_log(cfg)
+    env_before = env.stats
 
     while learner.it < cfg.iters:
         t0 = time.perf_counter()
+        cpu0 = cpu_seconds()
         peak_gb(learner.dev)
         decisions = 0
+        net_s = env_s = 0.0
         learner.net.eval()
         while buffer.games() < cfg.games_per_iter:
-            picks, logp, value = actor.act(obs)
+            ta = time.perf_counter()
+            picks, logp, value = actor.act(obs)  # picks come back to the CPU, so the GPU work is done
+            tb = time.perf_counter()
             buffer.add(obs, picks, logp, value)
             decisions += len(picks)
+            tc = time.perf_counter()
             obs = env.step(picks)
+            env_s += time.perf_counter() - tc
+            net_s += tb - ta
             buffer.end(obs)
             if exp3 is not None and len(obs["end_result"]):
                 exp3.update(obs["end_team"], obs["end_prob"], obs["end_result"])
@@ -387,10 +449,18 @@ def main(argv=None):
         stats = learner.train(data, rng)
         t2 = time.perf_counter()
         r = data.reward[::1]
+        env_now = env.stats
+        d_env = {k: env_now[k] - env_before[k] for k in env_now}
+        env_before = env_now
         stats.update(it=learner.it, games=len(data.length) // 2, act_decisions=decisions,
                      decisions_per_s=decisions / (t1 - t0), act_s=t1 - t0, train_s=t2 - t1,
+                     act_net_s=net_s, act_env_s=env_s, act_other_s=t1 - t0 - net_s - env_s,
+                     learner_decisions_per_s=len(data.n) / (t2 - t1), learner_kept_per_s=stats["kept"] / (t2 - t1),
                      mean_length=float(data.length.mean()), ties=float((r == 0).mean()),
-                     **{f"env_{k}": v for k, v in env.stats.items()})
+                     capped_rate=d_env["capped"] / max(1, d_env["games"]),
+                     error_rate=d_env["errors"] / max(1, decisions),
+                     forced_frac=d_env["forced"] / max(1, d_env["forced"] + decisions),
+                     **{f"env_{k}": v for k, v in env_now.items()})
         if learner.dev.type == "cuda":
             stats.update(act_gb=act_gb, train_gb=peak_gb(learner.dev))
         team_counts = counts_before + env.team_counts if exp3 is not None else None
@@ -401,22 +471,27 @@ def main(argv=None):
             for name, opp in anchors.items():
                 w, t, l = evaluate(lambda b: env_factory(b, cfg.seed + 10**6 + learner.it), learner.ema, opp,
                                    cfg.eval_battles, cfg.device, cfg.seed + learner.it)
-                stats[f"eval/{os.path.basename(name)}"] = (w + t / 2) / max(1, w + t + l)
+                score = (w + t / 2) / max(1, w + t + l)
+                stats[f"eval/{os.path.basename(name)}"] = score
                 stats[f"eval/{os.path.basename(name)}_wtl"] = [w, t, l]
+                stats[f"eval/{os.path.basename(name)}_ci95"] = list(metrics.wilson(score, w + t + l))
         t4 = time.perf_counter()
         if learner.it % cfg.save_every == 0:
             learner.save(os.path.join(cfg.run, f"ckpt{learner.it}.pt"), exp3, rng, team_counts)
             if exp3 is not None:
-                np.savez(os.path.join(cfg.run, f"teams{learner.it}.npz"), log_w=exp3.log_w, p=exp3.probs(),
+                np.savez(os.path.join(cfg.run, f"teams{learner.it}.npz"), log_w=exp3.log_w, p=exp3.probs(), q_avg=exp3.q_avg(),
                          counts=team_counts, names=np.array(env.team_names))
         t5 = time.perf_counter()
-        stats.update(eval_s=t4 - t3, save_s=t5 - t4, iter_s=t5 - t0)
+        stats.update(eval_s=t4 - t3, save_s=t5 - t4, iter_s=t5 - t0, time=time.time(),
+                     games_per_s=stats["games"] / (t5 - t0), decisions_per_s_total=decisions / (t5 - t0),
+                     cpu_cores=(cpu_seconds() - cpu0) / (t5 - t0), rss_peak_gb=rss_peak_gb())
         if learner.dev.type == "cuda":
             stats["eval_gb"] = peak_gb(learner.dev)
         log.write(json.dumps(stats) + "\n")
         log.flush()
-        keys = ("it", "games", "decisions_per_s", "act_s", "train_s", "iter_s", "act_gb", "train_gb", "loss", "value_loss", "entropy", "kl_data",
-                "clip_frac", "kept", "mean_length", "ties", "teams/p_eff", "teams/nash_eff")
+        keys = ("it", "games", "games_per_s", "decisions_per_s", "act_s", "train_s", "iter_s", "act_gb", "train_gb", "loss",
+                "value_loss", "value_ev", "entropy", "entropy_norm", "kl_data", "clip_frac", "grad_clipped", "kept",
+                "mean_length", "ties", "teams/gamma", "teams/p_eff", "teams/nash_eff", "teams/q_avg_eff")
         print(" ".join(f"{k}={stats[k]:.4g}" if isinstance(stats.get(k), float) else f"{k}={stats.get(k)}"
                        for k in keys if k in stats) + "".join(f" {k}={v:.3f}" for k, v in stats.items()
                                                if k.startswith("eval/") and isinstance(v, float)), flush=True)

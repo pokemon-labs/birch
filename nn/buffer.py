@@ -34,6 +34,7 @@ class Data:
     start: np.ndarray     # [G]
     length: np.ndarray    # [G]
     reward: np.ndarray    # [G] the player's: 1, 0, -1
+    player: np.ndarray    # [G] 0 P1, 1 P2
 
 
 class Buffer:
@@ -42,7 +43,7 @@ class Buffer:
         self.parts = []          # per step: dict of arrays
         self.size = 0            # decisions stored
         self.open = {}           # (battle, player) -> (game, [ids])
-        self.done = []           # (ids, reward)
+        self.done = []           # (ids, reward, player)
 
     def end(self, obs):
         """Closes the games that ended in this env call. Call before `add`."""
@@ -50,7 +51,7 @@ class Buffer:
             for p, sign in ((0, 1), (1, -1)):
                 t = self.open.pop((b, p), None)
                 if t is not None and t[0] == g and t[1]:
-                    self.done.append((t[1], sign * r))
+                    self.done.append((t[1], sign * r, p))
 
     def add(self, obs, pick, logp, value):
         D = len(obs["n"])
@@ -94,14 +95,15 @@ class Buffer:
     def take(self) -> Data:
         """The finished trajectories; the store keeps only the open ones."""
         cat = self._columns()
-        ids = np.array([i for t, _ in self.done for i in t], dtype=np.int64)
-        length = np.array([len(t) for t, _ in self.done], dtype=np.int64)
-        reward = np.array([r for _, r in self.done], dtype=np.int64)
+        ids = np.array([i for t, _, _ in self.done for i in t], dtype=np.int64)
+        length = np.array([len(t) for t, _, _ in self.done], dtype=np.int64)
+        reward = np.array([r for _, r, _ in self.done], dtype=np.int64)
+        player = np.array([p for _, _, p in self.done], dtype=np.int64)
         g = self._gather(cat, ids)
         data = Data(tokens=g["tokens"], offsets=np.r_[0, np.cumsum(g["lengths"])].astype(np.int64),
                     request=g["request"], choices=g["choices"], n=g["n"], pick=g["pick"], logp=g["logp"],
                     value=g["value"], start=np.r_[0, np.cumsum(length)[:-1]].astype(np.int64),
-                    length=length, reward=reward)
+                    length=length, reward=reward, player=player)
         # Compact: renumber the open trajectories' decisions from 0.
         keep = np.array([i for _, t in self.open.values() for i in t], dtype=np.int64)
         if len(keep):

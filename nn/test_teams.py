@@ -8,7 +8,10 @@
 - a zero weight is never drawn;
 - Exp3 against itself on a symmetric zero-sum matrix game with a known
   Nash (rock-paper-scissors plus dominated teams): its draws' empirical
-  distribution gets near the Nash, and the dominated teams lose weight.
+  distribution gets near the Nash, and the dominated teams lose weight;
+  with gamma annealed (eta coupled), the draws and the softmax average get
+  nearer, the dominated teams' share falling below the fixed gamma's floor;
+- Exp3's state round-trips, the annealed gamma included.
 """
 
 import os
@@ -56,6 +59,22 @@ def env_draws(files, battles=512, steps=400, seed=1):
     print(f"env: {K} teams, {n} draws over {games} ended games, chi2 {chi2:.0f} on {dof} dof: ok")
 
 
+def play(exp3, M, rounds, rng, batch=64):
+    """Exp3 against itself on M (P(row beats column)), `batch` games per
+    weight update, as the env's steps batch them. Returns the draw counts."""
+    K = len(M)
+    counts = np.zeros(K)
+    for _ in range(rounds // batch):
+        p = exp3.probs()
+        t = rng.choice(K, size=(batch, 2), p=p)
+        np.add.at(counts, t.ravel(), 1)
+        win = rng.random(batch) < M[t[:, 0], t[:, 1]]
+        tie = rng.random(batch) < 0.02
+        result = np.where(tie, 0, np.where(win, 1, -1))
+        exp3.update(t, p[t], result)
+    return counts
+
+
 def exp3_nash(rounds=400_000, seed=0):
     # P(row beats column): rock-paper-scissors by margins 0.7 / 0.3 between
     # teams 0-2, and teams 3-5 beaten by everything at 0.8.
@@ -69,16 +88,7 @@ def exp3_nash(rounds=400_000, seed=0):
                 M[i, d], M[d, i] = 0.8, 0.2
     rng = np.random.default_rng(seed)
     exp3 = Exp3(K, gamma=0.05, eta=0.002)
-    counts = np.zeros(K)
-    batch = 64  # games per weight update, as the env's steps batch them
-    for _ in range(rounds // batch):
-        p = exp3.probs()
-        t = rng.choice(K, size=(batch, 2), p=p)
-        np.add.at(counts, t.ravel(), 1)
-        win = rng.random(batch) < M[t[:, 0], t[:, 1]]
-        tie = rng.random(batch) < 0.02
-        result = np.where(tie, 0, np.where(win, 1, -1))
-        exp3.update(t, p[t], result)
+    counts = play(exp3, M, rounds, rng)
     emp = counts / counts.sum()
     # The Nash is uniform on 0-2; exploration keeps gamma / K on each team.
     nash = np.r_[np.full(3, 1 / 3), np.zeros(3)] * (1 - exp3.gamma) + exp3.gamma / K
@@ -87,6 +97,30 @@ def exp3_nash(rounds=400_000, seed=0):
     assert gap < 0.05 and exploit < 0.03, (emp, exploit)
     print(f"exp3: empirical {np.round(emp, 3)}, max gap to Nash {gap:.3f}, "
           f"best response edge {exploit:.3f}: ok")
+
+    # annealed: gamma 0.3 -> 0.01, eta coupled
+    nash = np.r_[np.full(3, 1 / 3), np.zeros(3)]
+    fixed = Exp3(K, gamma=0.3)
+    fixed_emp = play(fixed, M, rounds, np.random.default_rng(seed + 1))
+    fixed_emp /= fixed_emp.sum()
+    ann = Exp3(K, gamma=0.3, gamma_floor=0.01, gamma_tau=rounds / 50, gamma_decay=0.5)
+    emp = play(ann, M, rounds, np.random.default_rng(seed + 1))
+    emp /= emp.sum()
+    assert abs(ann.gamma - max(0.01, 0.3 * (1 + ann.rounds / ann.gamma_tau) ** -0.5)) < 1e-12
+    assert ann.gamma < 0.05 and abs(ann.eta - ann.gamma / K) < 1e-15
+    q = ann.q_avg()
+    dominated_fixed, dominated_ann, dominated_q = fixed_emp[3:].sum(), emp[3:].sum(), q[3:].sum()
+    assert dominated_ann < dominated_fixed and dominated_q < dominated_ann, (dominated_fixed, dominated_ann, dominated_q)
+    assert dominated_ann < 0.3 / 2 and np.abs(q - nash).max() < 0.05, (emp, q)
+    exploit = (M @ emp).max() - 0.5
+    assert exploit < 0.03, exploit
+    print(f"exp3 annealed: gamma {ann.gamma:.3f}, dominated share: fixed gamma 0.3 {dominated_fixed:.3f}, "
+          f"annealed draws {dominated_ann:.3f}, softmax average {dominated_q:.3f}; "
+          f"q_avg gap to Nash {np.abs(q - nash).max():.3f}: ok")
+
+    again = Exp3(K, gamma=0.3, gamma_floor=0.01, gamma_tau=rounds / 50, gamma_decay=0.5)
+    again.load(ann.state())
+    assert again.gamma == ann.gamma and np.array_equal(again.q_sum, ann.q_sum) and np.allclose(again.probs(), ann.probs())
 
 
 if __name__ == "__main__":

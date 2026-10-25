@@ -356,7 +356,11 @@ bound and everything but the env is Python (the user's).
   rounds, P1's team rewarded s = (result + 1)/2, P2's 1 − s, each over the
   probability it was drawn with (the env reports it). The weights persist
   over the run; the draw counts (`team_counts`) are the Nash estimate.
-  γ 0.1, η = γ/K by default (Claude's). **`max_turns`**: a training tie,
+  γ 0.1, η = γ/K by default (Claude's). γ anneals over Exp3 rounds (the
+  user's, 2026-10-25: a fixed γ costs about (e − 1)γ of regret forever):
+  γ_t = max(0.01, 0.1 (1 + t/3M)^−0.5), about 0.04 at 16M rounds, η_t =
+  γ_t/K coupled, no warm-up; `q_avg`, the softmax averaged over rounds, is
+  a second Nash estimate without the exploration floor. **`max_turns`**: a training tie,
   100 by default (the user's: 100 turns is long for ADV OU).
 - **Policy head** (`nn/policy.py`): q from the active Pokémon's request
   token; k per choice = key(E[Choice byte] + the target's request token:
@@ -492,6 +496,10 @@ Built and checked on this branch (nothing for the tracker yet):
   from 86 to 30 wide), `check_divergence` ("Testing").
 - Training (2026-10-23, "Training"): `nn/test_env.py` (choices, offsets,
   game ids, thread-count independence, the turn cap; random and OU teams)
+  `nn/test_metrics.py` (log.jsonl's diagnostics, `nn/metrics.py`: value
+  explained variance, Brier and calibration, entropy over log(legal),
+  switch rate, P1's score, update size, grad clipping, phase times,
+  throughput, Wilson intervals on evals; gpu.csv from nvidia-smi; 2026-10-25)
   `nn/test_teams.py` (draws follow the weights, chi-square; Exp3 against
   itself reaches a known Nash) and `nn/test_train.py` (the learner reproduces the actor's log-probs and
   values exactly through cache wraps and carried-over games; returns match
