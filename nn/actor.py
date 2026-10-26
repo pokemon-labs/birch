@@ -12,7 +12,7 @@ import numpy as np
 import torch
 
 sys.path.insert(0, __file__.rsplit("/", 1)[0])
-from policy import CHOICES, Policy, pad_chunks  # noqa: E402
+from policy import CHOICES, Policy, buckets, pad_chunks  # noqa: E402
 
 
 def to(x, device):
@@ -31,8 +31,12 @@ def subset(obs, rows):
 
 
 class Actor:
-    def __init__(self, net: Policy, battles: int, device, dtype=torch.bfloat16, amp=True):
-        """`amp`: autocast to `dtype` on CUDA (CPU always runs float32)."""
+    def __init__(self, net: Policy, battles: int, device, dtype=torch.bfloat16, amp=True,
+                 hist_edges=(16, 48, 128), hist_min_rows=64, window=0):
+        """`amp`: autocast to `dtype` on CUDA (CPU always runs float32).
+        `hist_edges`, `hist_min_rows`: the history's padding groups
+        (policy.buckets). `window`: the latest summaries a decision sees
+        (0: max_updates)."""
         self.net = net
         self.device = torch.device(device)
         self.dtype = dtype
@@ -42,6 +46,10 @@ class Actor:
         self.cache = torch.zeros(battles * 2, self.M, c.d, device=self.device)
         self.count = torch.zeros(battles * 2, dtype=torch.long, device=self.device)
         self.game = torch.full((battles * 2,), -1, dtype=torch.long, device=self.device)
+        self.edges, self.min_rows = list(hist_edges), hist_min_rows
+        self.window = min(self.M, window or self.M)
+        # history slots: real summaries, run (grouped), and one group's
+        self.hist = np.zeros(3, np.int64)
 
     @torch.no_grad()
     def act(self, obs, greedy=False):
@@ -66,11 +74,21 @@ class Actor:
             s = self.net.summarize(lines, request)
             self.cache[key, self.count[key] % self.M] = s.float()
             self.count[key] += 1
-            cnt = self.count[key].clamp(max=self.M)
-            U = int(cnt.max())
-            idx = (self.count[key][:, None] - U + torch.arange(U, device=dev)) % self.M
-            hist = self.cache[key[:, None], idx]
-            logits, value = self.net(hist, cnt, request, choices, n, lines)
+            cnt = self.count[key].clamp(max=self.window)
+            c = cnt.cpu().numpy()
+            logits = torch.empty(D, CHOICES, device=dev)
+            value = torch.empty(D, device=dev)
+            slots = 0
+            for rows in buckets(c, self.edges, self.min_rows):
+                U = int(c[rows].max())
+                r = torch.from_numpy(rows).to(dev)
+                kr = key[r]
+                idx = (self.count[kr][:, None] - U + torch.arange(U, device=dev)) % self.M
+                hist = self.cache[kr[:, None], idx]
+                lg, v = self.net(hist, cnt[r], request[r], choices[r], n[r], lines[r])
+                logits[r], value[r] = lg.float(), v.float()  # bf16 under autocast
+                slots += len(rows) * U
+            self.hist += (c.sum(), slots, D * c.max())
         logp = torch.log_softmax(logits.float(), -1)
         picks = logp.argmax(-1) if greedy else torch.multinomial(logp.exp(), 1)[:, 0]
         return picks.to(torch.uint8).cpu().numpy(), logp, value.float()

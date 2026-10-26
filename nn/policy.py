@@ -22,6 +22,7 @@ max_updates summaries, the current one last.
 import sys
 from dataclasses import dataclass
 
+import numpy as np
 import torch
 import torch.nn as nn
 
@@ -104,6 +105,27 @@ def pad_chunks(tokens: torch.Tensor, offsets: torch.Tensor, max_lines: int) -> t
     col = torch.arange(row.numel()) - torch.repeat_interleave(torch.cumsum(lengths, 0) - lengths, lengths)
     out[row, col] = tokens[first[row] + col]
     return out
+
+
+def buckets(cnt: np.ndarray, edges, min_rows: int) -> list:
+    """Rows [D] grouped by history length (2026-10-26), so each group pads
+    the history to its own longest: sorted by `cnt`, cut after each edge (a
+    group holds counts up to its edge, the last everything above), a group
+    under `min_rows` rows joined to the next longer one (the longest to the
+    one before). No edges: one group of every row."""
+    order = np.argsort(cnt, kind="stable")
+    if not len(edges):
+        return [order]
+    bounds = [0]
+    for c in [*np.searchsorted(cnt[order], edges, side="right"), len(order)]:
+        if c - bounds[-1] >= max(1, min_rows):
+            bounds.append(int(c))
+    if bounds[-1] < len(order):
+        if len(bounds) > 1:
+            bounds[-1] = len(order)
+        else:
+            bounds.append(len(order))
+    return [order[a:b] for a, b in zip(bounds, bounds[1:])]
 
 
 def check(seed=0):

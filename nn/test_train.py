@@ -73,6 +73,10 @@ def main():
     ap.add_argument("--max_updates", type=int, default=8)
     ap.add_argument("--max_lines", type=int, default=6)
     ap.add_argument("--takes", type=int, default=3)
+    # small, so the history groups (policy.buckets) are exercised
+    ap.add_argument("--hist_edges", default="2,5")
+    ap.add_argument("--hist_min_rows", type=int, default=4)
+    ap.add_argument("--window", type=int, default=0)
     ap.add_argument("--device", default="cpu")
     ap.add_argument("--amp", action="store_true")
     ap.add_argument("teams", nargs="*")
@@ -80,11 +84,14 @@ def main():
     torch.manual_seed(0)
     train.SIZES["test"] = PolicyConfig(d=32, depth=2, heads=4, ff=64, field_d=8, update_depth=1,
                                        max_updates=args.max_updates, max_lines=args.max_lines)
-    cfg = train.Config(size="test", device=args.device, battles=args.battles, teams=args.teams, amp=args.amp)
+    cfg = train.Config(size="test", device=args.device, battles=args.battles, teams=args.teams, amp=args.amp,
+                       hist_edges=args.hist_edges, hist_min_rows=args.hist_min_rows, window=args.window)
     learner = train.Learner(cfg)
     learner.net.eval()
     env = birch_env.SelfPlay(args.battles, 3, teams=args.teams, max_turns=100, threads=4)
-    actor = Actor(learner.net, args.battles, args.device, amp=args.amp)
+    actor = Actor(learner.net, args.battles, args.device, amp=args.amp,
+                  hist_edges=train.hist_edges(cfg), hist_min_rows=args.hist_min_rows,
+                  window=args.window)
     buffer = Buffer(learner.net.c.max_lines)
     obs = env.reset()
     worst_p = worst_v = worst_g = 0.0

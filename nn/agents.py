@@ -51,11 +51,11 @@ class Agent:
 
 
 class NetAgent(Agent):
-    def __init__(self, net, device, amp=True, greedy=False):
-        self.net, self.device, self.amp, self.greedy = net, device, amp, greedy
+    def __init__(self, net, device, amp=True, greedy=False, window=0):
+        self.net, self.device, self.amp, self.greedy, self.window = net, device, amp, greedy, window
 
     def start(self, battles):
-        self.actor = Actor(self.net, battles, self.device, amp=self.amp)
+        self.actor = Actor(self.net, battles, self.device, amp=self.amp, window=self.window)
 
     def act(self, obs):
         return self.actor.act(obs, greedy=self.greedy)[0]

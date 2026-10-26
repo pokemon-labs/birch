@@ -31,7 +31,9 @@ Every Config field is a flag (`--gae_lambda 0.5`); a list takes several
 comma-separated values (`--anchors random,runs/a/ckpt100.pt`), so the
 team files can follow as positional arguments. The run directory gets
 config.json, log.jsonl (one line per iteration), ckpt{it}.pt and, with a
-pool, teams{it}.npz (Exp3's log-weights, p and q_avg, the draw counts, the names).
+pool, teams{it}.npz (Exp3's log-weights, p and q_avg, the draw counts, the names,
+and every ordered team pair's wins, ties, losses and capped ties so far from
+P1's side, as pair_a, pair_b, pair_wdlc; `nn/pairs.py` prints them).
 On CUDA, gpu.csv samples nvidia-smi (`--gpu_log` seconds); log.jsonl's
 `time` lines it up with the phases. The diagnostics are nn/metrics.py's.
 
@@ -68,7 +70,7 @@ import birch_env  # noqa: E402
 from actor import Actor  # noqa: E402
 from agents import NetAgent, make_agent, match  # noqa: E402
 from buffer import Buffer, minibatches, returns_and_advantages, split  # noqa: E402
-from policy import CHOICES, SIZES, Policy, pad_chunks  # noqa: E402
+from policy import CHOICES, SIZES, Policy, buckets, pad_chunks  # noqa: E402
 import metrics  # noqa: E402
 import teams  # noqa: E402
 from matchup import Matchup  # noqa: E402
@@ -111,6 +113,15 @@ class Config:
     # kept decisions per forward/backward pass, the gradients accumulated over a
     # minibatch's passes (the user's go-ahead, 2026-10-24); 0: one pass
     microbatch: int = 0
+    # the actor and the learner group decisions by history length, cut after
+    # these counts, each group padded to its own longest (policy.buckets); a
+    # group under hist_min_rows rows joins the next; "": one group (2026-10-26)
+    hist_edges: str = "16,48,128"
+    hist_min_rows: int = 64
+    # the latest summaries a decision sees, in the actor, the learner and the
+    # evals (0: the net's max_updates); D runs 32 from iteration 1550 (the
+    # user's, 2026-10-26; the weights don't depend on it)
+    window: int = 0
     # Ataraxos (stratego's RLConfig defaults)
     clip_range: float = 0.2
     td_lambda: float = 0.8
@@ -146,11 +157,20 @@ class Config:
     save_every: int = 15
     resume: str = ""  # "latest" or a checkpoint path
     device: str = "cuda" if torch.cuda.is_available() else "cpu"
-    compile: bool = False
+    compile: bool = False  # torch.compile the net's forward and summarize (compile_net)
     amp: bool = True  # bf16 autocast on CUDA, actor and learner
     # seconds between nvidia-smi samples into the run's gpu.csv (utilization,
     # memory, power, clocks), to read against log.jsonl's phase times; 0: off
     gpu_log: float = 2.0
+
+
+def hist_stats(phase, hist):
+    """The history's padding, as a share of the slots the encoder ran:
+    grouped (`{phase}_hist_pad`) and as one group would have
+    (`{phase}_hist_pad_one`)."""
+    real, slots, one = (int(x) for x in hist)
+    return {f"{phase}_hist_pad": 1 - real / max(1, slots), f"{phase}_hist_pad_one": 1 - real / max(1, one),
+            f"{phase}_hist_slots": slots}
 
 
 def power_schedule(coef, step, decay, ceil, floor):
@@ -173,6 +193,24 @@ def magnet(choices: torch.Tensor, legal: torch.Tensor, kind: str) -> torch.Tenso
     return torch.log(p).masked_fill(~legal, -1e9)
 
 
+def hist_edges(cfg) -> list:
+    return [int(x) for x in cfg.hist_edges.split(",") if x]
+
+
+def compile_net(net: Policy) -> Policy:
+    """Compiles `net`'s forward and summarize in place, so the actor, the
+    learner and the evals all run them compiled, and the state_dict (and so
+    every checkpoint) is unchanged. Shapes are dynamic: the batch, the lines
+    and the history vary every call."""
+    torch._dynamo.config.cache_size_limit = max(torch._dynamo.config.cache_size_limit, 64)
+    # torch 2.11's coalescing analysis asserts on summarize's backward with
+    # dynamic shapes (tiling_utils.get_pw_red_splits); a tiling heuristic only
+    torch._inductor.config.triton.coalesce_tiling_analysis = False
+    net.forward = torch.compile(net.forward, dynamic=True)
+    net.summarize = torch.compile(net.summarize, dynamic=True)
+    return net
+
+
 class Learner:
     def __init__(self, cfg: Config):
         self.cfg = cfg
@@ -183,7 +221,12 @@ class Learner:
         for p in self.ema.parameters():
             p.requires_grad_(False)
         self.optim = torch.optim.AdamW(self.net.parameters(), lr=cfg.lr_ceil, weight_decay=cfg.weight_decay)
-        self.fwd = torch.compile(self.net) if cfg.compile else self.net
+        if cfg.compile:
+            compile_net(self.net)
+            compile_net(self.ema)
+        self.fwd = self.net
+        self.edges = hist_edges(cfg)
+        self.hist = np.zeros(3, np.int64)  # as Actor.hist
         self.it = 0
         self.decisions = 0  # trained, for the schedules
 
@@ -209,6 +252,7 @@ class Learner:
                      decisions=len(adv), kept=int(keep.sum()))
         stats.update(metrics.data_stats(data, ret, adv))
         before = [p.detach().clone() for p in self.net.parameters()]
+        self.hist[:] = 0
         sums = {}
         steps = 0
         self.net.train()
@@ -226,16 +270,18 @@ class Learner:
             delta = sum(float((p - b).double().pow(2).sum()) for p, b in zip(self.net.parameters(), before))
             norm = sum(float(b.double().pow(2).sum()) for b in before)
         stats.update({k: v if k.endswith("_max") else v / max(1, steps) for k, v in sums.items()},
-                     grad_steps=steps, param_norm=math.sqrt(norm), update_ratio=math.sqrt(delta / max(norm, 1e-30)))
+                     grad_steps=steps, param_norm=math.sqrt(norm), update_ratio=math.sqrt(delta / max(norm, 1e-30)),
+                     **hist_stats("train", self.hist))
         return stats
 
     def forward(self, data, group, keep):
         """The net on trajectories `group`: every decision's summary, then
-        the kept decisions' logits and value logits. Returns (ids [K] of the
-        kept decisions in `data`, logits [K, CHOICES], value logits [K],
+        the kept decisions' logits and value logits, a pass per history
+        group (policy.buckets). Returns (ids [K] of the kept decisions in
+        `data`, in group order, logits [K, CHOICES], value logits [K],
         choices [K, CHOICES], n [K]), the tensors on the device."""
         dev, net = self.dev, self.fwd
-        M = self.net.c.max_updates
+        M = min(self.net.c.max_updates, self.cfg.window or self.net.c.max_updates)
         start, length = data.start[group], data.length[group]
         ids = np.concatenate([np.arange(s, s + l) for s, l in zip(start, length)])
         local_start = np.r_[0, np.cumsum(length)[:-1]]
@@ -254,12 +300,22 @@ class Learner:
 
         with torch.autocast(dev.type, dtype=torch.bfloat16, enabled=dev.type == "cuda" and self.cfg.amp):
             summaries = self.net.summarize(lines, request)  # every decision of the group
-            cnt = torch.from_numpy(np.minimum(pos[k] + 1, M)).to(dev)
-            U = int(cnt.max())
-            hist_idx = torch.from_numpy(k[:, None] - U + 1 + np.arange(U)).to(dev)
-            hist = summaries[hist_idx.clamp(min=0)]
+            c = np.minimum(pos[k] + 1, M)
+            order, logits, value = [], [], []
+            for rows in buckets(c, self.edges, self.cfg.hist_min_rows):
+                kr, U = k[rows], int(c[rows].max())
+                hist_idx = torch.from_numpy(kr[:, None] - U + 1 + np.arange(U)).to(dev)
+                hist = summaries[hist_idx.clamp(min=0)]
+                kk = torch.from_numpy(kr).to(dev)
+                lg, v = net(hist, torch.from_numpy(c[rows]).to(dev), request[kk], choices[kk], n[kk], lines[kk])
+                order.append(kr)
+                logits.append(lg)
+                value.append(v)
+                self.hist += (c[rows].sum(), len(rows) * U, 0)
+            self.hist[2] += len(k) * c.max()
+            k = np.concatenate(order)
+            logits, value = torch.cat(logits), torch.cat(value)
             kk = torch.from_numpy(k).to(dev)
-            logits, value = net(hist, cnt, request[kk], choices[kk], n[kk], lines[kk])
         return ids[k], logits, value, choices[kk], n[kk]
 
     def step(self, data, micros, keep, ret, adv, temperature):
@@ -317,7 +373,7 @@ class Learner:
                           clip_frac=((ratio - 1).abs() > cfg.clip_range).float().mean().item(),
                           ratio_mean=ratio.mean().item(), ratio_max=ratio.max().item())
 
-    def save(self, path, exp3=None, rng=None, team_counts=None, matchup=None):
+    def save(self, path, exp3=None, rng=None, team_counts=None, matchup=None, pairs=None):
         """Written to a temporary file and renamed, so a sync never copies
         half a checkpoint."""
         ck = dict(net=self.net.state_dict(), ema=self.ema.state_dict(), optim=self.optim.state_dict(),
@@ -326,7 +382,8 @@ class Learner:
                   rng=rng.bit_generator.state if rng is not None else None,
                   torch_rng=torch.get_rng_state(),
                   cuda_rng=torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None,
-                  team_counts=team_counts, matchup=matchup.state() if matchup is not None else None)
+                  team_counts=team_counts, matchup=matchup.state() if matchup is not None else None,
+                  pairs=pairs.state() if pairs is not None else None)
         torch.save(ck, path + ".tmp")
         os.replace(path + ".tmp", path)
 
@@ -414,9 +471,10 @@ def main(argv=None):
         learner.load(ck)
         if ck["rng"] is not None:
             rng.bit_generator.state = ck["rng"]
-        torch.set_rng_state(ck["torch_rng"])
+        # map_location moves these to the device; the setters want CPU tensors
+        torch.set_rng_state(ck["torch_rng"].cpu())
         if ck["cuda_rng"] is not None and torch.cuda.is_available():
-            torch.cuda.set_rng_state_all(ck["cuda_rng"])
+            torch.cuda.set_rng_state_all([s.cpu() for s in ck["cuda_rng"]])
         print(f"resumed from {path} at iteration {learner.it}")
     name = f"config_resume{learner.it}.json" if ck is not None else "config.json"
     with open(os.path.join(cfg.run, name), "w") as f:
@@ -433,6 +491,9 @@ def main(argv=None):
             raise ValueError("the checkpoint's team pool doesn't match the team files")
         exp3.load(ck["exp3"])
         counts_before = np.asarray(ck["team_counts"], np.int64)
+    pairs = teams.Pairs() if exp3 is not None else None
+    if ck is not None and pairs is not None and ck.get("pairs") is not None:
+        pairs.load(ck["pairs"])
     if exp3 is not None:
         env.set_team_weights(exp3.probs())
     mu = None
@@ -445,12 +506,15 @@ def main(argv=None):
                 mu.load(ck["matchup"])
             else:
                 print("the checkpoint has no matchup net; it starts fresh")
-    actor = Actor(learner.net, cfg.battles, cfg.device, amp=cfg.amp)
+    actor = Actor(learner.net, cfg.battles, cfg.device, amp=cfg.amp,
+                  hist_edges=hist_edges(cfg), hist_min_rows=cfg.hist_min_rows, window=cfg.window)
     buffer = Buffer(learner.net.c.max_lines)
     ends_team, ends_result = [], []
 
     def ended(obs):
         done = obs["end_capped"] == 0  # capped games are dropped
+        if pairs is not None:
+            pairs.add(obs["end_team"], obs["end_result"], obs["end_capped"])
         if exp3 is not None and done.any():
             exp3.update(obs["end_team"][done], obs["end_prob"][done], obs["end_result"][done])
             env.set_team_weights(exp3.probs())
@@ -488,6 +552,8 @@ def main(argv=None):
             ended(obs)
         t1 = time.perf_counter()
         act_gb = peak_gb(learner.dev)
+        act_hist = hist_stats("act", actor.hist)
+        actor.hist[:] = 0
         data = buffer.take()
         stats = learner.train(data, rng)
         t2 = time.perf_counter()
@@ -512,6 +578,7 @@ def main(argv=None):
                      error_rate=d_env["errors"] / max(1, decisions),
                      forced_frac=d_env["forced"] / max(1, d_env["forced"] + decisions),
                      **{f"env_{k}": v for k, v in env_now.items()})
+        stats.update(act_hist)
         if learner.dev.type == "cuda":
             stats.update(act_gb=act_gb, train_gb=train_gb)
         team_counts = counts_before + env.team_counts if exp3 is not None else None
@@ -522,7 +589,7 @@ def main(argv=None):
             # the EMA as eval/, the current weights as eval_net/, on the same battles
             for prefix, net in (("eval", learner.ema), ("eval_net", learner.net)):
                 net.eval()
-                ours = NetAgent(net, cfg.device, cfg.amp)
+                ours = NetAgent(net, cfg.device, cfg.amp, window=cfg.window)
                 for name, opp in anchors.items():
                     w, t, l = match(lambda b: env_factory(b, cfg.seed + 10**6 + learner.it), ours, opp,
                                     cfg.eval_battles)
@@ -532,10 +599,10 @@ def main(argv=None):
                     stats[f"{prefix}/{os.path.basename(name)}_ci95"] = list(metrics.wilson(score, w + t + l))
         t4 = time.perf_counter()
         if learner.it % cfg.save_every == 0:
-            learner.save(os.path.join(cfg.run, f"ckpt{learner.it}.pt"), exp3, rng, team_counts, mu)
+            learner.save(os.path.join(cfg.run, f"ckpt{learner.it}.pt"), exp3, rng, team_counts, mu, pairs)
             if exp3 is not None:
                 np.savez(os.path.join(cfg.run, f"teams{learner.it}.npz"), log_w=exp3.log_w, p=exp3.probs(), q_avg=exp3.q_avg(),
-                         counts=team_counts, names=np.array(env.team_names))
+                         counts=team_counts, names=np.array(env.team_names), **pairs.arrays())
         t5 = time.perf_counter()
         stats.update(eval_s=t4 - t3, save_s=t5 - t4, iter_s=t5 - t0, time=time.time(),
                      games_per_s=stats["games"] / (t5 - t0), decisions_per_s_total=decisions / (t5 - t0),
