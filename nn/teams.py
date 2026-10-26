@@ -87,6 +87,33 @@ class Exp3:
         self.q_sum = np.asarray(state.get("q_sum", np.zeros(self.k)), dtype=np.float64).copy()
 
 
+class Pairs:
+    """Every ended game's result per ordered (P1 team, P2 team) pair, from
+    P1's side: wins, ties, losses and ties by max_turns (the user's,
+    2026-10-26: explicit W/D/L for every pair). Sparse, since a dense
+    table for a 4,863-team pool would be ~280 MB."""
+
+    def __init__(self):
+        self.counts = {}  # (a, b) -> [win, tie, loss, capped]
+
+    def add(self, team: np.ndarray, result: np.ndarray, capped: np.ndarray):
+        for (a, b), r, c in zip(team.tolist(), result.tolist(), capped.tolist()):
+            row = self.counts.setdefault((a, b), [0, 0, 0, 0])
+            row[3 if c else 1 - r] += 1
+
+    def arrays(self) -> dict:
+        keys = np.array(list(self.counts), dtype=np.int32).reshape(-1, 2)
+        wdlc = np.array(list(self.counts.values()), dtype=np.int64).reshape(-1, 4)
+        return {"pair_a": keys[:, 0], "pair_b": keys[:, 1], "pair_wdlc": wdlc}
+
+    def state(self) -> dict:
+        return self.arrays()
+
+    def load(self, state: dict):
+        self.counts = {(int(a), int(b)): [int(x) for x in row]
+                       for a, b, row in zip(state["pair_a"], state["pair_b"], state["pair_wdlc"])}
+
+
 def entropy(p: np.ndarray) -> float:
     p = p[p > 0]
     return float(-(p * np.log(p)).sum())
