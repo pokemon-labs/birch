@@ -331,9 +331,10 @@ Questions for the user, one at a time:
 
 ## Training (2026-10-23, updated 10-26)
 
-The CPU side is 20-70× faster than one 4090's estimated HistoryNet
-inference (`nn/sizing/SIZES.md`, the `bench_server` sweep), so the GPU is the
-bound and everything but the env is Python (the user's).
+The env outruns the 4090's actor (HistoryNet: 2.48M decisions/s against
+26k, ~95×; cs: 0.58M with state tokens on 8 threads against 130k, ~4.5×;
+"Measured" below), so the GPU is the bound and everything but the env is
+Python (the user's).
 
 - **Env** (`src/env.hpp`, bound by `nn/birch_env.cpp`, plain pybind11 +
   numpy): lockstep self-play, `step(picks)` answers every pending decision
@@ -385,7 +386,7 @@ bound and everything but the env is Python (the user's).
   `returns_and_advantages_wdl`). Advantages are GAE(0.5) over the expected
   outcome in [−1, 1], the paper's, so the 0.01 filter and the loss weights
   keep their scale (Claude's).
-- **Nets** (`--size`; `nn/sizing/SIZES.md`):
+- **Nets** (`--size`):
   - `default`, the **HistoryNet** (`nn/history_net.py`, 21.2M): run D.
   - `cs`, the **small causal net** (`nn/causal_net.py` +
     `causal_actor.py`, 4.68M; the user's ask, 2026-10-26: under 5M, the
@@ -610,7 +611,20 @@ First 4090 rental (from 2026-10-25; `runs/` goes to the HF repo
   checkpoint won't resume (`train.py` refuses a pool of another size), and
   pool indices shift (the new teams fall among the old). The next run
   starts fresh on the full pool.
-- Speeds: `nn/sizing/SIZES.md`, "Measured".
+- **Measured** (4090, 2026-10-25 and 10-26; the pre-rental estimates
+  and `nn/sizing/` were removed 2026-10-26, in git history):
+
+  | | HistoryNet (21.2M) | cs (4.68M) |
+  |---|---:|---:|
+  | Env | 2.48M decisions/s, 16 threads | 0.58M on 8 threads with state tokens (1.38M without) |
+  | Actor | 9–14k eager; ~26k compiled + grouped, plateau at 4096 battles | 78k eager, 130k CUDA-graphed at 8192 battles (135k at 16384) |
+  | Learner, ~150k decisions | 8.19 s (7.7 GB) | 2.43 s (16.4 GB) bench; 4.2–6.0 s in the loop |
+
+  Also benched (2026-10-26, same data): S1, a HistoryNet shrunk to 4.78M,
+  6.34 s learner; R, a GRU over summaries (d 192 or 256), 2.40–3.46 s
+  learner and up to 104k decisions/s eager actor. The HistoryNet's
+  microbatch: 256 is 8.5 GB, 512 is 14.8 GB, 1024 runs out of memory (full
+  history). bf16 against fp32 log-prob gap: 1.3e-2.
 - The bot plays on Showdown as "birch's brew" with D ckpt2275's EMA.
 
 CI (`.github/workflows/test.yml`): `check_text_parser`, 20,000 games,

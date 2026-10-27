@@ -25,7 +25,6 @@ tracker joining them. The design and the decisions behind it are in
 | `src/model/` | Pieces of the hidden-set model: item, ability and move domains, the fine stat model and spread sampler, learnsets, and a port of Showdown's team validator (`validator_data.hpp` is generated; don't read it) |
 | `tools/` | Checkers, each a standalone program that tests one header against hoenn or Showdown (`check_*.cpp`), plus experiments and the Node scripts that generate data |
 | `nn/` | Training in Python: `train.py` (the loop), `actor.py`, `buffer.py`, `policy.py` + `history_net.py` (the HistoryNet), `causal_net.py` + `causal_actor.py` (the small causal net), `matchup.py` (team vs team), `teams.py` and `pairs.py` (team pool, per-pair records), `agents.py` and `h2h.py` (baselines, checkpoint matches), `showdown.py` and `botctl.py` (the Showdown bot and its control CLI), `birch_env.cpp` and `birch_client.cpp` (the C++ bindings), `test_*.py` |
-| `nn/sizing/` | Network size and speed estimates, and the scripts behind them |
 | `nn/box/` | Scripts for a rented GPU box |
 | `docs/` | Notes on prior work (Ataraxos, Metamon), the training survey, old tracker notes |
 
