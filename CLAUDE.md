@@ -363,10 +363,15 @@ bound and everything but the env is Python (the user's).
   iterations. **Pair records** (`nn/teams.py`'s `Pairs`, 2026-10-26): W/D/L
   and capped per ordered team pair, saved in `teams{it}.npz` and in
   checkpoints; `nn/pairs.py` prints them.
-- **`max_turns`** 200; a capped game is dropped: no trajectory, no Exp3
-  round, no matchup example (the user's, 2026-10-25; was a tie at 100).
-  Random play on the OU teams: 74 decisions a side (p50 65, p99 184), 6.2%
-  capped at 200 against 22.9% at 100. D's games: 0.09% capped, 0.58% ties.
+- **`max_turns`** 300, a capped game a draw (the user's, 2026-10-26;
+  dropped at 200 from 10-25, a tie at 100 before). `--at_cap`: `draw`
+  (default) is the env's tie, in the trajectories, Exp3 and the matchup
+  net; `drop` keeps no trajectory, Exp3 round or matchup example;
+  `bootstrap` keeps the trajectories, each ending on its last decision's
+  own value (`buffer.py`'s `truncated`), with no Exp3 round or matchup
+  example. Random play on the OU teams: 74 decisions a side (p50 65, p99
+  184), 6.2% capped at 200 against 22.9% at 100. D's games: 0.09% capped,
+  0.58% ties.
 - **Policy head** (`nn/policy.py`): q from the active Pokémon's request
   token; k per choice = key(E[Choice byte] + the target's request token:
   move slot i, side slot s, nothing for Struggle). The user's idea of
@@ -593,23 +598,28 @@ First 4090 rental (from 2026-10-25; `runs/` goes to the HF repo
 - **D**: the HistoryNet on the corpus, `games_per_iter` 2048, `lr_ceil`
   3e-4, `team_eta` 0; stopped at ckpt 2275. Against MaxDamage
   (`eval_net/`) 0.29 at iteration 100 and 0.853 at 500. h2h (EMA): 2275 vs
-  1050 0.664, 2275 vs 1650 0.545. 358 corpus teams don't parse
-  (skipped, cause unchecked).
+  1050 0.664, 2275 vs 1650 0.545. D and cs1 trained on 4,505 of the
+  4,863 corpus teams: 358, gen 9 builder exports, have a `Tera Type:`
+  line that hoenn's parser rejected before 5bdac90 (2026-10-26). From
+  5bdac90 all 4,863 parse.
 - **cs1**: the causal net on the corpus (`--size cs --battles 8192
   --games_per_iter 2048 --microbatch 2048 --lr_ceil 3e-4 --team_eta 0
   --compile 1`), from 2026-10-26, ~5 s an iteration.
+- **The box's hoenn stays at cdcd5db until cs1 is done** (the user's,
+  2026-10-26): with 5bdac90 the pool grows to 4,863, a 4,505-team
+  checkpoint won't resume (`train.py` refuses a pool of another size), and
+  pool indices shift (the new teams fall among the old). The next run
+  starts fresh on the full pool.
 - Speeds: `nn/sizing/SIZES.md`, "Measured".
 - The bot plays on Showdown as "birch's brew" with D ckpt2275's EMA.
 
 CI (`.github/workflows/test.yml`): `check_text_parser`, 20,000 games,
-against pokemon-labs/hoenn at `HOENN_COMMIT` (cdcd5db). Bump the pin
+against pokemon-labs/hoenn at `HOENN_COMMIT` (5bdac90). Bump the pin
 after the checkers pass against a newer hoenn.
 
 Next for training (open): the learner is still bound by the CPU issuing
 kernels; either fewer, bigger passes (free the actor's 7.2 GB of
 CUDA-graph pools for a larger microbatch) or learner CUDA graphs.
-Claude's proposal for capped games under the W/D/L head, bootstrapping
-from the value at the cap instead of dropping them, awaits the user.
 
 Next for the model (the user's, 2026-10-22): feed `as_defender` into
 `rollout_spreads` and `ban_resolution`; then the tracker, public state

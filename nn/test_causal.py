@@ -58,9 +58,10 @@ def check_state(teams, seed):
 
 def plain_returns(data, td_lambda, gae_lambda):
     out_r, out_a = [], []
-    for s, l, r in zip(data.start, data.length, data.reward):
+    truncated = data.truncated if data.truncated is not None else np.zeros(len(data.length), bool)
+    for s, l, r, u in zip(data.start, data.length, data.reward, truncated):
         v = torch.softmax(torch.from_numpy(data.value[s:s + l]).double(), -1).numpy()
-        target = np.r_[v[1:], np.eye(3)[r + 1][None]]
+        target = np.r_[v[1:], v[-1:] if u else np.eye(3)[r + 1][None]]
         delta = target - v
         e = delta[:, 2] - delta[:, 0]
         ret, adv = np.zeros((l, 3)), np.zeros(l)
@@ -113,6 +114,12 @@ def check_learner(cfg, teams, games, seed):
         pr, pa = plain_returns(data, cfg.td_lambda, cfg.gae_lambda)
         assert np.allclose(ret.numpy(), pr, atol=1e-5) and np.allclose(adv.numpy(), pa, atol=1e-5)
         assert torch.allclose(ret.sum(-1), torch.ones(len(ret)), atol=1e-5)
+        saved = data.truncated  # at_cap "bootstrap": the last target is the last value
+        data.truncated = np.random.default_rng(len(data.n)).random(len(data.length)) < 0.5
+        ret, adv = returns_and_advantages(data, cfg.td_lambda, cfg.gae_lambda)
+        pr, pa = plain_returns(data, cfg.td_lambda, cfg.gae_lambda)
+        assert np.allclose(ret.numpy(), pr, atol=1e-5) and np.allclose(adv.numpy(), pa, atol=1e-5)
+        data.truncated = saved
     assert worst_p < 1e-4 and worst_v < 1e-4, (worst_p, worst_v)
     learner.net.train()
     stats = learner.train(data, np.random.default_rng(seed))

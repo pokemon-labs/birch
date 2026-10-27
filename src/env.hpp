@@ -13,8 +13,8 @@
 // drawn with, for Exp3's importance weights; `team_counts` counts the draws.
 // With `max_turns`, a battle still going as turn max_turns + 1 starts ends
 // as a tie with `capped` set, as Showdown's turn limit is (turn 1000 played,
-// data.hpp's MAX_TURNS); the trainer drops capped games (the user's,
-// 2026-10-25).
+// data.hpp's MAX_TURNS); the trainer's `at_cap` decides what it counts as
+// (nn/buffer.py; the user's, 2026-10-26).
 //
 // With `state` (2026-10-26, off by default), each decision also carries its
 // player's bookkeeping state (state_tokens.hpp), STATE_FIELDS int16s.

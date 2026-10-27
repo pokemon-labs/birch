@@ -30,7 +30,7 @@ def main():
     p.add_argument("--weights_b", default="", choices=["", "ema", "net"], help="B's, if not --weights")
     p.add_argument("--seed", type=int, default=7)
     p.add_argument("--threads", type=int, default=4)
-    p.add_argument("--max_turns", type=int, default=200)
+    p.add_argument("--max_turns", type=int, default=300)
     p.add_argument("--mem_gb", type=float, default=3.5)
     p.add_argument("--device", default="cuda")
     args = p.parse_args()

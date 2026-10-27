@@ -1,4 +1,4 @@
-"""Checks nn/agents.py and the dropping of capped games (2026-10-25).
+"""Checks nn/agents.py and the Buffer's handling of capped games (2026-10-25; at_cap 2026-10-26).
 
     ~/oak/.venv/bin/python nn/test_agents.py [--battles N] [--seed N] [TEAM_FILE ...]
 
@@ -9,7 +9,8 @@
   truly random ones;
 - RandomAgent against itself scores about 1/2;
 - with a tiny turn cap, the Buffer keeps exactly the games that ended
-  without the cap, and no capped one.
+  without the cap under at_cap "drop", and every game under "draw" and
+  "bootstrap", the capped ones truncated under "bootstrap" alone.
 """
 
 import argparse
@@ -22,7 +23,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import birch_env  # noqa: E402
 from actor import subset  # noqa: E402
 from agents import F_ACTIVE, F_SPECIES, SIDE, SIDE0, MaxDamage, RandomAgent, match  # noqa: E402
-from buffer import Buffer  # noqa: E402
+from buffer import AT_CAP, Buffer  # noqa: E402
 
 MOVE_REQUEST = 0  # RequestData::Move_
 
@@ -54,14 +55,16 @@ def check_tracking(teams, battles, seed, steps=400):
     return compared
 
 
-def check_capped(teams, battles, seed, steps=2000):
-    """max_turns 30: many games are capped; the Buffer must keep exactly the
-    others (both sides' trajectories) and none of the capped."""
+def check_capped(teams, battles, seed, at_cap, steps=2000):
+    """max_turns 30: many games are capped. Under "drop" the Buffer must keep
+    exactly the others (both sides' trajectories) and none of the capped;
+    under "draw" and "bootstrap" all of them, the capped as ties, marked
+    truncated under "bootstrap" alone."""
     env = birch_env.SelfPlay(battles, seed, teams=teams, max_turns=30)
-    buf = Buffer(max_lines=64)
+    buf = Buffer(max_lines=64, at_cap=at_cap)
     rng = np.random.default_rng(seed)
     asked = set()  # (battle, game, player) with a decision
-    kept = capped = 0
+    kept = capped = capped_kept = 0
     obs = env.reset()
     for _ in range(steps):
         for b, g, p in zip(obs["battle"].tolist(), obs["game"].tolist(), obs["player"].tolist()):
@@ -72,15 +75,21 @@ def check_capped(teams, battles, seed, steps=2000):
         for b, g, r, c in zip(obs["end_battle"].tolist(), obs["end_game"].tolist(), obs["end_result"].tolist(),
                               obs["end_capped"].tolist()):
             assert not c or r == 0
+            sides = ((b, g, 0) in asked) + ((b, g, 1) in asked)
             if c:
                 capped += 1
+                capped_kept += sides
             else:
-                kept += ((b, g, 0) in asked) + ((b, g, 1) in asked)
+                kept += sides
         buf.end(obs)
     assert capped > 0 and kept > 0, (capped, kept)
+    if at_cap != "drop":
+        kept += capped_kept
     assert len(buf.done) == kept, (len(buf.done), kept)
     data = buf.take()
     assert len(data.length) == kept
+    assert data.truncated.sum() == (capped_kept if at_cap == "bootstrap" else 0)
+    assert (data.reward[data.truncated] == 0).all()
     return capped, kept
 
 
@@ -114,8 +123,9 @@ def main():
     assert abs(score - 0.5) < 4 * 0.5 / np.sqrt(w + t + l), (w, t, l)
     print(f"random vs random: {w}-{t}-{l}, score {score:.3f}")
 
-    capped, kept = check_capped(args.teams, args.battles, args.seed)
-    print(f"capped: {capped} games dropped, {kept} trajectories kept")
+    for at_cap in AT_CAP:
+        capped, kept = check_capped(args.teams, args.battles, args.seed, at_cap)
+        print(f"capped ({at_cap}): {capped} games capped, {kept} trajectories kept")
     print("ok")
 
 

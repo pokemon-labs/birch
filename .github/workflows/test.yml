@@ -15,7 +15,7 @@ concurrency:
 
 env:
   CXX: g++-14
-  HOENN_COMMIT: cdcd5dbd99fb39ed460e5e7ab47cf4b410c82ee6
+  HOENN_COMMIT: 5bdac90ba51b0fc322db187ffb7ab567fc7dbd71
 
 jobs:
   text_parser:

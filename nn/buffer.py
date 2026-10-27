@@ -8,8 +8,10 @@ and the KL to the data policy are for.
 
 The store is columnar: each step's decisions are appended as arrays, and a
 trajectory is a list of global decision ids. `take` gathers the finished
-trajectories and compacts the store to the open ones. Games ended by the
-turn cap are dropped, never trained on.
+trajectories and compacts the store to the open ones. A game ended by the
+turn cap goes by `at_cap` (the user's, 2026-10-26): "drop" never trains on
+it, "draw" keeps it as the tie the env reports, "bootstrap" keeps it with
+no result, its last decision's target its own value.
 
 A decision's value is one logit (the HistoryNet's P(win), a tie worth 1/2)
 or three, (loss, draw, win) (the causal net's, 2026-10-27); with the env's
@@ -42,27 +44,34 @@ class Data:
     reward: np.ndarray    # [G] the player's: 1, 0, -1
     player: np.ndarray    # [G] 0 P1, 1 P2
     state: np.ndarray = None  # [N, STATE_FIELDS], with the env's `state`
+    truncated: np.ndarray = None  # [G] bool: capped under "bootstrap", `reward` unused
+
+
+AT_CAP = ("drop", "draw", "bootstrap")
 
 
 class Buffer:
-    def __init__(self, max_lines: int):
+    def __init__(self, max_lines: int, at_cap: str = "draw"):
+        if at_cap not in AT_CAP:
+            raise ValueError(f"at_cap must be one of {AT_CAP}, not {at_cap!r}")
         self.max_lines = max_lines
+        self.at_cap = at_cap
         self.parts = []          # per step: dict of arrays
         self.size = 0            # decisions stored
         self.open = {}           # (battle, player) -> (game, [ids])
-        self.done = []           # (ids, reward, player)
+        self.done = []           # (ids, reward, player, truncated)
         self.columns = COLUMNS_SAVED  # plus "state" once a decision has one
 
     def end(self, obs):
         """Closes the games that ended in this env call. Call before `add`.
-        A game ended by the turn cap is dropped (the user's, 2026-10-25):
-        its decisions are never trained on and it doesn't count."""
+        A game ended by the turn cap goes by `at_cap`; dropped, its
+        decisions are never trained on and it doesn't count."""
         for b, g, r, c in zip(obs["end_battle"].tolist(), obs["end_game"].tolist(), obs["end_result"].tolist(),
                               obs["end_capped"].tolist()):
             for p, sign in ((0, 1), (1, -1)):
                 t = self.open.pop((b, p), None)
-                if t is not None and t[0] == g and t[1] and not c:
-                    self.done.append((t[1], sign * r, p))
+                if t is not None and t[0] == g and t[1] and not (c and self.at_cap == "drop"):
+                    self.done.append((t[1], sign * r, p, bool(c) and self.at_cap == "bootstrap"))
 
     def add(self, obs, pick, logp, value):
         D = len(obs["n"])
@@ -108,15 +117,16 @@ class Buffer:
     def take(self) -> Data:
         """The finished trajectories; the store keeps only the open ones."""
         cat = self._columns()
-        ids = np.array([i for t, _, _ in self.done for i in t], dtype=np.int64)
-        length = np.array([len(t) for t, _, _ in self.done], dtype=np.int64)
-        reward = np.array([r for _, r, _ in self.done], dtype=np.int64)
-        player = np.array([p for _, _, p in self.done], dtype=np.int64)
+        ids = np.array([i for t, _, _, _ in self.done for i in t], dtype=np.int64)
+        length = np.array([len(t) for t, _, _, _ in self.done], dtype=np.int64)
+        reward = np.array([r for _, r, _, _ in self.done], dtype=np.int64)
+        player = np.array([p for _, _, p, _ in self.done], dtype=np.int64)
+        truncated = np.array([u for _, _, _, u in self.done], dtype=bool)
         g = self._gather(cat, ids)
         data = Data(tokens=g["tokens"], offsets=np.r_[0, np.cumsum(g["lengths"])].astype(np.int64),
                     request=g["request"], choices=g["choices"], n=g["n"], pick=g["pick"], logp=g["logp"],
                     value=g["value"], start=np.r_[0, np.cumsum(length)[:-1]].astype(np.int64),
-                    length=length, reward=reward, player=player, state=g.get("state"))
+                    length=length, reward=reward, player=player, state=g.get("state"), truncated=truncated)
         # Compact: renumber the open trajectories' decisions from 0.
         keep = np.array([i for _, t in self.open.values() for i in t], dtype=np.int64)
         if len(keep):
@@ -132,12 +142,24 @@ class Buffer:
         return data
 
 
+def _bootstrap(V, data: Data):
+    """A truncated trajectory (capped under "bootstrap") ends on its last
+    decision's own value, not a result: the value at the cap itself isn't
+    computed, since the env sends no decision there."""
+    if data.truncated is None or not data.truncated.any():
+        return
+    g = torch.from_numpy(np.flatnonzero(data.truncated))
+    last = torch.from_numpy(data.length[data.truncated])
+    V[g, last] = V[g, last - 1]
+
+
 @torch.no_grad()
 def returns_and_advantages(data: Data, td_lambda: float, gae_lambda: float):
     """Stratego's buffer.process_data, per trajectory, over one win
     probability p (a tie 1/2) in place of the (loss, tie, win) distribution:
     rewards terminal only, gamma 1. A step's target is the next step's p, or
-    the result (1, 1/2, 0) at the last step; returns are TD(td_lambda) over p,
+    the result (1, 1/2, 0) at the last step, or for a truncated trajectory
+    its own p; returns are TD(td_lambda) over p,
     advantages GAE(gae_lambda) over 2p - 1, the paper's expected outcome
     (win 1, loss -1), so its 0.01 filter threshold and the policy loss's
     weight against the KLs keep their scale. Returns (returns [N] in [0, 1],
@@ -151,6 +173,7 @@ def returns_and_advantages(data: Data, td_lambda: float, gae_lambda: float):
     V = torch.zeros(G, T + 1)
     V[row, pos] = torch.sigmoid(torch.from_numpy(data.value).float())
     V[torch.arange(G), torch.from_numpy(data.length)] = (torch.from_numpy(data.reward).float() + 1) / 2
+    _bootstrap(V, data)
     valid = torch.zeros(G, T, dtype=torch.bool)
     valid[row, pos] = True
     delta = (V[:, 1:] - V[:, :-1]) * valid  # [G, T]
@@ -171,7 +194,8 @@ def returns_and_advantages(data: Data, td_lambda: float, gae_lambda: float):
 def returns_and_advantages_wdl(data: Data, td_lambda: float, gae_lambda: float):
     """As returns_and_advantages, over (loss, draw, win) distributions
     (stratego's process_data): a step's target is the next step's
-    distribution, or the result's one-hot at the last step; returns are
+    distribution, or the result's one-hot at the last step (a truncated
+    trajectory's own distribution there); returns are
     TD(td_lambda) over the distribution, advantages GAE(gae_lambda) over the
     expected outcome P(win) - P(loss). Returns (returns [N, 3], advantages
     [N])."""
@@ -182,6 +206,7 @@ def returns_and_advantages_wdl(data: Data, td_lambda: float, gae_lambda: float):
     V = torch.zeros(G, T + 1, 3)
     V[row, pos] = torch.softmax(torch.from_numpy(data.value).float(), -1)
     V[torch.arange(G), torch.from_numpy(data.length)] = F.one_hot(torch.from_numpy(data.reward + 1), 3).float()
+    _bootstrap(V, data)
     valid = torch.zeros(G, T, dtype=torch.bool)
     valid[row, pos] = True
     delta = (V[:, 1:] - V[:, :-1]) * valid[..., None]  # [G, T, 3]

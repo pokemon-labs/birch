@@ -11,7 +11,9 @@ measuring bf16's error against float32; it asserts nothing about them.
   max_updates, game resets, chunk truncation, the buffer's bookkeeping and
   its compaction across takes; a decision filed under the wrong game or out
   of order would see a different history);
-- returns and advantages match a plain loop per trajectory;
+- returns and advantages match a plain loop per trajectory, also with
+  trajectories truncated (at_cap "bootstrap": the last target is the last
+  value);
 - the magnets are distributions over the legal choices.
 """
 
@@ -32,9 +34,10 @@ import train  # noqa: E402
 
 def plain_returns(data, td_lambda, gae_lambda):
     out_r, out_a = [], []
-    for s, l, r in zip(data.start, data.length, data.reward):
+    truncated = data.truncated if data.truncated is not None else np.zeros(len(data.length), bool)
+    for s, l, r, u in zip(data.start, data.length, data.reward, truncated):
         v = torch.sigmoid(torch.from_numpy(data.value[s:s + l]).double()).numpy()
-        target = np.r_[v[1:], (r + 1) / 2]
+        target = np.r_[v[1:], v[-1] if u else (r + 1) / 2]
         delta = target - v
         ret, adv = np.zeros(l), np.zeros(l)
         acc, sacc = 0.0, 0.0
@@ -120,6 +123,12 @@ def main():
         pr, pa = plain_returns(data, cfg.td_lambda, cfg.gae_lambda)
         assert np.allclose(r.numpy(), pr, atol=1e-5) and np.allclose(a.numpy(), pa, atol=1e-5)
         assert ((r >= -1e-6) & (r <= 1 + 1e-6)).all()
+        saved = data.truncated
+        data.truncated = np.random.default_rng(take).random(len(data.length)) < 0.5
+        tr, ta = returns_and_advantages(data, cfg.td_lambda, cfg.gae_lambda)
+        pr, pa = plain_returns(data, cfg.td_lambda, cfg.gae_lambda)
+        assert np.allclose(tr.numpy(), pr, atol=1e-5) and np.allclose(ta.numpy(), pa, atol=1e-5)
+        data.truncated = saved
         worst_g = max(worst_g, accumulation_gap(learner, data, r, a, np.random.default_rng(take)))
         total += len(data.n)
         long = int((data.length > args.max_updates).sum())

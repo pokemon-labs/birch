@@ -16,9 +16,13 @@ advantage filter, one epoch, an EMA of the weights. The differences:
     2026-10-23), its draws counted as the Nash estimate;
   - with a pool, the matchup net (nn/matchup.py, for team building later)
     trains on each iteration's ended games after the move net's step;
-  - a game ended by the turn cap (`max_turns`) is dropped: no trajectory,
-    no Exp3 round, no matchup example (the user's, 2026-10-25: the cap is
-    set so it rarely binds past the start);
+  - a game ended by the turn cap (`max_turns`, 300 turns) goes by
+    `at_cap` (the user's, 2026-10-26): "draw" (the default) is the tie the
+    env reports, in the trajectories, Exp3 and the matchup net; "drop" (the
+    rule from 2026-10-25 to 10-26, at 200) keeps no trajectory, no Exp3
+    round and no matchup example; "bootstrap" keeps the trajectories, each
+    ending on its last decision's own value, and gives no Exp3 round or
+    matchup example;
   - the LR and magnet schedules count trained decisions, one step per
     `schedule_decisions` (5M, about one of the paper's iterations), where
     stratego's code counts iterations (Claude's, 2026-10-25), so a change of
@@ -91,9 +95,11 @@ class Config:
     battles: int = 1024
     threads: int = 8
     seed: int = 1
-    # the turn cap; a capped game is dropped (the user's, 2026-10-25: 200,
-    # so it rarely binds once play is past the start)
-    max_turns: int = 200
+    # the turn cap, in turns, and what a capped game counts as: "draw",
+    # "drop" or "bootstrap" (the user's, 2026-10-26: 300 and a draw; 200 and
+    # dropped before)
+    max_turns: int = 300
+    at_cap: str = "draw"
     # Exp3 over the team pool (nn/teams.py): uniform exploration gamma_t =
     # max(floor, gamma (1 + rounds / tau)^-decay), rounds two per game, about
     # 0.04 at 16M rounds (a 24 h rental; the user's, 2026-10-25), tau 0 fixed;
@@ -563,11 +569,11 @@ def main(argv=None):
                 print("the checkpoint has no matchup net; it starts fresh")
     actor = make_actor(learner.net, cfg.battles, cfg.device, amp=cfg.amp, hist_edges=hist_edges(cfg),
                        hist_min_rows=cfg.hist_min_rows, window=cfg.window, graphs=cfg.graphs)
-    buffer = Buffer(learner.net.c.max_lines)
+    buffer = Buffer(learner.net.c.max_lines, cfg.at_cap)
     ends_team, ends_result = [], []
 
     def ended(obs):
-        done = obs["end_capped"] == 0  # capped games are dropped
+        done = (obs["end_capped"] == 0) | (cfg.at_cap == "draw")  # a capped game counts only as a draw
         if pairs is not None:
             pairs.add(obs["end_team"], obs["end_result"], obs["end_capped"])
         if exp3 is not None and done.any():
