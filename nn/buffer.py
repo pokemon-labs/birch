@@ -10,12 +10,17 @@ The store is columnar: each step's decisions are appended as arrays, and a
 trajectory is a list of global decision ids. `take` gathers the finished
 trajectories and compacts the store to the open ones. Games ended by the
 turn cap are dropped, never trained on.
+
+A decision's value is one logit (the HistoryNet's P(win), a tie worth 1/2)
+or three, (loss, draw, win) (the causal net's, 2026-10-27); with the env's
+`state` on, each decision's bookkeeping state is kept too.
 """
 
 from dataclasses import dataclass
 
 import numpy as np
 import torch
+import torch.nn.functional as F
 
 COLUMNS_SAVED = ("request", "choices", "n", "pick", "logp", "value")
 
@@ -31,11 +36,12 @@ class Data:
     n: np.ndarray         # [N]
     pick: np.ndarray      # [N]
     logp: np.ndarray      # [N, CHOICES] the data policy's
-    value: np.ndarray     # [N] the data policy's value logit
+    value: np.ndarray     # [N] the data policy's value logit, or [N, 3] (loss, draw, win)
     start: np.ndarray     # [G]
     length: np.ndarray    # [G]
     reward: np.ndarray    # [G] the player's: 1, 0, -1
     player: np.ndarray    # [G] 0 P1, 1 P2
+    state: np.ndarray = None  # [N, STATE_FIELDS], with the env's `state`
 
 
 class Buffer:
@@ -45,6 +51,7 @@ class Buffer:
         self.size = 0            # decisions stored
         self.open = {}           # (battle, player) -> (game, [ids])
         self.done = []           # (ids, reward, player)
+        self.columns = COLUMNS_SAVED  # plus "state" once a decision has one
 
     def end(self, obs):
         """Closes the games that ended in this env call. Call before `add`.
@@ -65,9 +72,12 @@ class Buffer:
         lengths = np.minimum(off[1:] - off[:-1], self.max_lines)
         first = off[1:] - lengths
         idx = np.repeat(first - np.r_[0, np.cumsum(lengths)[:-1]], lengths) + np.arange(lengths.sum())
-        self.parts.append(dict(
-            tokens=obs["tokens"][idx], lengths=lengths, request=obs["request"], choices=obs["choices"],
-            n=obs["n"], pick=pick, logp=logp.cpu().numpy(), value=value.cpu().numpy()))
+        part = dict(tokens=obs["tokens"][idx], lengths=lengths, request=obs["request"], choices=obs["choices"],
+                    n=obs["n"], pick=pick, logp=logp.cpu().numpy(), value=value.cpu().numpy())
+        if "state" in obs:
+            part["state"] = obs["state"]
+            self.columns = COLUMNS_SAVED + ("state",)
+        self.parts.append(part)
         ids = range(self.size, self.size + D)
         for i, b, p, g in zip(ids, obs["battle"].tolist(), obs["player"].tolist(), obs["game"].tolist()):
             t = self.open.get((b, p))
@@ -86,12 +96,11 @@ class Buffer:
         cat["offsets"] = np.r_[0, np.cumsum(cat.pop("lengths"))].astype(np.int64)
         return cat
 
-    @staticmethod
-    def _gather(cat, ids):
+    def _gather(self, cat, ids):
         off = cat["offsets"]
         lengths = off[ids + 1] - off[ids]
         idx = np.repeat(off[ids] - np.r_[0, np.cumsum(lengths)[:-1]], lengths) + np.arange(lengths.sum())
-        out = {k: cat[k][ids] for k in COLUMNS_SAVED}
+        out = {k: cat[k][ids] for k in self.columns}
         out["tokens"] = cat["tokens"][idx]
         out["lengths"] = lengths
         return out
@@ -107,13 +116,13 @@ class Buffer:
         data = Data(tokens=g["tokens"], offsets=np.r_[0, np.cumsum(g["lengths"])].astype(np.int64),
                     request=g["request"], choices=g["choices"], n=g["n"], pick=g["pick"], logp=g["logp"],
                     value=g["value"], start=np.r_[0, np.cumsum(length)[:-1]].astype(np.int64),
-                    length=length, reward=reward, player=player)
+                    length=length, reward=reward, player=player, state=g.get("state"))
         # Compact: renumber the open trajectories' decisions from 0.
         keep = np.array([i for _, t in self.open.values() for i in t], dtype=np.int64)
         if len(keep):
             k = self._gather(cat, keep)
             self.parts = [dict(tokens=k["tokens"], lengths=k["lengths"],
-                               **{c: k[c] for c in COLUMNS_SAVED})]
+                               **{c: k[c] for c in self.columns})]
             new = {old: j for j, old in enumerate(keep.tolist())}
             self.open = {key: (game, [new[i] for i in t]) for key, (game, t) in self.open.items()}
         else:
@@ -133,6 +142,8 @@ def returns_and_advantages(data: Data, td_lambda: float, gae_lambda: float):
     (win 1, loss -1), so its 0.01 filter threshold and the policy loss's
     weight against the KLs keep their scale. Returns (returns [N] in [0, 1],
     advantages [N])."""
+    if data.value.ndim == 2:
+        return returns_and_advantages_wdl(data, td_lambda, gae_lambda)
     G, T = len(data.length), int(data.length.max())
     N = len(data.n)
     pos = np.arange(N) - np.repeat(data.start, data.length)
@@ -150,6 +161,38 @@ def returns_and_advantages(data: Data, td_lambda: float, gae_lambda: float):
         nxt = valid[:, t + 1].float() if t + 1 < T else torch.zeros(G)
         acc = delta[:, t] + td_lambda * acc * nxt
         sacc = 2 * delta[:, t] + gae_lambda * sacc * nxt
+        ret[:, t] = acc
+        adv[:, t] = sacc
+    ret = ret + V[:, :-1]
+    return ret[row, pos], adv[row, pos]
+
+
+@torch.no_grad()
+def returns_and_advantages_wdl(data: Data, td_lambda: float, gae_lambda: float):
+    """As returns_and_advantages, over (loss, draw, win) distributions
+    (stratego's process_data): a step's target is the next step's
+    distribution, or the result's one-hot at the last step; returns are
+    TD(td_lambda) over the distribution, advantages GAE(gae_lambda) over the
+    expected outcome P(win) - P(loss). Returns (returns [N, 3], advantages
+    [N])."""
+    G, T = len(data.length), int(data.length.max())
+    N = len(data.n)
+    pos = np.arange(N) - np.repeat(data.start, data.length)
+    row = np.repeat(np.arange(G), data.length)
+    V = torch.zeros(G, T + 1, 3)
+    V[row, pos] = torch.softmax(torch.from_numpy(data.value).float(), -1)
+    V[torch.arange(G), torch.from_numpy(data.length)] = F.one_hot(torch.from_numpy(data.reward + 1), 3).float()
+    valid = torch.zeros(G, T, dtype=torch.bool)
+    valid[row, pos] = True
+    delta = (V[:, 1:] - V[:, :-1]) * valid[..., None]  # [G, T, 3]
+    e = delta[..., 2] - delta[..., 0]
+    ret = torch.zeros(G, T, 3)
+    adv = torch.zeros(G, T)
+    acc, sacc = torch.zeros(G, 3), torch.zeros(G)
+    for t in range(T - 1, -1, -1):
+        nxt = valid[:, t + 1].float() if t + 1 < T else torch.zeros(G)
+        acc = delta[:, t] + td_lambda * acc * nxt[:, None]
+        sacc = e[:, t] + gae_lambda * sacc * nxt
         ret[:, t] = acc
         adv[:, t] = sacc
     ret = ret + V[:, :-1]

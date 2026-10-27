@@ -25,7 +25,13 @@ advantage filter, one epoch, an EMA of the weights. The differences:
     `games_per_iter` doesn't change how fast they anneal; 0 counts
     iterations as stratego does;
   - evaluation plays both the EMA and the current weights against each
-    anchor (nn/agents.py: "random", "maxdamage" or a checkpoint).
+    anchor (nn/agents.py: "random", "maxdamage" or a checkpoint);
+  - `--size cs` is the small causal net (nn/causal_net.py, 2026-10-26): the
+    env adds the bookkeeping state, the actor caches each layer's keys and
+    values (nn/causal_actor.py, CUDA-graphed with `graphs`), the value is
+    W/D/L logits by cross-entropy against TD(lambda) over the distribution,
+    and `window` and the history groups don't apply (its own window is the
+    net's).
 
 Every Config field is a flag (`--gae_lambda 0.5`); a list takes several
 comma-separated values (`--anchors random,runs/a/ckpt100.pt`), so the
@@ -67,7 +73,8 @@ import torch.nn.functional as F
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import birch_env  # noqa: E402
-from actor import Actor  # noqa: E402
+from causal_actor import make_actor  # noqa: E402
+from causal_net import CausalPolicy, DeviceData, learner_forward, make_net  # noqa: E402
 from agents import NetAgent, make_agent, match  # noqa: E402
 from buffer import Buffer, minibatches, returns_and_advantages, split  # noqa: E402
 from policy import CHOICES, SIZES, Policy, buckets, pad_chunks  # noqa: E402
@@ -159,6 +166,9 @@ class Config:
     device: str = "cuda" if torch.cuda.is_available() else "cpu"
     compile: bool = False  # torch.compile the net's forward and summarize (compile_net)
     amp: bool = True  # bf16 autocast on CUDA, actor and learner
+    # the causal net's actor as CUDA graphs over fixed shapes (CUDA only;
+    # 130k against 78k decisions/s eager at 8192 battles, 2026-10-26)
+    graphs: bool = True
     # seconds between nvidia-smi samples into the run's gpu.csv (utilization,
     # memory, power, clocks), to read against log.jsonl's phase times; 0: off
     gpu_log: float = 2.0
@@ -206,7 +216,11 @@ def compile_net(net: Policy) -> Policy:
     # torch 2.11's coalescing analysis asserts on summarize's backward with
     # dynamic shapes (tiling_utils.get_pw_red_splits); a tiling heuristic only
     torch._inductor.config.triton.coalesce_tiling_analysis = False
-    net.forward = torch.compile(net.forward, dynamic=True)
+    if isinstance(net, CausalPolicy):
+        net.run_core = torch.compile(net.run_core, dynamic=True)
+        net.decide = torch.compile(net.decide, dynamic=True)
+    else:
+        net.forward = torch.compile(net.forward, dynamic=True)
     net.summarize = torch.compile(net.summarize, dynamic=True)
     return net
 
@@ -215,8 +229,8 @@ class Learner:
     def __init__(self, cfg: Config):
         self.cfg = cfg
         self.dev = torch.device(cfg.device)
-        self.net = Policy(SIZES[cfg.size]).to(self.dev)
-        self.ema = Policy(SIZES[cfg.size]).to(self.dev).eval()
+        self.net = make_net(SIZES[cfg.size]).to(self.dev)
+        self.ema = make_net(SIZES[cfg.size]).to(self.dev).eval()
         self.ema.load_state_dict(self.net.state_dict())
         for p in self.ema.parameters():
             p.requires_grad_(False)
@@ -227,6 +241,7 @@ class Learner:
         self.fwd = self.net
         self.edges = hist_edges(cfg)
         self.hist = np.zeros(3, np.int64)  # as Actor.hist
+        self.dd = None  # the causal net's DeviceData for the data being trained on
         self.it = 0
         self.decisions = 0  # trained, for the schedules
 
@@ -234,9 +249,17 @@ class Learner:
         cfg = self.cfg
         return self.decisions / cfg.schedule_decisions if cfg.schedule_decisions > 0 else self.it
 
+    def device_data(self, data, ret=None, adv=None):
+        """The causal net's DeviceData for (data, ret, adv), built once."""
+        dd = self.dd
+        if dd is None or dd.src is not data or dd.ret_src is not ret or dd.adv_src is not adv:
+            self.dd = dd = DeviceData(data, self.dev, ret, adv)
+        return dd
+
     def train(self, data, rng):
         cfg, dev = self.cfg, self.dev
         stats = {}
+        t0 = time.perf_counter()
         ret, adv = returns_and_advantages(data, cfg.td_lambda, cfg.gae_lambda)
         threshold = max(float(adv.abs().quantile(cfg.adv_filt_rate)) if len(adv) < 2**24 else
                         float(adv.abs()[torch.randperm(len(adv))[:2**24]].quantile(cfg.adv_filt_rate)),
@@ -251,26 +274,39 @@ class Learner:
         stats.update(lr=lr, temperature=temperature, schedule_step=step, adv_threshold=threshold,
                      decisions=len(adv), kept=int(keep.sum()))
         stats.update(metrics.data_stats(data, ret, adv))
-        before = [p.detach().clone() for p in self.net.parameters()]
+        if isinstance(self.net, CausalPolicy):
+            self.device_data(data, ret, adv)
+        params = [p.detach() for p in self.net.parameters()]
+        before = [p.clone() for p in params]
         self.hist[:] = 0
-        sums = {}
+        sums = {}  # tensors on the device, read back once at the end
         steps = 0
         self.net.train()
+        t1 = time.perf_counter()
         for group in minibatches(data, keep, cfg.minibatch, rng):
             out = self.step(data, split(data, group, keep, cfg.microbatch), keep, ret, adv, temperature)
             for k, v in out.items():
-                sums[k] = max(sums.get(k, v), v) if k.endswith("_max") else sums.get(k, 0.0) + v
+                sums[k] = torch.maximum(sums[k], v) if k in sums and k.endswith("_max") else sums.get(k, 0.0) + v
             steps += 1
         self.it += 1
         self.decisions += len(data.n)
         with torch.no_grad():
-            for e, p in zip(self.ema.parameters(), self.net.parameters()):
-                e.mul_(cfg.ema_decay).add_(p.detach(), alpha=1 - cfg.ema_decay)
+            ema = [e for e in self.ema.parameters()]
+            torch._foreach_mul_(ema, cfg.ema_decay)
+            torch._foreach_add_(ema, params, alpha=1 - cfg.ema_decay)
             # the iteration's step against the weights' size
-            delta = sum(float((p - b).double().pow(2).sum()) for p, b in zip(self.net.parameters(), before))
-            norm = sum(float(b.double().pow(2).sum()) for b in before)
-        stats.update({k: v if k.endswith("_max") else v / max(1, steps) for k, v in sums.items()},
+            delta = torch.stack(torch._foreach_norm(torch._foreach_sub(params, before))).double().pow(2).sum()
+            norm = torch.stack(torch._foreach_norm(before)).double().pow(2).sum()
+        t2 = time.perf_counter()
+        keys = list(sums)
+        *vals, delta, norm = torch.stack([torch.as_tensor(sums[k], device=dev).double() for k in keys]
+                                         + [delta, norm]).tolist()
+        self.dd = None
+        t3 = time.perf_counter()
+        stats.update({k: v if k.endswith("_max") else v / max(1, steps) for k, v in zip(keys, vals)},
                      grad_steps=steps, param_norm=math.sqrt(norm), update_ratio=math.sqrt(delta / max(norm, 1e-30)),
+                     # the step's CPU time before the loop, issuing it, and waiting for the GPU after it
+                     train_prep_s=t1 - t0, train_issue_s=t2 - t1, train_wait_s=t3 - t2,
                      **hist_stats("train", self.hist))
         return stats
 
@@ -281,7 +317,11 @@ class Learner:
         `data`, in group order, logits [K, CHOICES], value logits [K],
         choices [K, CHOICES], n [K]), the tensors on the device."""
         dev, net = self.dev, self.fwd
-        M = min(self.net.c.max_updates, self.cfg.window or self.net.c.max_updates)
+        if isinstance(self.net, CausalPolicy):
+            ids, _, logits, value, choices, n = learner_forward(self.net, self.device_data(data), group, keep, dev,
+                                                                self.cfg.amp)
+            return ids, logits, value, choices, n
+        M =min(self.net.c.max_updates, self.cfg.window or self.net.c.max_updates)
         start, length = data.start[group], data.length[group]
         ids = np.concatenate([np.arange(s, s + l) for s, l in zip(start, length)])
         local_start = np.r_[0, np.cumsum(length)[:-1]]
@@ -322,11 +362,12 @@ class Learner:
         """One optimizer step over a minibatch given as micro-batches
         (`split`)."""
         out = self.gradients(data, micros, keep, ret, adv, temperature)
-        grad_norm = torch.nn.utils.clip_grad_norm_(self.net.parameters(), self.cfg.max_grad_norm).item()
+        grad_norm = torch.nn.utils.clip_grad_norm_(self.net.parameters(), self.cfg.max_grad_norm)
         self.optim.step()
-        # grad_norm is before clipping; grad_clipped averages to the share of steps clipped
+        # grad_norm is before clipping; grad_clipped averages to the share of steps clipped.
+        # Tensors, on the device: train reads them back once.
         return dict(out, grad_norm=grad_norm, grad_norm_max=grad_norm,
-                    grad_clipped=float(grad_norm > self.cfg.max_grad_norm))
+                    grad_clipped=(grad_norm > self.cfg.max_grad_norm).float())
 
     def gradients(self, data, micros, keep, ret, adv, temperature):
         """The minibatch's gradients in .grad, accumulated over its
@@ -343,35 +384,46 @@ class Learner:
             loss, out = self.loss(data, g, keep, ret, adv, temperature)
             (loss * (k / total)).backward()
             for key, v in out.items():
-                sums[key] = max(sums.get(key, v), v) if key.endswith("_max") else sums.get(key, 0.0) + v * k / total
+                sums[key] = (torch.maximum(sums[key], v) if key in sums and key.endswith("_max") else
+                             v if key.endswith("_max") else sums.get(key, 0.0) + v * k / total)
         return sums
 
     def loss(self, data, group, keep, ret, adv, temperature):
         cfg, dev = self.cfg, self.dev
-        ids, logits, value, choices, n = self.forward(data, group, keep)
+        if isinstance(self.net, CausalPolicy):
+            dd = self.device_data(data, ret, adv)
+            _, idt, logits, value, choices, n = learner_forward(self.net, dd, group, keep, dev, cfg.amp)
+            old, a, A, R = dd.logp[idt], dd.pick[idt][:, None], dd.adv[idt], dd.ret[idt]
+        else:
+            ids, logits, value, choices, n = self.forward(data, group, keep)
+            old = torch.from_numpy(data.logp[ids]).to(dev)
+            a = torch.from_numpy(data.pick[ids].astype(np.int64)).to(dev)[:, None]
+            A = adv[torch.from_numpy(ids)].to(dev)
+            R = ret[torch.from_numpy(ids)].to(dev)
         legal = torch.arange(CHOICES, device=dev)[None] < n[:, None]
         logp = torch.log_softmax(logits.float().masked_fill(~legal, -1e9), -1)
         p = logp.exp() * legal
-        old = torch.from_numpy(data.logp[ids]).to(dev).clamp(min=-1e9).masked_fill(~legal, -1e9)
-        a = torch.from_numpy(data.pick[ids].astype(np.int64)).to(dev)[:, None]
-        A = adv[torch.from_numpy(ids)].to(dev)
-        R = ret[torch.from_numpy(ids)].to(dev)
+        old = old.clamp(min=-1e9).masked_fill(~legal, -1e9)
 
         ratio = torch.exp(logp.gather(1, a)[:, 0] - old.gather(1, a)[:, 0])
         clipped = torch.clamp(ratio, 1 - cfg.clip_range, 1 + cfg.clip_range)
         policy_loss = -torch.min(A * ratio, A * clipped).mean()
         kl_data = (p * (logp - old)).sum(-1).mean()
         kl_magnet = (p * (logp - magnet(choices, legal, cfg.magnet))).sum(-1).mean()
-        value_loss = F.binary_cross_entropy_with_logits(value.float(), R)
+        if value.dim() == 2:  # W/D/L logits against the returns' distribution
+            value_loss = -(R * torch.log_softmax(value.float(), -1)).sum(-1).mean()
+        else:
+            value_loss = F.binary_cross_entropy_with_logits(value.float(), R)
         loss = (cfg.policy_coef * policy_loss + temperature * kl_magnet + cfg.vf_coef * value_loss
                 + cfg.kl_coef * kl_data)
         ent = -(p * logp).sum(-1)
         entropy = ent.mean()
-        return loss, dict(loss=loss.item(), policy_loss=policy_loss.item(), value_loss=value_loss.item(),
-                          kl_data=kl_data.item(), kl_magnet=kl_magnet.item(), entropy=entropy.item(),
-                          entropy_norm_learner=(ent / torch.log(n.float())).mean().item(),
-                          clip_frac=((ratio - 1).abs() > cfg.clip_range).float().mean().item(),
-                          ratio_mean=ratio.mean().item(), ratio_max=ratio.max().item())
+        # detached tensors, not floats: a .item() per stat was a sync per pass
+        return loss, {k: v.detach() for k, v in dict(
+            loss=loss, policy_loss=policy_loss, value_loss=value_loss, kl_data=kl_data, kl_magnet=kl_magnet,
+            entropy=entropy, entropy_norm_learner=(ent / torch.log(n.float())).mean(),
+            clip_frac=((ratio - 1).abs() > cfg.clip_range).float().mean(),
+            ratio_mean=ratio.mean(), ratio_max=ratio.max()).items()}
 
     def save(self, path, exp3=None, rng=None, team_counts=None, matchup=None, pairs=None):
         """Written to a temporary file and renamed, so a sync never copies
@@ -459,8 +511,11 @@ def main(argv=None):
     torch.manual_seed(cfg.seed)
     rng = np.random.default_rng(cfg.seed)
 
+    state = getattr(SIZES[cfg.size], "state", False)  # the causal net reads the bookkeeping state
+
     def env_factory(battles, seed=cfg.seed):
-        return birch_env.SelfPlay(battles, seed, teams=cfg.teams, max_turns=cfg.max_turns, threads=cfg.threads)
+        return birch_env.SelfPlay(battles, seed, teams=cfg.teams, max_turns=cfg.max_turns, threads=cfg.threads,
+                                  state=state)
 
     learner = Learner(cfg)
     print(f"{sum(p.numel() for p in learner.net.parameters()) / 1e6:.2f}M params on {cfg.device}")
@@ -506,8 +561,8 @@ def main(argv=None):
                 mu.load(ck["matchup"])
             else:
                 print("the checkpoint has no matchup net; it starts fresh")
-    actor = Actor(learner.net, cfg.battles, cfg.device, amp=cfg.amp,
-                  hist_edges=hist_edges(cfg), hist_min_rows=cfg.hist_min_rows, window=cfg.window)
+    actor = make_actor(learner.net, cfg.battles, cfg.device, amp=cfg.amp, hist_edges=hist_edges(cfg),
+                       hist_min_rows=cfg.hist_min_rows, window=cfg.window, graphs=cfg.graphs)
     buffer = Buffer(learner.net.c.max_lines)
     ends_team, ends_result = [], []
 

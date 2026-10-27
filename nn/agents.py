@@ -10,7 +10,8 @@ in training (tools/check_client.cpp). So every agent here reads only what a
 Showdown player can, and the same agent can play the ladder once a driver
 feeds it the Client's output.
 
-- NetAgent: a Policy, through the actor's summary cache.
+- NetAgent: a Policy, through the actor's summary cache (or the causal
+  net's, nn/causal_actor.py).
 - RandomAgent: uniform over the legal choices.
 - MaxDamage: the move with the highest expected damage score against the
   foe's active Pokémon, from the request and the log alone (below).
@@ -28,8 +29,10 @@ import torch
 
 sys.path.insert(0, __file__.rsplit("/", 1)[0])
 import birch_env  # noqa: E402
-from actor import Actor, subset  # noqa: E402
-from policy import SIZES, Policy  # noqa: E402
+from actor import subset  # noqa: E402
+from causal_actor import make_actor  # noqa: E402
+from causal_net import make_net  # noqa: E402
+from policy import SIZES  # noqa: E402
 
 # request field layout (src/tokens.hpp's encode)
 HEADER, ACTIVE_MOVE, SIDE = 9, 4, 23
@@ -55,7 +58,7 @@ class NetAgent(Agent):
         self.net, self.device, self.amp, self.greedy, self.window = net, device, amp, greedy, window
 
     def start(self, battles):
-        self.actor = Actor(self.net, battles, self.device, amp=self.amp, window=self.window)
+        self.actor = make_actor(self.net, battles, self.device, amp=self.amp, window=self.window)
 
     def act(self, obs):
         return self.actor.act(obs, greedy=self.greedy)[0]
@@ -187,9 +190,9 @@ class MaxDamage(Agent):
 
 
 def load_policy(path, device, weights="ema"):
-    """A checkpoint's weights ("ema" or "net") as a Policy."""
+    """A checkpoint's weights ("ema" or "net") as a Policy (or CausalPolicy)."""
     ck = torch.load(path, map_location=device, weights_only=False)
-    net = Policy(SIZES[ck["config"]["size"]]).to(device).eval()
+    net = make_net(SIZES[ck["config"]["size"]]).to(device).eval()
     net.load_state_dict(ck[weights])
     return net
 

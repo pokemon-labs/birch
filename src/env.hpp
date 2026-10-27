@@ -16,6 +16,9 @@
 // data.hpp's MAX_TURNS); the trainer drops capped games (the user's,
 // 2026-10-25).
 //
+// With `state` (2026-10-26, off by default), each decision also carries its
+// player's bookkeeping state (state_tokens.hpp), STATE_FIELDS int16s.
+//
 // The battles are split into fixed shards, each with its own RNG and run on
 // any thread, so the output depends on the seed and the shard count, not on
 // the thread count.
@@ -39,6 +42,7 @@
 #include "helpers.hpp"
 #include "random_team.hpp"
 #include "showdown.hpp"
+#include "state_tokens.hpp"
 
 namespace birch {
 
@@ -131,6 +135,7 @@ struct Shard {
   std::vector<Token> tokens;      // each decision's chunk, in order
   std::vector<uint32_t> lengths;  // tokens per decision
   std::vector<int16_t> requests;  // REQUEST_FIELDS per decision
+  std::vector<int16_t> states;    // STATE_FIELDS per decision, with `state`
   std::vector<End> ends;          // since the last step began
   std::vector<uint64_t> team_counts; // draws per pool team, both sides
   uint64_t forced = 0, errors = 0, games = 0, capped = 0;
@@ -140,11 +145,12 @@ class SelfPlay {
  public:
   // An empty `teams` plays truly random teams; `max_turns` 0 is hoenn's limit.
   SelfPlay(size_t battles, uint64_t seed, size_t shards, int threads, std::vector<Team> teams,
-           uint16_t max_turns)
+           uint16_t max_turns, bool state = false)
       : battles_(new BattleData[battles]), size_(battles), games_(battles, 0), teams_of_(battles),
         shards_(std::min(shards, battles)), threads_(threads), teams_(std::move(teams)),
-        max_turns_(max_turns) {
+        max_turns_(max_turns), state_(state) {
     assert(battles > 0 && shards > 0);
+    for (size_t b = 0; b < battles; b++) battles_[b].track = state;
     set_team_weights(std::vector<double>(teams_.size(), 1.0));
     const size_t k = shards_.size();
     for (size_t s = 0; s < k; s++) {
@@ -231,6 +237,7 @@ class SelfPlay {
   const std::vector<Shard>& shards() const { return shards_; }
   size_t size() const { return size_; }
   int threads() const { return threads_; }
+  bool state() const { return state_; }
 
  private:
   std::unique_ptr<BattleData[]> battles_;
@@ -241,6 +248,7 @@ class SelfPlay {
   int threads_;
   std::vector<Team> teams_;
   uint16_t max_turns_;
+  bool state_;
   std::vector<double> prob_, cdf_;
 
   size_t draw(Shard& sh) {
@@ -302,6 +310,7 @@ class SelfPlay {
     sh.tokens.clear();
     sh.lengths.clear();
     sh.requests.clear();
+    sh.states.clear();
     for (size_t b = sh.begin; b < sh.end; b++) {
       BattleData& d = battles_[b];
       for (bool again = true; again;) {
@@ -323,6 +332,11 @@ class SelfPlay {
           const size_t at = sh.requests.size();
           sh.requests.resize(at + REQUEST_FIELDS);
           encode(d.request[i], &sh.requests[at]);
+          if (state_) {
+            const size_t st = sh.states.size();
+            sh.states.resize(st + STATE_FIELDS);
+            encode_state(d.bk[i], p, &sh.states[st]);
+          }
           d.asked[i] = true;
           sh.decisions.push_back(x);
         }

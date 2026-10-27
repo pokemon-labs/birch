@@ -10,7 +10,9 @@
 //
 // Each player reads its own view of the log (view.hpp's View, Showdown's
 // stream for that player): each update's bytes are rewritten per player and
-// tokenized into `chunk[p]`, the tokens since p last chose.
+// tokenized into `chunk[p]`, the tokens since p last chose. With `track`
+// set (2026-10-26, off by default), each player's view also updates its
+// Bookkeeping (bookkeeping.hpp), for the state input (state_tokens.hpp).
 
 #pragma once
 
@@ -26,6 +28,8 @@
 #include "mechanics.hpp"
 #include "options.hpp"
 #include "view.hpp"
+#include "bookkeeping.hpp"
+#include "obs.hpp"
 #include "request_data.hpp"
 #include "tokens.hpp"
 
@@ -80,6 +84,9 @@ struct BattleData {
   // The server's: a request handed out and not yet answered.
   bool asked[2];
   std::vector<Token> chunk[2];
+  bool track = false;
+  Bookkeeping bk[2];
+  std::vector<std::vector<Obs>> history[2];
 
   BattleData() = default;
   // `options` points at `writer`.
@@ -94,6 +101,16 @@ struct BattleData {
     for (auto& c : chunk) c.clear();
     view[0] = {Player::P1};
     view[1] = {Player::P2};
+    if (track) {
+      std::array<uint8_t, 2> teamsize{};
+      for (size_t s = 0; s < 2; s++) {
+        for (const Pokemon& p : b.sides[s].pokemon) teamsize[s] += p.species != Species::None;
+      }
+      for (size_t p = 0; p < 2; p++) {
+        bk[p] = Bookkeeping(teamsize);
+        history[p].clear();
+      }
+    }
     asked[0] = asked[1] = false;
     advance(Choice::pass(), Choice::pass());
   }
@@ -157,6 +174,11 @@ struct BattleData {
       std::memcpy(copy.data(), buffer.data(), writer.pos);
       const size_t n = view[size_t(p)].apply({copy.data(), writer.pos});
       tokenize({copy.data(), n}, p, chunk[size_t(p)]);
+      if (track) {
+        std::vector<Obs> obs = split({copy.data(), n});
+        bk[size_t(p)].update(obs, history[size_t(p)]);
+        history[size_t(p)].push_back(std::move(obs));
+      }
       request[size_t(p)] = over() ? RequestData{} : request_data(battle, p, result);
     }
     chosen[0] = chosen[1] = false;

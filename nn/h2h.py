@@ -42,8 +42,9 @@ def main():
     for i in range(0, args.battles, args.chunk):
         n = min(args.chunk, args.battles - i)
         seed = args.seed + i
+        state = any(getattr(x.net.c, "state", False) for x in (a, b))  # a causal net reads the bookkeeping state
         w, t, l = match(lambda k: birch_env.SelfPlay(k, seed, teams=args.teams, max_turns=args.max_turns,
-                                                     threads=args.threads), a, b, n)
+                                                     threads=args.threads, state=state), a, b, n)
         W, T, L = W + w, T + t, L + l
         g = W + T + L
         print(f"{g} games: {W}-{T}-{L} score {(W + T / 2) / g:.3f}", flush=True)

@@ -24,7 +24,7 @@ def subset(obs, rows):
     off = obs["offsets"]
     lengths = off[rows + 1] - off[rows]
     idx = np.repeat(off[rows] - np.cumsum(np.r_[0, lengths[:-1]]), lengths) + np.arange(lengths.sum())
-    out = {k: obs[k][rows] for k in ("battle", "game", "player", "request", "choices", "n")}
+    out = {k: obs[k][rows] for k in ("battle", "game", "player", "request", "choices", "n", "state") if k in obs}
     out["tokens"] = obs["tokens"][idx]
     out["offsets"] = np.r_[0, np.cumsum(lengths)].astype(np.int64)
     return out

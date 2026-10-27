@@ -24,12 +24,44 @@ with "/choose default".
 
 Each battle's raw room text goes to GAMES_DIR/ROOM.log and its decisions
 (choices, probabilities, value) to GAMES_DIR/ROOM.jsonl, to replay failures
-through tools/check_client."""
+through tools/check_client.
+
+Control (2026-10-26, the user's ask): with `--control-port`, a local TCP
+port (127.0.0.1 only) through which a harness watches and steers the bot,
+JSON lines both ways; nn/botctl.py is its CLI. A connection that sends
+{"cmd": "events"} gets every event from then on (the decisions still
+pending first); any other command gets one reply, {"ok": ...}.
+
+- Events (`event`): `battle` (a battle starts), `decision` (a request
+  waits for a choice: its choices with labels, the policy's probabilities,
+  pick and P(win), the request JSON, the room's lines since the last
+  decision, the seconds until the fallback), `committed` (what was sent and
+  by whom: `policy`, `harness` or `deadline`), `superseded` (a pending
+  decision dropped for a newer request), `chat` (the battle room's chat),
+  `join` / `leave`, `inactive` (the timer's lines), `error` (|error|),
+  `end`, `pm`, `challenge`.
+- Modes, per battle (`--mode` the default for new ones): `auto` plays as
+  before; `propose` waits for the harness and sends the policy's pick after
+  `--deadline` seconds; `manual` waits until the timer (when on) is about to
+  run out. Under either, the fallback comes TIMER_MARGIN seconds before the
+  timer's own limit, read from `|inactive|Time left`. A request with one
+  choice is always answered at once.
+- Commands (`cmd`): `choose` {room, i} sends choice i; `auto` {room,
+  temperature, greedy, top_k, ban} re-picks from the policy's
+  log-probabilities (no options: its own sample); `raw` {room, text} sends
+  any line to the room (a /choose commits the pending decision); `mode`
+  {room or none for the default, mode}; `say` {room, text}; `pm` {user,
+  text}; `accept` / `reject` {user}; `forfeit` {room}; `timer` {room, on};
+  `state`. `say` and `pm` refuse text starting with / or ! (use `raw`).
+
+A decision line in ROOM.jsonl records its `source`, so games steered by a
+harness aren't read as the policy's. Training doesn't read these logs."""
 
 import argparse
 import asyncio
 import json
 import os
+import re
 import sys
 import time
 import traceback
@@ -50,6 +82,8 @@ LOGIN = "https://play.pokemonshowdown.com/api/login"
 FORMAT = "gen3ou"
 SETTLE = 0.5  # seconds a request waits for more of the room's messages
 RECONNECT = 30  # seconds before reconnecting
+TIMER_MARGIN = 10  # seconds before the timer's limit that the fallback goes
+MODES = ("auto", "propose", "manual")
 
 
 def to_id(s):
@@ -58,6 +92,43 @@ def to_id(s):
 
 def say(*a):
     print(time.strftime("%H:%M:%S"), *a, flush=True)
+
+
+def user_name(identity):
+    """A chat identity without its rank character (" ", "+", "@", ...)."""
+    return identity[1:] if identity and not identity[0].isalnum() else identity
+
+
+def label(req, cmd):
+    """'move 2 (Earthquake)' for "/choose move 2|rqid", from the request."""
+    what = cmd.split("|")[0][len("/choose "):]
+    kind, _, k = what.partition(" ")
+    try:
+        if kind == "move":
+            return f"{what} ({req['active'][0]['moves'][int(k) - 1]['move']})"
+        if kind == "switch":
+            return f"{what} ({req['side']['pokemon'][int(k) - 1]['details'].split(',')[0]})"
+    except (KeyError, IndexError, ValueError, TypeError):
+        pass
+    return what
+
+
+def repick(logp, rng, temperature=1.0, greedy=False, top_k=0, ban=()):
+    """A choice from the policy's log-probabilities over the legal choices
+    [n]: greedy, or sampled at `temperature` from the `top_k` best (0: all),
+    the choices in `ban` left out."""
+    lp = np.array(logp, np.float64)
+    for i in ban:
+        if 0 <= i < len(lp):
+            lp[i] = -np.inf
+    if not np.isfinite(lp).any():
+        raise ValueError("every choice banned")
+    if greedy or temperature <= 0:
+        return int(np.argmax(lp))
+    if top_k:
+        lp[np.argsort(-lp)[top_k:]] = -np.inf
+    w = np.exp((lp - lp.max()) / temperature)
+    return int(rng.choice(len(lp), p=w / w.sum()))
 
 
 def login(name, password, challstr):
@@ -83,6 +154,12 @@ class Battle:
         self.timer = None
         self.broken = False
         self.decisions = 0
+        self.mode = bot.mode
+        self.title, self.turn = "", 0
+        self.pending = None  # a decision waiting for the harness
+        self.deadline = None  # its fallback's timer handle
+        self.recent = []  # the room's lines since the last decision
+        self.time_left = None  # (seconds this turn, when read), from |inactive|
         self.raw = open(os.path.join(bot.args.games_dir, room + ".log"), "a")
         self.out = open(os.path.join(bot.args.games_dir, room + ".jsonl"), "a")
 
@@ -100,8 +177,30 @@ class Battle:
         for line in lines:
             if line.startswith("|request|"):
                 self.request = line[len("|request|"):]
-            elif line.startswith("|error|"):
+                continue
+            if line:
+                self.recent.append(line)
+            p = line.split("|")
+            tag = p[1] if len(p) > 1 else ""
+            if tag == "error":
                 say(self.room, line)
+                self.bot.emit("error", room=self.room, text="|".join(p[2:]))
+            elif tag == "turn" and len(p) > 2:
+                self.turn = int(p[2]) if p[2].isdigit() else self.turn
+            elif tag == "c" and len(p) > 3:
+                self.bot.emit("chat", room=self.room, user=user_name(p[2]), text="|".join(p[3:]))
+            elif tag == "c:" and len(p) > 4:
+                self.bot.emit("chat", room=self.room, user=user_name(p[3]), text="|".join(p[4:]))
+            elif tag in ("j", "J", "l", "L") and len(p) > 2:
+                self.bot.emit("join" if tag in "jJ" else "leave", room=self.room, user=user_name(p[2]))
+            elif tag == "inactive":
+                what = "|".join(p[2:])
+                self.bot.emit("inactive", room=self.room, text=what)
+                m = re.match(r"Time left: (\d+) sec this turn", what)
+                if m:
+                    self.time_left = (int(m.group(1)), time.monotonic())
+                    if self.pending:
+                        self.arm()
         if not self.broken:
             try:
                 self.client.feed(text)
@@ -121,6 +220,8 @@ class Battle:
                 say(self.room, "ended:", result, f"after {self.decisions} decisions")
                 self.out.write(json.dumps({"result": result}) + "\n")
                 self.out.flush()
+                self.drop()
+                self.bot.emit("end", room=self.room, result=result)
                 self.bot.ended(self.room)
 
     def decide(self):
@@ -130,9 +231,14 @@ class Battle:
             return
         rqid = None
         try:
-            rqid = json.loads(text).get("rqid") if text != "null" else None
+            req = json.loads(text) if text != "null" else None
         except ValueError:
-            pass
+            req = None
+        if isinstance(req, dict):
+            rqid = req.get("rqid")
+        else:
+            req = {}
+        self.drop(superseded=True)
         if not self.broken:
             try:
                 if not self.client.request(text):
@@ -145,28 +251,100 @@ class Battle:
                            player=np.zeros(1, np.uint8))
                 with torch.no_grad():
                     picks, logp, value = self.actor.act(obs)
-                i = int(picks[0])
                 n = self.client.n
-                probs = logp[0, :n].exp().tolist()
-                cmd = self.client.choice(i)
-                self.decisions += 1
-                self.out.write(json.dumps({"rqid": rqid, "pick": i, "cmd": cmd,
-                                           "choices": [self.client.choice(k).split("|")[0][8:] for k in range(n)],
-                                           "probs": [round(p, 4) for p in probs],
-                                           "p_win": round(float(torch.sigmoid(value[0])), 4),
-                                           "tokens": int(d["offsets"][1])}) + "\n")
-                self.out.flush()
-                self.bot.send(self.room, cmd)
+                cmds = [self.client.choice(k) for k in range(n)]
+                lp = logp[0, :n].tolist()
+                self.propose(dict(rqid=rqid, cmds=cmds, labels=[label(req, c) for c in cmds], logp=lp,
+                                  pick=int(picks[0]), p_win=round(float(torch.sigmoid(value[0])), 4),
+                                  tokens=int(d["offsets"][1]), request=req))
                 return
             except Exception as e:  # noqa: BLE001
                 self.fail("request", e)
-        try:
-            req = json.loads(text)
-        except ValueError:
-            return
         if req.get("wait"):
             return
-        self.bot.send(self.room, f"/choose default|{rqid}" if rqid is not None else "/choose default")
+        fallback = f"/choose default|{rqid}" if rqid is not None else "/choose default"
+        self.propose(dict(rqid=rqid, cmds=[], labels=[], logp=None, pick=None, p_win=None, tokens=None,
+                          request=req, fallback=fallback))
+
+    def propose(self, p):
+        """Plays the policy's pick (auto), or offers the decision to the
+        harness until its deadline."""
+        self.pending = p
+        if self.mode == "auto":
+            return self.commit("policy")
+        self.arm()
+        self.bot.emit("decision", **self.event())
+
+    def event(self):
+        p = self.pending
+        if "log" not in p:  # the lines since the last decision, taken once
+            p["log"] = self.take_recent()
+        return dict(room=self.room, rqid=p["rqid"], turn=self.turn, mode=self.mode,
+                    choices=p["labels"], probs=None if p["logp"] is None else [round(float(np.exp(x)), 4) for x in p["logp"]],
+                    pick=p["pick"], p_win=p["p_win"], broken=p["logp"] is None,
+                    deadline=self.seconds(), request=p["request"], log=p["log"])
+
+    def take_recent(self):
+        lines, self.recent = self.recent, []
+        return lines
+
+    def seconds(self):
+        """Seconds until the pending decision's fallback (None: no limit)."""
+        limits = []
+        if self.mode == "propose":
+            limits.append(self.bot.args.deadline)
+        if self.time_left is not None:
+            left, when = self.time_left
+            limits.append(max(2.0, left - (time.monotonic() - when) - TIMER_MARGIN))
+        return round(min(limits), 1) if limits else None
+
+    def arm(self):
+        if self.deadline:
+            self.deadline.cancel()
+        t = self.seconds()
+        self.deadline = None if t is None else asyncio.get_running_loop().call_later(t, self.commit, "deadline")
+
+    def drop(self, superseded=False):
+        if self.deadline:
+            self.deadline.cancel()
+            self.deadline = None
+        if self.pending is not None and superseded:
+            self.bot.emit("superseded", room=self.room, rqid=self.pending["rqid"])
+            self.recent = self.pending.get("log", []) + self.recent  # offered again with the next one
+        self.pending = None
+
+    def commit(self, source, i=None, cmd=None):
+        """Sends choice `i` (None: the policy's pick, or the fallback when the
+        client can't read the battle) or the text `cmd`, and logs it."""
+        p = self.pending
+        if p is None:
+            return
+        if cmd is None:
+            if i is None:
+                i = p["pick"]
+            cmd = p["cmds"][i] if i is not None else p["fallback"]
+        self.drop()
+        self.time_left = None  # this turn's; the next turn's comes with it
+        if p["logp"] is not None:
+            self.decisions += 1
+        self.out.write(json.dumps({"rqid": p["rqid"], "source": source, "pick": i, "policy_pick": p["pick"],
+                                   "cmd": cmd, "choices": p["labels"],
+                                   "probs": None if p["logp"] is None else [round(float(np.exp(x)), 4) for x in p["logp"]],
+                                   "p_win": p["p_win"], "tokens": p["tokens"]}) + "\n")
+        self.out.flush()
+        if "log" not in p:  # never offered: its lines are still in `recent`
+            self.take_recent()
+        self.bot.send(self.room, cmd)
+        self.bot.emit("committed", room=self.room, rqid=p["rqid"], source=source, pick=i, cmd=cmd)
+
+    def set_mode(self, mode):
+        self.mode = mode
+        if self.pending is None:
+            return
+        if mode == "auto":
+            self.commit("policy")
+        else:
+            self.arm()
 
 
 class Bot:
@@ -180,6 +358,18 @@ class Bot:
         self.team_for = {}  # challenger's ID -> the team name we accepted with
         self.games = 0
         self.ws = None
+        self.mode = args.mode  # for new battles
+        self.listeners = set()  # control connections that asked for events
+
+    def emit(self, event, **fields):
+        if not self.listeners:
+            return
+        line = (json.dumps(dict(event=event, time=round(time.time(), 2), **fields)) + "\n").encode()
+        for w in list(self.listeners):
+            try:
+                w.write(line)
+            except Exception:  # noqa: BLE001
+                self.listeners.discard(w)
 
     def send(self, room, text):
         shown = "/trn ..." if text.startswith("/trn") else text[:120]
@@ -197,10 +387,13 @@ class Bot:
 
     def challenged(self, user, fmt):
         if self.args.accept_from and to_id(user) != to_id(self.args.accept_from):
+            self.emit("challenge", user=user, format=fmt, action="ignored")
             return
         if to_id(fmt) == FORMAT:
+            self.emit("challenge", user=user, format=fmt, action="accepted")
             self.accept(user)
         else:
+            self.emit("challenge", user=user, format=fmt, action="rejected")
             self.send("", f"/reject {user}")
 
     def ended(self, room):
@@ -224,6 +417,8 @@ class Bot:
             say("popup:", "|".join(p[2:])[:300])
         elif tag == "pm":
             say("pm:", "|".join(p[2:])[:300])
+            if len(p) > 4 and not p[4].startswith("/"):
+                self.emit("pm", user=user_name(p[2]), to=user_name(p[3]), text="|".join(p[4:]))
             # a challenge: "|pm| SENDER|RECEIVER|/challenge FORMAT|..."
             if len(p) > 4 and p[4].startswith("/challenge ") and to_id(p[2]) != to_id(self.args.name):
                 self.challenged(p[2].strip(), p[4][len("/challenge "):])
@@ -237,10 +432,127 @@ class Bot:
             team = self.team_for.pop(foes[0], "?") if foes else "?"
             say("battle", room, title, "| team:", team)
             self.battles[room] = Battle(self, room)
+            self.battles[room].title = title
             self.battles[room].out.write(json.dumps({"title": title, "team": team, "ckpt": self.args.ckpt}) + "\n")
+            self.emit("battle", room=room, title=title, team=team, foe=foes[0] if foes else None,
+                      mode=self.battles[room].mode)
         self.battles[room].message(body)
 
+    def battle(self, c):
+        b = self.battles.get(c.get("room", ""))
+        if b is None:
+            raise ValueError(f"no battle {c.get('room')!r}")
+        return b
+
+    @staticmethod
+    def chat_text(c):
+        text = str(c.get("text", "")).replace("\n", " ").strip()
+        if not text or text[0] in "/!":
+            raise ValueError("empty, or starts with / or ! (use raw)")
+        return text
+
+    def control(self, c):
+        """One command from the control port; returns the reply's fields."""
+        cmd = c.get("cmd")
+        if cmd == "state":
+            return dict(mode=self.mode, battles={
+                r: dict(title=b.title, turn=b.turn, mode=b.mode, decisions=b.decisions,
+                        pending=b.event() if b.pending else None) for r, b in self.battles.items()})
+        if cmd == "mode":
+            if c.get("mode") not in MODES:
+                raise ValueError(f"mode is one of {MODES}")
+            if c.get("room"):
+                self.battle(c).set_mode(c["mode"])
+            else:
+                self.mode = c["mode"]
+            return {}
+        if cmd in ("choose", "auto"):
+            b = self.battle(c)
+            p = b.pending
+            if p is None:
+                raise ValueError("no decision pending")
+            if c.get("rqid") is not None and c["rqid"] != p["rqid"]:
+                raise ValueError(f"the pending decision is rqid {p['rqid']}")
+            if cmd == "choose":
+                i = int(c["i"])
+                if not 0 <= i < len(p["cmds"]):
+                    raise ValueError(f"choice {i} of {len(p['cmds'])}")
+            elif p["logp"] is None:
+                i = None  # the fallback
+            elif any(k in c for k in ("temperature", "greedy", "top_k", "ban")):
+                i = repick(p["logp"], self.rng, float(c.get("temperature", 1.0)), bool(c.get("greedy", False)),
+                           int(c.get("top_k", 0)), [int(x) for x in c.get("ban", [])])
+            else:
+                i = p["pick"]
+            b.commit("harness", i)
+            return dict(pick=i)
+        if cmd == "raw":
+            room, text = c.get("room", ""), str(c.get("text", ""))
+            if "\n" in text:
+                raise ValueError("one line")
+            b = self.battles.get(room)
+            if b is not None and b.pending is not None and text.startswith("/choose"):
+                b.commit("harness", cmd=text)
+            else:
+                self.send(room, text)
+            return {}
+        if cmd == "say":
+            self.battle(c)
+            self.send(c["room"], self.chat_text(c))
+            return {}
+        if cmd == "pm":
+            self.send("", f"/msg {c['user']}, {self.chat_text(c)}")
+            return {}
+        if cmd == "accept":
+            self.accept(c["user"])
+            return {}
+        if cmd == "reject":
+            self.send("", f"/reject {c['user']}")
+            return {}
+        if cmd == "forfeit":
+            self.battle(c)
+            self.send(c["room"], "/forfeit")
+            return {}
+        if cmd == "timer":
+            self.battle(c)
+            self.send(c["room"], "/timer on" if c.get("on", True) else "/timer off")
+            return {}
+        raise ValueError(f"unknown cmd {cmd!r}")
+
+    async def serve(self, reader, writer):
+        try:
+            async for line in reader:
+                try:
+                    c = json.loads(line)
+                    if c.get("cmd") == "events":
+                        for b in self.battles.values():
+                            if b.pending is not None:
+                                writer.write((json.dumps(dict(event="decision", replay=True, **b.event())) + "\n").encode())
+                        self.listeners.add(writer)
+                        continue
+                    reply = dict(ok=True, **self.control(c))
+                except Exception as e:  # noqa: BLE001
+                    reply = dict(ok=False, error=repr(e))
+                writer.write((json.dumps(reply) + "\n").encode())
+                await writer.drain()
+        except (ConnectionError, asyncio.IncompleteReadError):
+            pass
+        finally:
+            self.listeners.discard(writer)
+            writer.close()
+
     async def run(self):
+        server = None
+        if self.args.control_port:
+            server = await asyncio.start_server(self.serve, "127.0.0.1", self.args.control_port, reuse_address=True)
+        try:
+            await self.connect()
+        finally:
+            self.listeners.clear()
+            if server:
+                server.close()
+
+    async def connect(self):
         async with websockets.connect(SERVER, max_size=None) as ws:
             self.ws = ws
             async for text in ws:
@@ -267,12 +579,17 @@ def main():
     ap.add_argument("--login", required=True, help="a file: the name, then the password")
     ap.add_argument("--games-dir", default="games")
     ap.add_argument("--threads", type=int, default=4)
+    ap.add_argument("--control-port", type=int, default=0, help="the harness's port on 127.0.0.1 (0: none)")
+    ap.add_argument("--mode", default="auto", choices=MODES, help="how new battles decide")
+    ap.add_argument("--deadline", type=float, default=60.0,
+                    help="seconds a proposed decision waits before the policy's pick goes")
     args = ap.parse_args()
     args.name, args.password = open(args.login).read().split("\n")[:2]
     os.makedirs(args.games_dir, exist_ok=True)
     bot = Bot(args)
     say(f"policy {args.ckpt} ({args.weights}), window {args.window}; {len(bot.pool)} teams; "
-        f"accepting {FORMAT} challenges from {args.accept_from or 'anyone'}")
+        f"accepting {FORMAT} challenges from {args.accept_from or 'anyone'}; mode {args.mode}"
+        + (f", control on 127.0.0.1:{args.control_port}" if args.control_port else ""))
     while True:  # reconnect; battles in progress are lost to the server's timer
         try:
             asyncio.run(bot.run())
