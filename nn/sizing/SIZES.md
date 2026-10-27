@@ -1,10 +1,26 @@
 # Network sizes and estimated 4090 inference time
 
-Every time here is **estimated, not measured**: no 4090 yet.
+Every time below "Measured" is **estimated, not measured**.
 `~/.venv/bin/python nn/sizing/estimate_4090.py` regenerates every number. Replace
-them with measurements once a 4090 is rented.
+them with measurements as they come.
 
-## Summary (2026-10-23)
+## Measured on the 4090 (2026-10-25 and 10-26)
+
+The estimates below were optimistic for the actor. Measured:
+
+| | HistoryNet (21.2M) | cs, the causal net (4.68M) |
+|---|---:|---:|
+| Env (16 threads) | 2.48M decisions/s | 0.58M on 8 threads with state tokens (1.38M without) |
+| Actor | 9–14k eager; ~26k compiled + grouped, plateau at 4096 battles | 78k eager, 130k CUDA-graphed at 8192 battles (135k at 16384) |
+| Learner, ~150k decisions | 8.19 s (7.7 GB) | 2.43 s (16.4 GB) bench; 4.2–6.0 s in the loop |
+
+Also benched (2026-10-26, same data): S1, a HistoryNet shrunk to 4.78M,
+6.34 s learner; R, a GRU over summaries (d 192 or 256), 2.40–3.46 s
+learner and up to 104k decisions/s eager actor. The HistoryNet's
+microbatch: 256 is 8.5 GB, 512 is 14.8 GB, 1024 runs out of memory (full
+history). bf16 against fp32 log-prob gap: 1.3e-2.
+
+## Summary (2026-10-23, estimates)
 
 The chosen net is the **HistoryNet** (the user's, 2026-10-23). Its two
 encoders attend both ways.

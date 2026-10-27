@@ -4,7 +4,14 @@ Three sources compared: the paper (`docs/ataraxos.pdf`, Methods and
 S3.1–S3.4), its code (`~/stratego/pyengine/core/rl.py`, `buffer.py`,
 `scripts/train/rl_main.py`), and ours (`nn/train.py`, `buffer.py`,
 `actor.py`, `teams.py`, `policy.py`). Numbers marked *est.* are unmeasured
-(no GPU yet; `nn/sizing/SIZES.md`, `docs/gpu_24h.md`).
+(no GPU then; measured numbers are in `nn/sizing/SIZES.md`).
+
+**Defaults changed since (2026-10-25; CLAUDE.md, "Training").** "Ours"
+below means the 2026-10-24 code. Now: `games_per_iter` 16384, `minibatch`
+6144, EMA 0.99, `temperature_floor` 0.005, schedules stepped per 5e6
+trained decisions rather than per iteration, and `max_turns` 200 with
+capped games dropped. The causal net's value head is W/D/L. Random play
+averages 74 decisions a side at the 200 cap, not 38.
 
 ## What all three share
 
@@ -119,7 +126,7 @@ weights can be evaluated after the fact.
 - RL hyperparameters: Stratego's `RLConfig`, tuned at 16 H100s and ~5M
   decisions an iteration.
 - `battles 1024`, `threads 8` (the laptop's cores), `games_per_iter
-  2048`, `minibatch 512`: guesses, untested. Phase 1 of `docs/gpu_24h.md`
+  2048`, `minibatch 512`: guesses, untested. Phase 1 of the rental plan (`docs/gpu_24h.md`, deleted; in git history)
   re-picks `battles` and `threads`.
 
 ## Scale of a serious run (*est.*)

@@ -8,11 +8,8 @@ Unless a path is under `src/` here, assume it's hoenn's: `docs/RL.md`,
 `view.hpp`, `format.hpp`, `damage.hpp`, `teams/ou/`,
 `src/data/`, and hoenn's own `CLAUDE.md`.
 
-
-`main` restarts the code (2026-10-20, squashed into one commit
-2026-10-22). The earlier work is local only, on `feasible-spreads-doc`
-(`git show feasible-spreads-doc:CLAUDE.md` for its full notes) and
-`old-main`. It comes back piece by piece, as "Migration" says.
+`main` restarted the code on 2026-10-20; the earlier work is the local
+archive branch `feasible-spreads-doc` ("Archive").
 
 ## Working with the user
 
@@ -332,7 +329,7 @@ Questions for the user, one at a time:
 7. Struggle's tie between a seen move and its slot's PP.
 8. Assist across the party, unrevealed teammates included.
 
-## Training (2026-10-23)
+## Training (2026-10-23, updated 10-26)
 
 The CPU side is 20-70× faster than one 4090's estimated HistoryNet
 inference (`nn/sizing/SIZES.md`, the `bench_server` sweep), so the GPU is the
@@ -360,18 +357,52 @@ bound and everything but the env is Python (the user's).
   user's, 2026-10-25: a fixed γ costs about (e − 1)γ of regret forever):
   γ_t = max(0.01, 0.1 (1 + t/3M)^−0.5), about 0.04 at 16M rounds, η_t =
   γ_t/K coupled, no warm-up; `q_avg`, the softmax averaged over rounds, is
-  a second Nash estimate without the exploration floor. **`max_turns`**: a training tie,
-  100 by default (the user's: 100 turns is long for ADV OU).
+  a second Nash estimate without the exploration floor. On the 4,863-team
+  corpus, `--team_eta 0` (= γ/K ≈ 2e-5); 1e-4 is past Exp3's stability
+  bound at that K and collapsed a 50-team pool to p_eff ≈ 2 in 7
+  iterations. **Pair records** (`nn/teams.py`'s `Pairs`, 2026-10-26): W/D/L
+  and capped per ordered team pair, saved in `teams{it}.npz` and in
+  checkpoints; `nn/pairs.py` prints them.
+- **`max_turns`** 200; a capped game is dropped: no trajectory, no Exp3
+  round, no matchup example (the user's, 2026-10-25; was a tie at 100).
+  Random play on the OU teams: 74 decisions a side (p50 65, p99 184), 6.2%
+  capped at 200 against 22.9% at 100. D's games: 0.09% capped, 0.58% ties.
 - **Policy head** (`nn/policy.py`): q from the active Pokémon's request
   token; k per choice = key(E[Choice byte] + the target's request token:
   move slot i, side slot s, nothing for Struggle). The user's idea of
   learned "move 3" / "switch 2" tokens; the content added so the label
   isn't blind.
-- **Value head**: one logit, P(win) with a tie worth 1/2, by BCE against
-  TD(0.8) returns (the user's, 2026-10-23: ties are rare, so not the
-  paper's categorical). Advantages are GAE(0.5) over 2p − 1, the paper's
-  expected outcome, so the 0.01 filter and the loss weights keep their
-  scale (Claude's).
+- **Value head**: the HistoryNet has one logit, P(win) with a tie worth
+  1/2, by BCE against TD(0.8) returns (the user's, 2026-10-23: ties are
+  rare, so not the paper's categorical). The causal net has W/D/L logits
+  by cross-entropy against TD(λ) over the distribution (the user's,
+  2026-10-26: draws happen in stall against stall; `buffer.py`'s
+  `returns_and_advantages_wdl`). Advantages are GAE(0.5) over the expected
+  outcome in [−1, 1], the paper's, so the 0.01 filter and the loss weights
+  keep their scale (Claude's).
+- **Nets** (`--size`; `nn/sizing/SIZES.md`):
+  - `default`, the **HistoryNet** (`nn/history_net.py`, 21.2M): run D.
+  - `cs`, the **small causal net** (`nn/causal_net.py` +
+    `causal_actor.py`, 4.68M; the user's ask, 2026-10-26: under 5M, the
+    same input, a causal history encoder). The HistoryNet's line and
+    update encoders, then 2 causal layers over a player's summaries in a
+    sliding window of 32, then a decision block over [value, history, the
+    11 request tokens, 9 **bookkeeping state tokens**]. The state tokens
+    (`src/state_tokens.hpp`, `SelfPlay(..., state)`, `obs["state"]`;
+    approved as additive input, 2026-10-26) flatten what the player's
+    `Bookkeeping` holds: the field, both actives, the foe's 6 by slot.
+    The actor keeps each layer's keys and values per (battle, player), so
+    a decision costs one position; with `--graphs` (CUDA, default on) the
+    step runs at fixed shapes as CUDA graphs. Chosen over a GRU (R) and a
+    shrunk HistoryNet (S1) by the box bench (2026-10-26, "Status"); the
+    user settled on it. `nn/test_causal.py` checks it.
+  - `tiny`, `cs_tiny`: for tests.
+- **History length** (2026-10-26): the actor and learner group decisions
+  by history length (`--hist_edges` 16,48,128, each group padded to its
+  own longest; `policy.buckets`); `--window` caps the summaries a
+  HistoryNet decision sees (0: all). D runs window 32 from iteration 1550
+  (the user's: ckpt1500 at window 32 scored 0.480 [0.459, 0.502] against
+  itself at full history, with 29% of decisions past 32).
 - **Loop** (`nn/train.py`, `actor.py`, `buffer.py`): stratego's `rl.py`
   losses and defaults (clipped PPO, KL to the data policy, annealed KL to
   the magnet, categorical value, λ 0.8 / 0.5, the advantage filter, one
@@ -384,13 +415,21 @@ bound and everything but the env is Python (the user's).
   user's go-ahead, 2026-10-24; `test_train` checks it against one pass). Magnet: half moves,
   half switches, uniform within, by default; `uniform` as an option
   (Claude's recommendation, accepted).
-- **Batch sizes** (the user's, 2026-10-25; not yet the code's defaults):
-  `games_per_iter` 16384 and `minibatch` 6144, `--microbatch` for memory.
-  The paper took ~6k kept decisions a step (`docs/SURVEY.md`, item 1);
-  raising the games with the batch keeps ~50 steps an iteration (*est.*,
-  ~310k kept) and brings the iteration-counted schedules closer to the
-  paper's per decision (item 2). Check `grad_norm` and the iteration time
-  on the 4090.
+- **Defaults** (the user's, 2026-10-25, now the code's): `games_per_iter`
+  16384 and `minibatch` 6144, `--microbatch` for memory. The paper took
+  ~6k kept decisions a step (`docs/SURVEY.md`, item 1). EMA 0.99 per
+  iteration (stratego 0.999 over 42k iterations), for the move net and
+  the matchup net. Left to Claude: the schedules step once per
+  `schedule_decisions` 5e6 trained decisions (stratego's code counts
+  iterations), `temperature_floor` 0.005 (stratego 0.001), `save_every`
+  15, `eval_every` 7. The box runs override them: D and cs1 use
+  `games_per_iter` 2048 and `lr_ceil` 3e-4 ("Status").
+- **Learner speed** (2026-10-26): `--compile` compiles the net's forward
+  and `summarize` (`nn/test_compile.py` checks it against eager). The
+  learner keeps an iteration's data on the GPU, pads lines there and
+  reads its stats back once (`train_prep_s`, `train_issue_s`,
+  `train_wait_s` in `log.jsonl`): 8.1 → 4.2–6.0 s an iteration for cs. It
+  is still bound by the CPU issuing kernels.
 - **Matchup net** (the user's, 2026-10-25; `nn/matchup.py`, in
   `train.py` as `--matchup`, on by default with a pool): for team
   building later. Exp3 stays; the matchup net trains on the same games and
@@ -401,15 +440,13 @@ bound and everything but the env is Python (the user's).
     Per-team self-attention over the 6 sets, then cross-attention between
     the two teams (the user's first idea, x(A)·y(B) − x(B)·y(A), was
     replaced by attention, Claude's recommendation, accepted).
-  - Size: d 384, FF 1536, 6 self + 4 cross layers (the user's, agreed as
-    "≈ 15M"); built, it's 19.3M (the estimate left out the g head, 1.2M,
-    and the embeddings). A cross layer attends to both teams' tokens with
-    an own / foe embedding on the keys, so one pass gives g(A, B) and
-    g(B, A) (Claude's). *Est.* 0.42 GFLOP forward a game, ~2–2.5% of the move net's compute
-    per game at 5 epochs; activations ~2 GB at 2048 pairs a step in bf16.
+  - Size: d 384, FF 1536, 6 self + 4 cross layers, 19.3M (the user's).
+    A cross layer attends to both teams' tokens with an own / foe
+    embedding on the keys, so one pass gives g(A, B) and g(B, A)
+    (Claude's).
   - Data as Ataraxos's setup net (paper S3.3): the games that finished in
     the iteration, no window (the user's); 5 epochs, batch 1024, Adam
-    LR 5e-5, grad norm clip 0.5, its own EMA 0.999; from iteration 0.
+    LR 5e-5, grad norm clip 0.5, its own EMA; from iteration 0.
   - Pool only, no truly random teams (the user's); the env exposes the
     pool's sets as `team_sets` (`src/env.hpp`'s `encode_set`: Hidden Power
     typed, stats computed). Auxiliary targets (margin, per-Pokémon
@@ -419,9 +456,37 @@ bound and everything but the env is Python (the user's).
     team-ID embeddings. Logged now: each iteration's loss and Brier on its
     games before training on them (`matchup/before_*`, net and EMA), a
     held-out score over mostly seen pairs.
-- **Evaluation**: anchors, `random` first, then checkpoints as training
-  gets better (the user's). Cross-play between parameter-search runs comes
-  later (the user's plan).
+- **Evaluation**: anchors that read only what a Showdown player reads
+  (the user's, 2026-10-25): `nn/agents.py`'s `RandomAgent`, `MaxDamage`
+  (expected damage against the foe's active, from the request and the
+  log) and `NetAgent` (a checkpoint), each acting on the env's tokens,
+  request and choices. Defaults `random,maxdamage`; both the EMA
+  (`eval/`) and the current weights (`eval_net/`) are evaluated; read
+  `eval_net/`, since the EMA lags ~100 iterations. Checkpoint against
+  checkpoint by hand with `nn/h2h.py A.pt B.pt TEAMS [--weights ema]
+  [--weights_b net]` (the user runs those; no scheduled round robin).
+  Cross-play between parameter-search runs comes later (the user's plan).
+
+## Showdown bot (2026-10-25 and 10-26, draft)
+
+- `src/client.hpp` (bound as `nn/birch_client.cpp`) turns a battle room's
+  text and requests into the tokens, request and choices the env gives,
+  with the choices from the request alone; `tools/check_client.cpp`
+  checks it against the env.
+- `nn/showdown.py`: logs in, accepts every gen3ou challenge (or one
+  user's, `--accept-from`) with a random team from a packed pool, several
+  battles at once, and plays a checkpoint's EMA policy sampled at
+  temperature 1 on the CPU. It doesn't challenge: Showdown refuses
+  challenges from a new account on a datacenter address. A request is
+  answered SETTLE seconds after it arrives, since the live order of log
+  and requests is unchecked; if the client can't read a battle, the rest
+  is `/choose default`. Raw room text and decisions go to
+  `GAMES_DIR/ROOM.{log,jsonl}` for replay through `check_client`.
+- Control port (`--control-port`, 127.0.0.1): JSON lines for a harness to
+  watch decisions and chat and to steer (`auto`, `propose` with a
+  deadline, `manual`); `nn/botctl.py` is its CLI.
+- Known gap: `|-activate|...|move: Struggle` isn't parsed (1 of 30
+  replayed games).
 
 ## Search
 
@@ -498,80 +563,62 @@ bound and everything but the env is Python (the user's).
   1401 diverged (item 762 of 882, ability 89 of 250, move 550 of 868);
   the top causes are a move used, Leftovers, damage, P1's choices
   (Arena Trap), Natural Cure.
-  (The 2026-10-22 Obs check, equal Obs on different views, is dropped: with
-  raw Obs it holds by construction. 2026-10-23.)
 
 ## Status
 
-Built and checked on this branch (nothing for the tracker yet):
+Built and checked, every checker at 0 failures (the tracker doesn't exist
+yet; each checker's header says what it checks):
 
-- `model/stats_fine.hpp` (`TSet`, `StatKey`, `Grid`, `FineStats`,
-  `as_attacker`, `as_defender`): `check_stats_fine`, `check_stat_keys`
-  (1M states × 2 seeds), `check_as_attacker` (≈210k hits × 2 seeds),
-  `check_as_defender` (`1000 1`), all 0 failures.
-- `model/spread_sampler.hpp`: `check_spread_sampler`, 0 failures.
-- `model/validator.hpp` + `validator_data.hpp`: `fuzz_validator.cjs` +
-  `check_validator`, 300k sets and 30k teams, 0 disagreements.
-  Regenerated 2026-10-25 against hoenn's Showdown pin c0845f3
-  (`gen_validator_data.cjs` takes `complexBans` as an array or a Map); OU
-  now bans Guillotine, Horn Drill, Fissure and Sheer Cold outright. 200k
-  sets and 20k teams (seeds 1, 2), 0 disagreements.
-- `ItemObs`, `AbilityObs`, `MoveObs`, `learnsets.hpp`, `teambuilder.hpp`
-  (0 mismatches against the client's moveIsNotUseless): `check_obs`,
-  `check_move_obs`.
-- `src/obs.hpp` (raw Obs) and `src/bookkeeping.hpp` over them (2026-10-23,
-  draft), checked by `tools/check_bookkeeping.cpp`: the omniscient log and
-  both views against the true battle on the fields its header lists. 5000
-  games seed 2 (2026-10-25, hoenn cdcd5db): only Durations `disable` (24,
-  the same before the hoenn update) differs. Not tracked yet: hoenn's new
-  `Side::truant_turn`, `knocked_off` and `attract_source` (2026-10-24),
-  which the public-state template will need.
-- `rollout_spreads`, `ban_resolution` (2000 games × 2 seeds, 0 failures;
-  without Choice Band and type items, the Atk range over every world goes
-  from 86 to 30 wide), `check_divergence` ("Testing").
-- Training (2026-10-23, "Training"): `nn/test_env.py` (choices, offsets,
-  game ids, thread-count independence, the turn cap; random and OU teams)
-  `nn/test_metrics.py` (log.jsonl's diagnostics, `nn/metrics.py`: value
-  explained variance, Brier and calibration, entropy over log(legal),
-  switch rate, P1's score, update size, grad clipping, phase times,
-  throughput, Wilson intervals on evals; gpu.csv from nvidia-smi; 2026-10-25)
-  `nn/test_teams.py` (draws follow the weights, chi-square; Exp3 against
-  itself reaches a known Nash) and `nn/test_train.py` (the learner reproduces the actor's log-probs and
-  values exactly through cache wraps and carried-over games; returns match
-  a plain loop), `nn/test_resume.py` (the matchup net's optimizer carries
-  on) and `nn/test_matchup.py` (`team_sets`; antisymmetry, M(A, A) = 0,
-  bench order and move order ignored, the lead not; a known synthetic
-  matchup over the OU pool's sets fit to 0.559 against Bayes 0.554, from
-  log 2; state round trip) all pass (2026-10-25, hoenn
-  cdcd5db). Torch is in `~/oak/.venv`, not the system Python; build
-  `birch_env` with the system pybind11 (both are Python 3.14) and run the
-  tests with `~/oak/.venv/bin/python`. A tiny-net CPU run on the OU teams
-  runs end to end; nothing learned yet. Not tried: GPU (bf16, compile),
-  real speed, DDP.
+- `model/`: `stats_fine.hpp` (`check_stats_fine`, `check_stat_keys`,
+  `check_as_attacker`, `check_as_defender`), `spread_sampler.hpp`
+  (`check_spread_sampler`), `validator.hpp` (`check_validator` against
+  Node's validator, regenerated at hoenn's Showdown pin c0845f3), the
+  observation fields and learnsets (`check_obs`, `check_move_obs`).
+  Experiments: `rollout_spreads`, `ban_resolution`, `check_divergence`.
+- `src/obs.hpp` and `src/bookkeeping.hpp` (draft), `check_bookkeeping`:
+  only Durations `disable` differs (24 in 5000 games). Not tracked yet:
+  hoenn's `Side::truant_turn`, `knocked_off`, `attract_source`, which the
+  public-state template will need.
+- `text_parser.hpp` (`check_text_parser`), `client.hpp`
+  (`check_client`), the hits read off the log (`check_log_hits`).
+- Training: `nn/test_*.py` all pass; torch is in `~/oak/.venv` on the
+  laptop (build `birch_env` with the system pybind11, both Python 3.14).
+  Not tried: DDP.
 
-CI (`.github/workflows/test.yml`, the user's, 2026-10-22): builds
-`check_text_parser` with g++-14 against pokemon-labs/hoenn at
-`HOENN_COMMIT` and runs 20,000 games at seed 1 (about a minute). Bump the
-pin after the checkers pass against a newer hoenn. Pinned at cdcd5db
-(2026-10-25; was a9811e3): every tool builds, and the checkers and nn tests
-pass there. Birch has no remote yet,
-so it runs once the repo is on GitHub.
+First 4090 rental (from 2026-10-25; `runs/` goes to the HF repo
+`opencover/birch-runs` every 20 min via `nn/box/hf_sync.sh`):
 
-Next for training: a short default-size run on a rented 4090 (bf16, speed,
-whether anything learns). Claude's draft plan for a 24 h rental:
-`docs/gpu_24h.md`. Its pre-rental items are done (2026-10-23, the user's
-go-ahead): `--resume` (games in progress dropped, the user's;
-`nn/test_resume.py`), per-phase time and GPU memory in `log.jsonl`,
-`test_train --device cuda` in fp32 (`--amp` reports the bf16 gap), and
-`nn/box/push.sh`, `setup.sh`, `sync.sh`. CPU smoke tests
-(2026-10-23): the tiny net runs end to end; the default net was OOM-killed
-on the 7.6 GB laptop, and one learner step took +0.72 GB fp32 for 86
-summarized decisions, growing faster than linear.
+- Short runs A–C on the 50 sample teams reached ~0.9 against random in
+  60–80 iterations.
+- **D**: the HistoryNet on the corpus, `games_per_iter` 2048, `lr_ceil`
+  3e-4, `team_eta` 0; stopped at ckpt 2275. Against MaxDamage
+  (`eval_net/`) 0.29 at iteration 100 and 0.853 at 500. h2h (EMA): 2275 vs
+  1050 0.664, 2275 vs 1650 0.545. 358 corpus teams don't parse
+  (skipped, cause unchecked).
+- **cs1**: the causal net on the corpus (`--size cs --battles 8192
+  --games_per_iter 2048 --microbatch 2048 --lr_ceil 3e-4 --team_eta 0
+  --compile 1`), from 2026-10-26, ~5 s an iteration.
+- Speeds: `nn/sizing/SIZES.md`, "Measured".
+- The bot plays on Showdown as "birch's brew" with D ckpt2275's EMA.
 
-Next for the model (the user's, 2026-10-22; the Obs step done 2026-10-23 as raw Obs): feed `as_defender` into `rollout_spreads` and
-`ban_resolution`; then the tracker, public state included, with the public-state comparison
-and the divergence test as guides (rules for the divergences from the
-top; stats last, the user's, 2026-10-21).
+CI (`.github/workflows/test.yml`): `check_text_parser`, 20,000 games,
+against pokemon-labs/hoenn at `HOENN_COMMIT` (cdcd5db). Bump the pin
+after the checkers pass against a newer hoenn.
+
+Next for training (open): the learner is still bound by the CPU issuing
+kernels; either fewer, bigger passes (free the actor's 7.2 GB of
+CUDA-graph pools for a larger microbatch) or learner CUDA graphs.
+Claude's proposal for capped games under the W/D/L head, bootstrapping
+from the value at the cap instead of dropping them, awaits the user.
+
+Next for the model (the user's, 2026-10-22): feed `as_defender` into
+`rollout_spreads` and `ban_resolution`; then the tracker, public state
+included, with the public-state comparison and the divergence test as
+guides (rules for the divergences from the top; stats last). The old
+"Next" items still stand: known-fraction HP changes (Leftovers, Spikes,
+recoil, Seismic Toss, ...) fed into `as_defender`'s chain, (HP, Def, SpD)
+cells so physical and special hits share the carry, Speed from move
+order.
 
 ## Prior work
 
@@ -591,67 +638,19 @@ top; stats last, the user's, 2026-10-21).
   Gen 3 a template `Battle` can hold only the public state; the hidden
   sets need the observation fields (the user's, 2026-10-20 and 10-22).
 
-## Migration (from `feasible-spreads-doc`; audited and done 2026-10-22)
+## Archive
 
-`old-main` is the root commit of `feasible-spreads-doc`, so it holds
-nothing more. Extract the old files with `git archive feasible-spreads-doc
-| tar -x -C <scratch dir>`; the old notes are `git show
-feasible-spreads-doc:CLAUDE.md`, and their reference sections are copied to
-`docs/tracker_notes.md` (with what `main` supersedes listed at its top).
-
-**Migrated:** `stat_aux.hpp` and `SpreadMasks` (into `model/stats_fine.hpp`
-over t and `model/spread_sampler.hpp`; `hit_taken`, `hit_dealt`,
-`hp_reset` are `as_attacker`, `as_defender`, `forget_hp`); `view.hpp`
-(into hoenn as `protocol::View`, checked by hoenn's `check_view`; used by
-`check_divergence`); `tools/hits.hpp` (now with lethal hits);
-`check_hit_taken`, `check_hit_dealt`, `check_spreads` (as
-`check_as_attacker`, `check_as_defender`, `check_stats_fine` +
-`check_spread_sampler`); `rollout_spreads`. hoenn's `pass_draws` fix is
-committed there (8ab16f8). On 2026-10-22:
-
-- `src/text_parser.hpp` + `tools/check_text_parser.cpp`, unchanged but the
-  namespace. The checker now round-trips three streams per update: the
-  omniscient log, and each player's `view(p)` bytes through the
-  Formatter's `Stream::View` (Showdown's stream for that player, the
-  ladder's input), with the other side's nicknames numbered as the view
-  numbers them. 2 × 1M games (seeds 1, 2): 0 failures; CI runs 20,000.
-- `src/request_data.hpp` (the status through hoenn's `view_status`). No
-  checker of its own (it was tested only through `check_parsed_battle`),
-  and the JSON side isn't written.
-- `tools/random_team.hpp`.
-- `tools/check_log_hits.cpp`, on `model/stats_fine.hpp`'s `table_power`.
-  hoenn now draws a lethal hit as `lethal` with no crit or roll, and draws
-  nothing when every (crit, roll) is lethal; so a rolled hit is `damage`
-  or `lethal`, a lethal one's crit isn't checked, and a parsed hit with
-  nothing drawn that faints, is held by Endure or Focus Band, or hits a
-  Substitute is counted apart, unchecked. 3 × 10k games, 0 failures
-  (about 58k unchecked lethal hits each).
-
-**Not migration, now ordinary work:** sampling across worlds (the old
-`Spreads` drew a (tuple, nature) by its count, then a spread;
-`SpreadSampler` is per world); the old "Next" items: known-fraction HP
-changes (Leftovers, Spikes, recoil, Seismic Toss, ...) fed into
-`as_defender`'s chain, which each restart it today; (HP, Def, SpD) cells
-so physical and special hits share the carry; Speed from move order.
-
-**Vestigial, left on the branch:** `parsed_battle.hpp` and
-`check_parsed_battle` (the user's, 2026-10-22: a one-player template, the
-foe's moves written into it, our PP from requests; superseded by "The
-model". Its switch, Baton Pass and PP rules, with Pressure, called moves,
-Mimic, Sketch, Transform, Spite, Leppa and Grudge, are worth reading when
-the public-state tracker gets there); `src/data.h` (a stub);
-`stat_features.hpp` and `tools/features.hpp` (IVs 0 or 31, item-class
-tuples; features get redesigned for the coarse and 2-player models);
-`print_stat_aux`; `docs/feasible_spreads/`; the `check_hit_taken`
-likelihood-zero bug (it lived in the likelihood tables, which weren't
-ported); the old decisions on IVs 0 or 31, product keys, and bounding as if
-no silent item were held.
-
-Of the questions asked 2026-10-22, the user delegated 1 and 2 (2026-10-22:
-"finish the migration ... ping me if it requires a design choice"), so the
-recommendations were taken: the notes are copied, and
-`feasible-spreads-doc` stays as a local archive. `old-main` is deleted (the
-user's, 2026-10-22; its commit c38ccf9 is still in the archive's history).
+The pre-restart work is the local branch `feasible-spreads-doc`
+(`git archive feasible-spreads-doc | tar -x -C <scratch dir>`; its notes:
+`git show feasible-spreads-doc:CLAUDE.md`, reference sections copied to
+`docs/tracker_notes.md`). Migrated and done 2026-10-22. Left there on
+purpose: `parsed_battle.hpp` and `check_parsed_battle`, a one-player
+template superseded by "The model", whose switch, Baton Pass and PP rules
+(Pressure, called moves, Mimic, Sketch, Transform, Spite, Leppa, Grudge)
+are worth reading when the public-state tracker gets there;
+`stat_features.hpp` (features get redesigned); `docs/feasible_spreads/`;
+the old decisions on IVs 0 or 31, product keys, and bounding as if no
+silent item were held.
 
 ## Decided
 
@@ -679,9 +678,7 @@ Decisions in the sections above carry their dates. The rest:
    the coarse model was for features in training too (2026-10-21); now
    the 2-player model gives training's features. Does it replace the
    coarse model there?
-3. (Done in hoenn: `view(p)` and the foe's renumbering are hoenn's
-   `protocol::View`, `view.hpp`.)
-4. Asked 2026-10-21, not yet answered (recommendation first):
+3. Asked 2026-10-21, not yet answered (recommendation first):
    - Multi-hit moves: keep them as per-hit evidence (the tracker applies a
      mid-loop burn, Rage, a Substitute break, Focus Band or Endure between
      hits), or drop them (sound, but loses Bonemerang Marowak).
@@ -698,7 +695,7 @@ Decisions in the sections above carry their dates. The rest:
    - The spread sampler is `long double` (12 ms to build on full sets,
      26 µs a sample); `double` is 4-5× faster but `soft(λ)` below about
      0.004 underflows into full budget only.
-5. Raised 2026-10-21, not decided: a prior from `teams/ou` spreads; a
+4. Raised 2026-10-21, not decided: a prior from `teams/ou` spreads; a
    joint item × nature line in `rollout_spreads`; assuming no Choice Band
    or type item under `Competitive` (see `ban_resolution`).
-6. The moveset questions under "Movesets".
+5. The moveset questions under "Movesets".

@@ -3,7 +3,7 @@ the team files, in chunks of battles to keep GPU memory small, with a cap
 on this process's share so it can't take memory from a training run on the
 same GPU.
 
-    python nn/h2h.py A.pt B.pt TEAMFILES... [--battles 2048] [--weights ema]
+    python nn/h2h.py A.pt B.pt TEAMFILES... [--battles 2048] [--weights ema] [--weights_b net]
 
 Prints A's wins, ties, losses, score and Wilson 95% interval.
 """
@@ -27,6 +27,7 @@ def main():
     p.add_argument("--battles", type=int, default=2048)
     p.add_argument("--chunk", type=int, default=256)
     p.add_argument("--weights", default="ema", choices=["ema", "net"])
+    p.add_argument("--weights_b", default="", choices=["", "ema", "net"], help="B's, if not --weights")
     p.add_argument("--seed", type=int, default=7)
     p.add_argument("--threads", type=int, default=4)
     p.add_argument("--max_turns", type=int, default=200)
@@ -37,7 +38,7 @@ def main():
         total = torch.cuda.get_device_properties(0).total_memory
         torch.cuda.set_per_process_memory_fraction(min(1.0, args.mem_gb * 2**30 / total))
     a = NetAgent(load_policy(args.a, args.device, args.weights), args.device)
-    b = NetAgent(load_policy(args.b, args.device, args.weights), args.device)
+    b = NetAgent(load_policy(args.b, args.device, args.weights_b or args.weights), args.device)
     W = T = L = 0
     for i in range(0, args.battles, args.chunk):
         n = min(args.chunk, args.battles - i)
@@ -51,7 +52,7 @@ def main():
     g = W + T + L
     s = (W + T / 2) / g
     lo, hi = metrics.wilson(s, g)
-    print(f"{args.a} vs {args.b} ({args.weights}): {W}-{T}-{L}, score {s:.3f}, 95% [{lo:.3f}, {hi:.3f}]")
+    print(f"{args.a} vs {args.b} ({args.weights} vs {args.weights_b or args.weights}): {W}-{T}-{L}, score {s:.3f}, 95% [{lo:.3f}, {hi:.3f}]")
 
 
 if __name__ == "__main__":
