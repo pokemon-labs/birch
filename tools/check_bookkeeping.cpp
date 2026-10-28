@@ -15,7 +15,18 @@
 //   - a move seen must be one of the true moves (Hidden Power untyped); a
 //     move not yet seen is UNKNOWN_MOVE, which isn't checked: which moves
 //     the log reveals isn't known here;
+//   - a move seen has the true slot's PP, party and active: exactly in the
+//     omniscient log; in a player's view only as a bound (bookkeeping's PP
+//     at least the truth's), since the other side's Pressure has no public
+//     line, nor has an ability Skill Swap or Transform gives. How often a
+//     view's PP is off is printed, not counted as a mismatch;
+//   - an item or ability known must be the true one: the item held now and
+//     the active's ability (not None, another's), and in `sets` the
+//     battle's starting ones, with the starting species, level, gender and
+//     moves;
 //   - Durations' sleep isn't checked (Early Bird);
+//   - each side's true team is at distance 0 from its `sets`
+//     (determinizer.hpp), its seen Pokémon matched to their own sets;
 //   - on a battle's last update, the end-of-turn timers aren't checked: a
 //     battle that ends mid-residuals may leave them stepped early
 //     (bookkeeping.hpp's header).
@@ -23,7 +34,8 @@
 // Random self-play on truly random teams (tools/random_team.hpp), random
 // choices. A mismatch is counted per stream and field, with the first
 // game, update and turn it happened on; set ONLY to a field's name to print
-// the first few of its mismatches with both values.
+// the first few of its mismatches with both values, and DUMP to a game's
+// number to print its omniscient log, update by update.
 //
 //   g++ -std=c++20 -O2 -I ~/hoenn/src -I src -I tools tools/check_bookkeeping.cpp
 //   ./a.out [games [seed]]
@@ -37,6 +49,8 @@
 
 #include "bookkeeping.hpp"
 #include "chance.hpp"
+#include "determinizer.hpp"
+#include "format.hpp"
 #include "helpers.hpp"
 #include "log.hpp"
 #include "mechanics.hpp"
@@ -57,6 +71,8 @@ struct Counts {
   std::map<std::string, uint64_t> failures;
   std::map<std::string, std::string> first;
   uint64_t updates = 0, games = 0;
+  // PP compared in the players' views, and how many were off.
+  uint64_t view_pp = 0, view_pp_off = 0;
   int printed = 0;
 };
 
@@ -117,16 +133,31 @@ Move untyped(Move m) { return is_hidden_power(m) ? Move::HiddenPower : m; }
 
 Status shown(Status s) { return birch::bookkeeping::status(s.bits, s.self_inflicted()); }
 
-// Every move bookkeeping has seen is one of the true moves, once each.
+// Every move bookkeeping has seen is one of the true moves, once each. With
+// `pp` (a field name), its PP is the true slot's: exactly in the omniscient
+// log, at least it in a player's view.
 void moves(const MoveSlot (&truth)[4], const MoveSlot (&seen)[4], const std::string& field, Counts& n,
-           const Where& where) {
+           const Where& where, const char* pp = nullptr) {
   for (size_t k = 0; k < 4; ++k) {
     const Move m = seen[k].id;
     if (m == birch::Bookkeeping::UNKNOWN_MOVE) continue;
-    bool found = false;
-    for (const MoveSlot& t : truth) found |= untyped(t.id) == m;
-    for (size_t j = 0; j < k; ++j) found &= seen[j].id != m;
-    if (!found) fail(n, where, field, -1, long(m));
+    const MoveSlot* found = nullptr;
+    for (const MoveSlot& t : truth) {
+      if (untyped(t.id) == m) found = &t;
+    }
+    for (size_t j = 0; j < k; ++j) {
+      if (seen[j].id == m) found = nullptr;
+    }
+    if (!found) {
+      fail(n, where, field, -1, long(m));
+    } else if (pp) {
+      const bool off = seen[k].pp != found->pp;
+      if (where.stream != 0) {
+        n.view_pp++;
+        n.view_pp_off += off;
+      }
+      if (where.stream == 0 ? off : seen[k].pp < found->pp) fail(n, where, pp, found->pp, seen[k].pp);
+    }
   }
 }
 
@@ -147,8 +178,9 @@ void compare_volatiles(const Volatiles& t, const Volatiles& b, uint8_t lock_on_t
 #undef V
 }
 
-void compare_side(const Battle& truth, const Durations& durations, const birch::Bookkeeping& bk, size_t s,
-                  const Numbering& number, Counts& n, Where where) {
+// `start` is the battle before its first update.
+void compare_side(const Battle& truth, const Battle& start, const Durations& durations,
+                  const birch::Bookkeeping& bk, size_t s, const Numbering& number, Counts& n, Where where) {
   where.side = int(s);
   const Side& ts = truth.sides[s];
   const Side& bs = bk.battle.sides[s];
@@ -180,7 +212,19 @@ void compare_side(const Battle& truth, const Durations& durations, const birch::
     CHECK("pokemon.hp", exact ? t.hp : protocol::hp_percent(t.hp, t.stats.hp), b.hp);
     CHECK("pokemon.stats.hp", exact ? t.stats.hp : 100, b.stats.hp);
     CHECK("pokemon.status", shown(t.status).bits, b.status.bits);
-    moves(t.moves, b.moves, "pokemon.moves", n, where);
+    moves(t.moves, b.moves, "pokemon.moves", n, where, "pokemon.pp");
+    if (b.item != birch::Bookkeeping::UNKNOWN_ITEM) CHECK("pokemon.item", t.item, b.item);
+
+    const Pokemon& t0 = start.sides[s].pokemon[i];
+    const birch::KnownSet& k = bk.sets[s][at - 1];
+    CHECK("sets.species", t0.species, k.species.raw);
+    CHECK("sets.level", t0.level, k.level);
+    CHECK("sets.gender", t0.personality.gender(), k.gender.raw);
+    MoveSlot seen_moves[4];
+    for (size_t j = 0; j < 4; ++j) seen_moves[j].id = k.moves[j].raw;
+    moves(t0.moves, seen_moves, "sets.moves", n, where);
+    if (k.item.known()) CHECK("sets.item", t0.item, k.item.raw);
+    if (k.ability.known()) CHECK("sets.ability", t0.ability, k.ability.raw);
   }
   for (uint8_t j = 0; j < 6; ++j) {
     const Species b = bs.pokemon[j].species;
@@ -218,7 +262,10 @@ void compare_side(const Battle& truth, const Durations& durations, const birch::
     CHECK("active.boosts.spd", x.spd, y.spd);
     CHECK("active.boosts.acc", x.acc, y.acc);
     CHECK("active.boosts.eva", x.eva, y.eva);
-    moves(ta.moves, ba.moves, "active.moves", n, where);
+    moves(ta.moves, ba.moves, "active.moves", n, where, "active.pp");
+    if (ba.ability != birch::Bookkeeping::UNKNOWN_ABILITY && ba.ability != Ability::None) {
+      CHECK("active.ability", ta.ability, ba.ability);
+    }
     const size_t foe = 1 - s;
     compare_volatiles(ta.volatiles, ba.volatiles, number(foe, ta.volatiles.lock_on_target), n, where);
   }
@@ -247,7 +294,7 @@ void compare_side(const Battle& truth, const Durations& durations, const birch::
   TIMER("durations.attacking", td.attacking, bd.attacking);
 }
 
-void compare(const Battle& truth, const Durations& durations, const Result& result,
+void compare(const Battle& truth, const Battle& start, const Durations& durations, const Result& result,
              const birch::Bookkeeping& bk, const Numbering& number, Counts& n, const Where& where) {
   CHECK("turn", truth.turn, bk.battle.turn);
   TIMER("field.weather", truth.field.weather, bk.battle.field.weather);
@@ -256,11 +303,12 @@ void compare(const Battle& truth, const Durations& durations, const Result& resu
   CHECK("result.type", result.type(), bk.result.type());
   CHECK("result.p1", result.p1(), bk.result.p1());
   CHECK("result.p2", result.p2(), bk.result.p2());
-  for (size_t s = 0; s < 2; ++s) compare_side(truth, durations, bk, s, number, n, where);
+  for (size_t s = 0; s < 2; ++s) compare_side(truth, start, durations, bk, s, number, n, where);
 }
 
 void play(const Team& t1, const Team& t2, uint64_t seed, uint64_t game, std::mt19937_64& rng, Counts& n) {
   Battle battle = *helpers::init_battle(seed, t1, t2);
+  const Battle start = battle;
   std::vector<uint8_t> buffer(protocol::MAX_LOG_SIZE), copy;
   protocol::Writer writer{buffer.data(), buffer.size(), 0};
   Recorded o{protocol::fixed_log(writer), {}, {}};
@@ -277,14 +325,33 @@ void play(const Team& t1, const Team& t2, uint64_t seed, uint64_t game, std::mt1
     const Result result = update(battle, c1, c2, o);
     const std::span<const uint8_t> bytes(buffer.data(), writer.pos);
     n.updates++;
+    static const char* dump = getenv("DUMP");
+    if (dump && std::strtoull(dump, nullptr, 10) == game) {
+      static const format::Names names;
+      format::Formatter f(names, true);
+      std::printf("-- update %llu\n", (unsigned long long)u);
+      for (const std::string& line : f.format(bytes)) std::printf("%s\n", line.c_str());
+    }
     for (int stream = 0; stream < 3; ++stream) {
       copy.assign(bytes.begin(), bytes.end());
       if (stream != 0) copy.resize(views[stream - 1].apply(copy));
       std::vector<birch::Obs> obs = birch::split(copy);
       bk[stream].update(obs, history[stream]);
       history[stream].push_back(std::move(obs));
-      compare(battle, o.chance.durations, result, bk[stream], Numbering{stream, views}, n,
-              Where{stream, game, u, battle.turn, result.over()});
+      const Where where{stream, game, u, battle.turn, result.over()};
+      const Numbering number{stream, views};
+      compare(battle, start, o.chance.durations, result, bk[stream], number, n, where);
+      for (size_t s = 0; s < 2; ++s) {
+        const Team& team = s == 0 ? t1 : t2;
+        const birch::Match match = birch::match(team, bk[stream].sets[s], teamsize[s]);
+        CHECK("determinizer.distance", 0, match.distance);
+        for (uint8_t i = 0; i < team.size(); ++i) {
+          const uint8_t at = number(s, uint8_t(i + 1));
+          if (at != 0 && bk[stream].sets[s][at - 1].species.known()) {
+            CHECK("determinizer.set", team[match.set[at - 1]].species, team[i].species);
+          }
+        }
+      }
     }
     if (result.over()) break;
     const uint8_t n1 = choices(battle, Player::P1, result.p1(), o1);
@@ -310,6 +377,8 @@ int main(int argc, char** argv) {
   }
   std::printf("%llu games, %llu updates (three streams each)\n", (unsigned long long)n.games,
               (unsigned long long)n.updates);
+  std::printf("PP in the players' views: %llu of %llu off\n", (unsigned long long)n.view_pp_off,
+              (unsigned long long)n.view_pp);
   uint64_t total = 0;
   for (const auto& [what, count] : n.failures) {
     std::printf("  %-36s %10llu  first: %s\n", what.c_str(), (unsigned long long)count, n.first[what].c_str());

@@ -582,9 +582,30 @@ yet; each checker's header says what it checks):
   observation fields and learnsets (`check_obs`, `check_move_obs`).
   Experiments: `rollout_spreads`, `ban_resolution`, `check_divergence`.
 - `src/obs.hpp` and `src/bookkeeping.hpp` (draft), `check_bookkeeping`:
-  only Durations `disable` differs (24 in 5000 games). Not tracked yet:
-  hoenn's `Side::truant_turn`, `knocked_off`, `attract_source`, which the
-  public-state template will need.
+  only Durations `disable` (23 in 20,000 games, seed 2) and
+  `volatiles.infatuated` (2, one game, not looked at) differ. Interface:
+  one `Bookkeeping` per stream, updated in place: per update, `obs =
+  split(bytes)`, `bk.update(obs, history)`, then `history.push_back(obs)`;
+  copy it to branch. Not tracked yet:
+  hoenn's `Side::truant_turn`, `attract_source`, which the public-state
+  template will need. Since 2026-10-28 it also keeps the item held and the
+  active's ability as the log names them, `knocked_off`, and `sets`: each
+  Pokémon's starting set as far as the log shows it (`KnownSet`); none of
+  it reaches the state tokens.
+  **PP** (the user's ask, 2026-10-28): every seen move's `pp`, party and
+  active, as max PP (3 PP Ups) less what the log shows paid, by hoenn's
+  rules (Pressure shown; a called move's Pressure PP from its caller, so
+  Sleep Talk pays 2 into Pressure, as Showdown's gen3 `useMove`; Spite,
+  Grudge, Leppa, `|cant|` for no PP). Like the foe's HP in a view, it's
+  fake where the log hides Pressure (the foe's split line, Skill Swap,
+  Transform), always undercounting. Checked exactly in the omniscient
+  stream, as a bound in the views (0.8% of view PP off). `DUMP=game`
+  prints a game's log.
+- `src/determinizer.hpp` (draft, 2026-10-28, the user's design): the foe's
+  team drawn uniformly from the pool teams nearest `sets` (distance: seen
+  Pokémon no set can be, by maximum matching). `check_bookkeeping` checks
+  the true team stays at 0. On the 320 OU sample teams, random self-play:
+  88 teams nearest at turn 1, 3.8 at turn 5, 1.4 at turn 10.
 - `text_parser.hpp` (`check_text_parser`), `client.hpp`
   (`check_client`), the hits read off the log (`check_log_hits`).
 - Training: `nn/test_*.py` all pass; torch is in `~/oak/.venv` on the
