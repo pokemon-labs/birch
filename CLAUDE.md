@@ -600,7 +600,11 @@ yet; each checker's header says what it checks):
   fake where the log hides Pressure (the foe's split line, Skill Swap,
   Transform), always undercounting. Checked exactly in the omniscient
   stream, as a bound in the views (0.8% of view PP off). `DUMP=game`
-  prints a game's log.
+  prints a game's log. **Sleep** (the user's, 2026-10-28): `Durations`'
+  sleep count as hoenn's, stepped 1 a `|cant|slp` as if no Early Bird,
+  Sleep Talk and Snore turns given back on leaving (skippedTime); checked
+  as a bound (bookkeeping ≤ truth): 1,263 of 19.6M counts off in 20,000
+  games, all Early Bird (Traced included).
 - `src/determinizer.hpp` (draft, 2026-10-28, the user's design): the foe's
   team drawn uniformly from the pool teams nearest `sets` (distance: seen
   Pokémon no set can be, by maximum matching). `check_bookkeeping` checks

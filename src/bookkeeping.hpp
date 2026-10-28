@@ -44,8 +44,8 @@
 //               defense_curl, torment, leech_seed, minimized, charged_up,
 //               rooted, imprisoned_others, mud_sport, water_sport,
 //               flash_fire; mimicked, by this battle's slots.
-//   Durations   confusion, disable, encore, binding, attacking. Not sleep
-//               (Early Bird).
+//   Durations   confusion, disable, encore, binding, attacking; sleep as if
+//               no Early Bird (below).
 //   Result      from |turn|, |faint|, Baton Pass, |win| and |tie|.
 //   sets        each Pokémon's set as it started (model/known.hpp's
 //               KnownSet), as far as the log shows it: species, level,
@@ -69,6 +69,13 @@
 // it as they show it. Like the other side's HP in a player's view, it can
 // be off: the other side's Pressure has no public line, so a player's own
 // moves into it are undercounted until a later message shows the PP.
+//
+// Sleep: Durations' count, as hoenn's, starts at 1 with the sleep (Rest's
+// too), steps at each |cant|slp (Sleep Talk's and Snore's turns included),
+// gives back the Sleep Talk and Snore turns when its Pokémon leaves asleep
+// (Showdown's gen3 skippedTime), and ends with the sleep or a faint. It
+// steps by 1, as if no Early Bird, whose 2 a step the log can't show: under
+// it the count is low.
 //
 // The end-of-turn timers step once per turn: at the first message only the
 // residuals print, or at |turn| if none came. A residual faint always comes
@@ -175,6 +182,16 @@ private:
   constexpr void switch_in(hoenn::ID id, bool baton);
   constexpr void faint(hoenn::ID id);
   constexpr void set_pp(hoenn::ID id, hoenn::Move move, uint8_t pp);
+  // `id`'s sleep count, by its SLOT.
+  constexpr uint8_t& sleep(hoenn::ID id) {
+    const hoenn::Side& s = side(id);
+    uint8_t slot = 0;
+    while (s.order[slot] != id.position()) {
+      ++slot;
+      assert(slot < 6);
+    }
+    return durations.get(id.player()).sleep[slot];
+  }
   constexpr void use_pp(hoenn::ID id, hoenn::Move move, uint8_t n);
 };
 
@@ -375,6 +392,10 @@ constexpr void Bookkeeping::switch_in(hoenn::ID id, bool baton) {
       ++slot;
       assert(slot <= 6);
     }
+    // Showdown's gen3 skippedTime: the Sleep Talk and Snore turns go back.
+    uint8_t& count = durations.get(p).sleep[0];
+    const uint8_t k = s.active.volatiles.status_counter;
+    if (k != 0 && count != 0 && s.pokemon[s.order[0] - 1].status.asleep()) count = count > k ? uint8_t(count - k) : 1;
     hoenn::Volatiles& f = battle.side(hoenn::foe(p)).active.volatiles;
     f.infatuated = false;
     if (!baton) f.escape_prevention = false;
@@ -644,6 +665,10 @@ constexpr void Bookkeeping::apply(const Obs& latest, const History& history) {
   }
   case ArgType::Cant: {
     const pr::Cant reason = pr::Cant(m.u8(1));
+    if (reason == pr::Cant::Sleep) {
+      uint8_t& count = sleep(m.id(0));
+      if (count != 0) count++;
+    }
     if (pr::names_move(reason) && reason != pr::Cant::Damp) reveal(m.id(0), m.move(2));
     if (reason == pr::Cant::FocusPunch) reveal(m.id(0), hoenn::Move::FocusPunch);
     if (reason == pr::Cant::PP || reason == pr::Cant::SleepTalkPP) set_pp(m.id(0), m.move(2), 0);
@@ -695,6 +720,7 @@ constexpr void Bookkeeping::apply(const Obs& latest, const History& history) {
     const bool rest = pr::StatusFrom(m.u8(2)) == pr::StatusFrom::Move && m.move(3) == hoenn::Move::Rest;
     mon(who).status = status(m.u8(1), rest);
     volatiles(who).status_counter = 0;
+    if (asleep) sleep(who) = 1;
     // Static's, Synchronize's and the like's holder is the [of].
     if (pr::StatusFrom(m.u8(2)) == pr::StatusFrom::Ability) reveal_ability(m.id(4), hoenn::Ability(m.u8(3)));
     // Yawn's sleep comes before Thrash's step in the residuals, which
@@ -706,11 +732,13 @@ constexpr void Bookkeeping::apply(const Obs& latest, const History& history) {
   case ArgType::CureStatus:
     if (pr::Cure(m.u8(2)) == pr::Cure::NaturalCure) reveal_ability(m.id(0), hoenn::Ability::NaturalCure);
     mon(m.id(0)).status = hoenn::Status::none();
+    sleep(m.id(0)) = 0;
     if (m.u8(3) == 0) volatiles(m.id(0)).status_counter = 0;
     break;
   case ArgType::CureTeam:
     for (hoenn::Pokemon& n : side(m.id(0)).pokemon) n.status = hoenn::Status::none();
     volatiles(m.id(0)).status_counter = 0;
+    for (uint8_t& c : durations.get(m.id(0).player()).sleep) c = 0;
     break;
   case ArgType::Boost: {
     const ID who = m.id(0);

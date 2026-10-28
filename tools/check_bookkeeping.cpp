@@ -24,7 +24,9 @@
 //     the active's ability (not None, another's), and in `sets` the
 //     battle's starting ones, with the starting species, level, gender and
 //     moves;
-//   - Durations' sleep isn't checked (Early Bird);
+//   - Durations' sleep, Pokémon by Pokémon, only as a bound (bookkeeping's
+//     count at most the truth's): bookkeeping steps it as if no Early Bird.
+//     How often it's off is printed, not counted as a mismatch;
 //   - each side's true team is at distance 0 from its `sets`
 //     (determinizer.hpp), its seen Pokémon matched to their own sets;
 //   - on a battle's last update, the end-of-turn timers aren't checked: a
@@ -73,6 +75,8 @@ struct Counts {
   uint64_t updates = 0, games = 0;
   // PP compared in the players' views, and how many were off.
   uint64_t view_pp = 0, view_pp_off = 0;
+  // Sleep counts compared, and how many were off.
+  uint64_t sleep = 0, sleep_off = 0;
   int printed = 0;
 };
 
@@ -287,6 +291,18 @@ void compare_side(const Battle& truth, const Battle& start, const Durations& dur
 
   const Durations::Side& td = durations.get(Player(s));
   const Durations::Side& bd = bk.durations.get(Player(s));
+  // Sleep by SLOT: each side's own order, matched by Pokémon.
+  for (uint8_t k = 0; k < 6; ++k) {
+    if (ts.pokemon[ts.order[k] - 1].species == Species::None) continue;
+    const uint8_t at = number(s, ts.order[k]);
+    if (at == 0) continue;
+    uint8_t j = 0;
+    while (j < 6 && bs.order[j] != at) ++j;
+    if (j == 6) continue;
+    n.sleep++;
+    n.sleep_off += bd.sleep[j] != td.sleep[k];
+    if (bd.sleep[j] > td.sleep[k]) fail(n, where, "durations.sleep", td.sleep[k], bd.sleep[j]);
+  }
   CHECK("durations.confusion", td.confusion, bd.confusion);
   TIMER("durations.disable", td.disable, bd.disable);
   TIMER("durations.encore", td.encore, bd.encore);
@@ -379,6 +395,8 @@ int main(int argc, char** argv) {
               (unsigned long long)n.updates);
   std::printf("PP in the players' views: %llu of %llu off\n", (unsigned long long)n.view_pp_off,
               (unsigned long long)n.view_pp);
+  std::printf("Sleep counts: %llu of %llu off\n", (unsigned long long)n.sleep_off,
+              (unsigned long long)n.sleep);
   uint64_t total = 0;
   for (const auto& [what, count] : n.failures) {
     std::printf("  %-36s %10llu  first: %s\n", what.c_str(), (unsigned long long)count, n.first[what].c_str());

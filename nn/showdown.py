@@ -444,7 +444,8 @@ class Battle:
             self.take_recent()
         self.bot.send(self.room, cmd)
         if self.bot.args.chat != "off" and p["logp"] is not None and p["labels"]:
-            self.chat = chat_line(self.turn, p, i, redact=self.bot.args.chat == "redacted")
+            self.chat = chat_line(self.turn, p, i, redact=self.bot.args.chat == "redacted",
+                                  top=self.bot.args.chat_top)
         self.bot.emit("committed", room=self.room, rqid=p["rqid"], source=source, pick=i, cmd=cmd)
 
     def set_mode(self, mode):
@@ -806,6 +807,7 @@ def main():
     ap.add_argument("--chat", default="off", choices=["off", "full", "redacted"],
                     help="say each decision's policy and P(win) in the room; redacted: unshown choices "
                          "as just move or switch")
+    ap.add_argument("--chat-top", type=int, default=4, help="the most probable choices the chat line names")
     ap.add_argument("--control-port", type=int, default=0, help="the harness's port on 127.0.0.1 (0: none)")
     ap.add_argument("--mode", default="auto", choices=MODES, help="how new battles decide")
     ap.add_argument("--deadline", type=float, default=60.0,
