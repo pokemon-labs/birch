@@ -13,7 +13,8 @@
 //   take() -> dict: the decision for the last request, in SelfPlay.step's
 //     layout for one decision (tokens i16 [T, COLUMNS] since the last take,
 //     offsets i64 [2], request i16 [1, REQUEST_FIELDS], choices u8 [1,
-//     MAX_CHOICES], n u8 [1]); the tokens are then cleared.
+//     MAX_CHOICES], n u8 [1], state i16 [1, STATE_FIELDS], the bookkeeping
+//     state as the env's `state`); the tokens are then cleared.
 //   n: the last request's number of choices.
 //   choice(i) -> str: "/choose ...|rqid" for choice i of the last request.
 //   unknown() -> list: skipped tags not known to carry nothing, then cleared.
@@ -60,12 +61,15 @@ PYBIND11_MODULE(birch_client, m) {
         }
         py::array_t<uint8_t> n(1);
         n.mutable_data()[0] = c.n;
+        py::array_t<int16_t> state({py::ssize_t(1), py::ssize_t(birch::STATE_FIELDS)});
+        std::memcpy(state.mutable_data(), c.state().data(), birch::STATE_FIELDS * sizeof(int16_t));
         py::dict out;
         out["tokens"] = tokens;
         out["offsets"] = offsets;
         out["request"] = request;
         out["choices"] = choices;
         out["n"] = n;
+        out["state"] = state;
         return out;
       });
 }

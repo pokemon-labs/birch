@@ -11,7 +11,8 @@ server refuses challenges from a new account on a datacenter address.
 `--login` is a file of two lines, the name and the password. The policy is
 the checkpoint's EMA weights (`--weights`), sampled from its softmax at
 temperature 1 (the actor's greedy=False), on the CPU, with the history
-window D trains with (`--window`).
+window D trains with (`--window`). A causal net's checkpoint (cs, cs2) runs
+through causal_actor with its own window and the client's bookkeeping state.
 
 The battle room's text and requests go through src/client.hpp
 (birch_client), which gives the tokens, request fields and choices training
@@ -55,7 +56,13 @@ pending first); any other command gets one reply, {"ok": ...}.
   `state`. `say` and `pm` refuse text starting with / or ! (use `raw`).
 
 A decision line in ROOM.jsonl records its `source`, so games steered by a
-harness aren't read as the policy's. Training doesn't read these logs."""
+harness aren't read as the policy's. Training doesn't read these logs.
+
+Chat (`--chat`, the user's ask, 2026-10-27): each decision the net made is
+said in the battle room, its turn, the most probable choices with their
+probabilities, the choice sent and P(win). A line waits until the next
+request or the end, so the foe never reads a choice before making their
+own."""
 
 import argparse
 import asyncio
@@ -74,7 +81,7 @@ import websockets
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import birch_client  # noqa: E402
-from actor import Actor  # noqa: E402
+from causal_actor import make_actor  # noqa: E402
 from agents import load_policy  # noqa: E402
 
 SERVER = "wss://sim3.psim.us/showdown/websocket"
@@ -113,6 +120,26 @@ def label(req, cmd):
     return what
 
 
+def short(lbl):
+    """'Earthquake' for 'move 2 (Earthquake)', 'switch Skarmory' for 'switch 3 (Skarmory)'."""
+    kind, _, rest = lbl.partition(" ")
+    m = re.search(r"\((.*)\)", rest)
+    if not m:
+        return lbl
+    return m.group(1) if kind == "move" else f"{kind} {m.group(1)}"
+
+
+def chat_line(turn, p, i, top=4):
+    """A decision for the room's chat: its turn, the `top` most probable
+    choices, the one sent and P(win), at most 300 characters."""
+    probs = np.exp(np.array(p["logp"], np.float64))
+    order = np.argsort(-probs)[:top]
+    parts = [f"{short(p['labels'][k])} {probs[k]:.0%}" for k in order]
+    sent = short(p["labels"][i]) if i is not None else "?"
+    win = f"{p['p_win']:.0%}" if p["p_win"] is not None else "?"
+    return (f"T{turn}: " + ", ".join(parts) + f" | sent {sent} | P(win) {win}")[:300]
+
+
 def repick(logp, rng, temperature=1.0, greedy=False, top_k=0, ban=()):
     """A choice from the policy's log-probabilities over the legal choices
     [n]: greedy, or sampled at `temperature` from the `top_k` best (0: all),
@@ -144,11 +171,20 @@ def login(name, password, challstr):
     return assertion
 
 
+def p_win(value):
+    """P(win), a draw worth 1/2: the HistoryNet's one logit, or the causal
+    net's (loss, draw, win) logits."""
+    if value.numel() == 3:
+        p = torch.softmax(value.float(), -1)
+        return float(p[2] + p[1] / 2)
+    return float(torch.sigmoid(value.reshape(())))
+
+
 class Battle:
     def __init__(self, bot, room):
         self.bot, self.room = bot, room
         self.client = birch_client.Client()
-        self.actor = Actor(bot.policy, 1, "cpu", amp=False, window=bot.args.window)
+        self.actor = make_actor(bot.policy, 1, "cpu", amp=False, window=bot.args.window)
         self.game = bot.games
         self.request = None  # the latest request's JSON, not yet answered
         self.timer = None
@@ -160,6 +196,7 @@ class Battle:
         self.deadline = None  # its fallback's timer handle
         self.recent = []  # the room's lines since the last decision
         self.time_left = None  # (seconds this turn, when read), from |inactive|
+        self.chat = None  # the last decision's chat line, said once the turn moves on
         self.raw = open(os.path.join(bot.args.games_dir, room + ".log"), "a")
         self.out = open(os.path.join(bot.args.games_dir, room + ".jsonl"), "a")
 
@@ -217,6 +254,7 @@ class Battle:
             if line.startswith("|win|") or line == "|tie" or line.startswith("|tie|"):
                 won = line.startswith("|win|") and to_id(line[5:]) == to_id(self.bot.args.name)
                 result = "win" if won else "tie" if line.startswith("|tie") else "loss"
+                self.say_chat()
                 say(self.room, "ended:", result, f"after {self.decisions} decisions")
                 self.out.write(json.dumps({"result": result}) + "\n")
                 self.out.flush()
@@ -224,11 +262,17 @@ class Battle:
                 self.bot.emit("end", room=self.room, result=result)
                 self.bot.ended(self.room)
 
+    def say_chat(self):
+        if self.chat is not None:
+            self.bot.send(self.room, self.chat)
+            self.chat = None
+
     def decide(self):
         self.timer = None
         text, self.request = self.request, None
         if text is None:
             return
+        self.say_chat()
         rqid = None
         try:
             req = json.loads(text) if text != "null" else None
@@ -255,7 +299,7 @@ class Battle:
                 cmds = [self.client.choice(k) for k in range(n)]
                 lp = logp[0, :n].tolist()
                 self.propose(dict(rqid=rqid, cmds=cmds, labels=[label(req, c) for c in cmds], logp=lp,
-                                  pick=int(picks[0]), p_win=round(float(torch.sigmoid(value[0])), 4),
+                                  pick=int(picks[0]), p_win=round(p_win(value[0]), 4),
                                   tokens=int(d["offsets"][1]), request=req))
                 return
             except Exception as e:  # noqa: BLE001
@@ -335,6 +379,8 @@ class Battle:
         if "log" not in p:  # never offered: its lines are still in `recent`
             self.take_recent()
         self.bot.send(self.room, cmd)
+        if self.bot.args.chat and p["logp"] is not None and p["labels"]:
+            self.chat = chat_line(self.turn, p, i)
         self.bot.emit("committed", room=self.room, rqid=p["rqid"], source=source, pick=i, cmd=cmd)
 
     def set_mode(self, mode):
@@ -360,6 +406,7 @@ class Bot:
         self.ws = None
         self.mode = args.mode  # for new battles
         self.listeners = set()  # control connections that asked for events
+        self.named = False  # logged in: challenges are accepted only then
 
     def emit(self, event, **fields):
         if not self.listeners:
@@ -386,6 +433,8 @@ class Bot:
         self.send("", f"/accept {user}")
 
     def challenged(self, user, fmt):
+        if not self.named:
+            return
         if self.args.accept_from and to_id(user) != to_id(self.args.accept_from):
             self.emit("challenge", user=user, format=fmt, action="ignored")
             return
@@ -406,10 +455,18 @@ class Bot:
         tag = p[1] if len(p) > 1 else ""
         if tag == "challstr":
             challstr = "|".join(p[2:])
-            assertion = login(self.args.name, self.args.password, challstr)
+            try:
+                assertion = login(self.args.name, self.args.password, challstr)
+            except Exception as e:  # noqa: BLE001
+                # a guest can't chat, so it doesn't stay one: reconnect and try again
+                # (the user's, 2026-10-27; the login server fails under DDoS)
+                say("login failed, reconnecting:", repr(e)[:200])
+                asyncio.get_running_loop().create_task(self.ws.close())
+                return
             self.send("", f"/trn {self.args.name},0,{assertion}")
         elif tag == "updateuser":
             say("logged in as", repr(p[2]), "named" if p[3] == "1" else "guest")
+            self.named = p[3] == "1"
         elif tag == "updatechallenges":
             for user, fmt in (json.loads(p[2]).get("challengesFrom") or {}).items():
                 self.challenged(user, fmt)
@@ -579,6 +636,7 @@ def main():
     ap.add_argument("--login", required=True, help="a file: the name, then the password")
     ap.add_argument("--games-dir", default="games")
     ap.add_argument("--threads", type=int, default=4)
+    ap.add_argument("--chat", action="store_true", help="say each decision's policy and P(win) in the room")
     ap.add_argument("--control-port", type=int, default=0, help="the harness's port on 127.0.0.1 (0: none)")
     ap.add_argument("--mode", default="auto", choices=MODES, help="how new battles decide")
     ap.add_argument("--deadline", type=float, default=60.0,
@@ -597,6 +655,7 @@ def main():
         except Exception:  # noqa: BLE001
             say("connection failed:", traceback.format_exc())
         bot.battles.clear()
+        bot.named = False
         time.sleep(RECONNECT)
 
 

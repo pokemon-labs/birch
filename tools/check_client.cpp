@@ -1,6 +1,7 @@
 // Checks src/client.hpp against training's input: each player's Client,
 // fed what Showdown would send it, must give the network the same tokens,
-// request fields and choices BattleData (and so the env) gives that player.
+// request fields, choices and bookkeeping state BattleData (and so the env)
+// gives that player.
 //
 // Per update, each player's message is its view (hoenn's View) printed by
 // the Formatter's Stream::View with the other side numbered as the view
@@ -289,6 +290,18 @@ struct Game {
       if (c.choice(x) != want) return fail("choice text", "  " + c.choice(x) + " vs " + want + "\n");
     }
     if (!take) return;
+    std::array<int16_t, birch::STATE_FIELDS> state;
+    birch::encode_state(d.bk[i], p, state.data());
+    if (state != c.state()) {
+      std::string detail = "  fields:";
+      const std::array<int16_t, birch::STATE_FIELDS> got = c.state();
+      for (size_t f = 0; f < state.size(); f++) {
+        if (state[f] != got[f]) {
+          detail += " [" + std::to_string(f) + "] " + std::to_string(state[f]) + " vs " + std::to_string(got[f]);
+        }
+      }
+      return fail("state", detail + "\n");
+    }
     const std::vector<birch::Token>& want = d.chunk[i];
     n->tokens += want.size();
     if (want.size() != c.tokens.size() ||
@@ -319,6 +332,7 @@ struct Game {
   }
 
   void play(const Battle& battle) {
+    d.track = true;
     d.reset(battle);
     send_update();
     while (!d.over() && !failed) {

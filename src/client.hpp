@@ -24,6 +24,9 @@
 //   before it.
 // - The request: RequestData from the JSON. A fainted Pokémon's condition is
 //   "0 fnt", so its max HP is the last one shown.
+// - The state (2026-10-28, for the causal net's state tokens): a Bookkeeping
+//   over each parsed message's Obs, as BattleData's `track`, sized by the
+//   `teamsize` lines; `state` is its encode_state.
 //
 // Text or JSON it can't read throws (ParseError, json's runtime_error); the
 // driver gives up on modelling that battle and plays on from the requests.
@@ -41,6 +44,7 @@
 #include "../tools/json.hpp" // hoenn's tools/json.hpp, through hoenn's src/ on the include path
 #include "battle_data.hpp"
 #include "showdown.hpp"
+#include "state_tokens.hpp"
 #include "text_parser.hpp"
 #include "tokens.hpp"
 
@@ -204,6 +208,10 @@ class Client {
       if (tag == "player" && p.size() > 3 && (p[2] == "p1" || p[2] == "p2")) {
         names_.player[p[2] == "p1" ? 0 : 1] = std::string(p[3]);
       }
+      if (tag == "teamsize" && p.size() > 3 && (p[2] == "p1" || p[2] == "p2")) {
+        teamsize_[p[2] == "p1" ? 0 : 1] = uint8_t(detail::number(p[3]));
+        bk_ = Bookkeeping(teamsize_);
+      }
       if (detail::listed(detail::PARSED_TAGS, tag)) {
         lines.emplace_back(line);
       } else if (!detail::listed(detail::SKIPPED_TAGS, tag)) {
@@ -251,6 +259,12 @@ class Client {
   }
 
   Player viewer() const { return viewer_; }
+  // The bookkeeping state now, STATE_FIELDS int16s.
+  std::array<int16_t, STATE_FIELDS> state() const {
+    std::array<int16_t, STATE_FIELDS> out{};
+    encode_state(bk_, viewer_, out.data());
+    return out;
+  }
   const format::Names& names() const { return names_; }
 
   // The tokens since the driver last took them: every update parsed since.
@@ -270,6 +284,9 @@ class Client {
   bool named_ = false;
   uint8_t seen_ = 0; // the other side's Pokémon named so far
   std::vector<std::vector<std::string>> pending_;
+  std::array<uint8_t, 2> teamsize_{6, 6};
+  Bookkeeping bk_{teamsize_};
+  std::vector<std::vector<Obs>> history_;
   // Our side's max HP by party position, for "0 fnt".
   std::array<uint16_t, 6> max_hp_{};
 
@@ -330,6 +347,9 @@ class Client {
       for (const std::string& l : lines) number(l);
       const std::vector<uint8_t> bytes = parser_.parse(lines);
       tokenize(bytes, viewer_, tokens);
+      std::vector<Obs> obs = split(bytes);
+      bk_.update(obs, history_);
+      history_.push_back(std::move(obs));
     }
     pending_.clear();
   }
