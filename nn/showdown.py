@@ -1,8 +1,8 @@
 """Plays Showdown with a checkpoint's policy (draft, 2026-10-26, the user's
 ask): logs in, accepts every gen3ou challenge (or one user's, with
 `--accept-from`) with a team drawn at random from a pool, rejects other
-formats, and plays each battle; several at once. It doesn't challenge: the
-server refuses challenges from a new account on a datacenter address.
+formats, and plays each battle; several at once. With `--schedule` it
+challenges one user instead (below).
 
     python nn/showdown.py --ckpt runs/p2_D/ckpt1700.pt --teams pool.tsv \
         --login login.txt [--games-dir games]
@@ -10,9 +10,25 @@ server refuses challenges from a new account on a datacenter address.
 `--teams` has a line per team, its name, a tab, and the packed team.
 `--login` is a file of two lines, the name and the password. The policy is
 the checkpoint's EMA weights (`--weights`), sampled from its softmax at
-temperature 1 (the actor's greedy=False), on the CPU, with the history
-window D trains with (`--window`). A causal net's checkpoint (cs, cs2) runs
-through causal_actor with its own window and the client's bookkeeping state.
+`--temperature` (1, the actor's own sample, by default; 0 is greedy), then
+with every probability under `--min-prob`/k (k the legal choices; 1 prunes
+whatever is under uniform; 0, the default, prunes nothing) set to 0 and the
+rest renormalized (the most probable choice always stays), on
+the CPU, with the history window D trains with (`--window`). A causal net's
+checkpoint (cs, cs2) runs through causal_actor with its own window and the
+client's bookkeeping state.
+
+Schedule (2026-10-28, the user's ask, for a bot-vs-bot match):
+`--schedule FILE --challenge USER` challenges USER to one game at a time,
+in the file's order, each with its own team. FILE has a line per game: the
+game's number, a tab, a name, a tab, the packed team. The next game's
+number is kept in FILE.next, so a restart resumes there; it advances when
+a battle against USER that we challenged ends. A challenge goes when no
+battle against USER is running and none of ours is pending, and again
+CHALLENGE_RETRY seconds after one that was declined or failed. USER's own
+challenges are rejected (their team wouldn't be the schedule's). The
+control command `schedule` shows it, sets the next game {game} and pauses
+it {paused}.
 
 The battle room's text and requests go through src/client.hpp
 (birch_client), which gives the tokens, request fields and choices training
@@ -48,12 +64,12 @@ pending first); any other command gets one reply, {"ok": ...}.
   timer's own limit, read from `|inactive|Time left`. A request with one
   choice is always answered at once.
 - Commands (`cmd`): `choose` {room, i} sends choice i; `auto` {room,
-  temperature, greedy, top_k, ban} re-picks from the policy's
+  temperature, greedy, top_k, ban, min_prob} re-picks from the policy's
   log-probabilities (no options: its own sample); `raw` {room, text} sends
   any line to the room (a /choose commits the pending decision); `mode`
   {room or none for the default, mode}; `say` {room, text}; `pm` {user,
   text}; `accept` / `reject` {user}; `forfeit` {room}; `timer` {room, on};
-  `state`. `say` and `pm` refuse text starting with / or ! (use `raw`).
+  `state`; `schedule` {game, paused}. `say` and `pm` refuse text starting with / or ! (use `raw`).
 
 A decision line in ROOM.jsonl records its `source`, so games steered by a
 harness aren't read as the policy's. Training doesn't read these logs.
@@ -62,7 +78,12 @@ Chat (`--chat`, the user's ask, 2026-10-27): each decision the net made is
 said in the battle room, its turn, the most probable choices with their
 probabilities, the choice sent and P(win). A line waits until the next
 request or the end, so the foe never reads a choice before making their
-own."""
+own. A probability shows as "net/used" when the one the pick was drawn from
+(after temperature, top_k, bans) differs from the net's. `--chat redacted`
+(2026-10-28) names a choice only if the log had shown it when the decision
+was made (a Pokémon that has appeared, a move the active one has used;
+client.revealed); the others are just "move" or "switch". `full` names
+every choice, `off` (the default) says nothing."""
 
 import argparse
 import asyncio
@@ -90,6 +111,8 @@ FORMAT = "gen3ou"
 SETTLE = 0.5  # seconds a request waits for more of the room's messages
 RECONNECT = 30  # seconds before reconnecting
 TIMER_MARGIN = 10  # seconds before the timer's limit that the fallback goes
+TICK = 15  # seconds between checks whether the schedule's next challenge is due
+CHALLENGE_RETRY = 60  # seconds after a challenge before another goes
 MODES = ("auto", "propose", "manual")
 
 
@@ -129,21 +152,36 @@ def short(lbl):
     return m.group(1) if kind == "move" else f"{kind} {m.group(1)}"
 
 
-def chat_line(turn, p, i, top=4):
+def chat_line(turn, p, i, redact=False, top=4):
     """A decision for the room's chat: its turn, the `top` most probable
-    choices, the one sent and P(win), at most 300 characters."""
+    choices (net/used when they differ), the one sent and P(win), at most
+    300 characters. With `redact`, a choice not yet shown is just "move"
+    or "switch"."""
     probs = np.exp(np.array(p["logp"], np.float64))
+    used = np.array(p["used"], np.float64) if p.get("used") is not None else probs
     order = np.argsort(-probs)[:top]
-    parts = [f"{short(p['labels'][k])} {probs[k]:.0%}" for k in order]
-    sent = short(p["labels"][i]) if i is not None else "?"
+
+    def name(k):
+        if redact and not p["revealed"][k]:
+            return p["labels"][k].split(" ")[0]
+        return short(p["labels"][k])
+
+    def prob(k):
+        a, b = f"{probs[k]:.0%}", f"{used[k]:.0%}"
+        return a if a == b else f"{a}/{b}"
+
+    parts = [f"{name(k)} {prob(k)}" for k in order]
+    sent = name(i) if i is not None else "?"
     win = f"{p['p_win']:.0%}" if p["p_win"] is not None else "?"
     return (f"T{turn}: " + ", ".join(parts) + f" | sent {sent} | P(win) {win}")[:300]
 
 
-def repick(logp, rng, temperature=1.0, greedy=False, top_k=0, ban=()):
-    """A choice from the policy's log-probabilities over the legal choices
-    [n]: greedy, or sampled at `temperature` from the `top_k` best (0: all),
-    the choices in `ban` left out."""
+def used_probs(logp, temperature=1.0, greedy=False, top_k=0, ban=(), min_prob=0.0):
+    """The probabilities a pick is drawn from, given the policy's
+    log-probabilities over the legal choices [n]: one-hot on the best when
+    greedy, else the softmax at `temperature` over the `top_k` best (0: all),
+    the choices in `ban` left out, then those under `min_prob` / n set to 0
+    and the rest renormalized (the best always kept; 0: none pruned)."""
     lp = np.array(logp, np.float64)
     for i in ban:
         if 0 <= i < len(lp):
@@ -151,11 +189,23 @@ def repick(logp, rng, temperature=1.0, greedy=False, top_k=0, ban=()):
     if not np.isfinite(lp).any():
         raise ValueError("every choice banned")
     if greedy or temperature <= 0:
-        return int(np.argmax(lp))
+        w = np.zeros(len(lp))
+        w[int(np.argmax(lp))] = 1.0
+        return w
     if top_k:
         lp[np.argsort(-lp)[top_k:]] = -np.inf
     w = np.exp((lp - lp.max()) / temperature)
-    return int(rng.choice(len(lp), p=w / w.sum()))
+    w /= w.sum()
+    if min_prob > 0:
+        w[(w < min_prob / len(w)) & (w < w.max())] = 0.0
+        w /= w.sum()
+    return w
+
+
+def repick(logp, rng, temperature=1.0, greedy=False, top_k=0, ban=(), min_prob=0.0):
+    """A choice drawn from used_probs, and those probabilities."""
+    w = used_probs(logp, temperature, greedy, top_k, ban, min_prob)
+    return int(rng.choice(len(w), p=w)), w
 
 
 def login(name, password, challstr):
@@ -192,6 +242,8 @@ class Battle:
         self.decisions = 0
         self.mode = bot.mode
         self.title, self.turn = "", 0
+        self.foe = None  # the other player's ID
+        self.sched = None  # the schedule's game index, for a game we challenged to
         self.pending = None  # a decision waiting for the harness
         self.deadline = None  # its fallback's timer handle
         self.recent = []  # the room's lines since the last decision
@@ -298,8 +350,14 @@ class Battle:
                 n = self.client.n
                 cmds = [self.client.choice(k) for k in range(n)]
                 lp = logp[0, :n].tolist()
+                t, floor = self.bot.args.temperature, self.bot.args.min_prob
+                if t == 1 and floor <= 0:
+                    pick, used = int(picks[0]), used_probs(lp)
+                else:
+                    pick, used = repick(lp, self.bot.rng, t, min_prob=floor)
                 self.propose(dict(rqid=rqid, cmds=cmds, labels=[label(req, c) for c in cmds], logp=lp,
-                                  pick=int(picks[0]), p_win=round(p_win(value[0]), 4),
+                                  used=used.tolist(), revealed=[self.client.revealed(k) for k in range(n)],
+                                  pick=pick, p_win=round(p_win(value[0]), 4),
                                   tokens=int(d["offsets"][1]), request=req))
                 return
             except Exception as e:  # noqa: BLE001
@@ -307,7 +365,8 @@ class Battle:
         if req.get("wait"):
             return
         fallback = f"/choose default|{rqid}" if rqid is not None else "/choose default"
-        self.propose(dict(rqid=rqid, cmds=[], labels=[], logp=None, pick=None, p_win=None, tokens=None,
+        self.propose(dict(rqid=rqid, cmds=[], labels=[], logp=None, used=None, revealed=None, pick=None,
+                          p_win=None, tokens=None,
                           request=req, fallback=fallback))
 
     def propose(self, p):
@@ -357,12 +416,16 @@ class Battle:
             self.recent = self.pending.get("log", []) + self.recent  # offered again with the next one
         self.pending = None
 
-    def commit(self, source, i=None, cmd=None):
+    def commit(self, source, i=None, cmd=None, used=None):
         """Sends choice `i` (None: the policy's pick, or the fallback when the
-        client can't read the battle) or the text `cmd`, and logs it."""
+        client can't read the battle) or the text `cmd`, and logs it. `used`
+        replaces the probabilities the pick was drawn from (a harness's
+        repick)."""
         p = self.pending
         if p is None:
             return
+        if used is not None:
+            p["used"] = used.tolist()
         if cmd is None:
             if i is None:
                 i = p["pick"]
@@ -374,13 +437,14 @@ class Battle:
         self.out.write(json.dumps({"rqid": p["rqid"], "source": source, "pick": i, "policy_pick": p["pick"],
                                    "cmd": cmd, "choices": p["labels"],
                                    "probs": None if p["logp"] is None else [round(float(np.exp(x)), 4) for x in p["logp"]],
+                                   "used": None if p["used"] is None else [round(x, 4) for x in p["used"]],
                                    "p_win": p["p_win"], "tokens": p["tokens"]}) + "\n")
         self.out.flush()
         if "log" not in p:  # never offered: its lines are still in `recent`
             self.take_recent()
         self.bot.send(self.room, cmd)
-        if self.bot.args.chat and p["logp"] is not None and p["labels"]:
-            self.chat = chat_line(self.turn, p, i)
+        if self.bot.args.chat != "off" and p["logp"] is not None and p["labels"]:
+            self.chat = chat_line(self.turn, p, i, redact=self.bot.args.chat == "redacted")
         self.bot.emit("committed", room=self.room, rqid=p["rqid"], source=source, pick=i, cmd=cmd)
 
     def set_mode(self, mode):
@@ -407,6 +471,59 @@ class Bot:
         self.mode = args.mode  # for new battles
         self.listeners = set()  # control connections that asked for events
         self.named = False  # logged in: challenges are accepted only then
+        self.schedule = [line.rstrip("\n").split("\t", 2) for line in open(args.schedule)
+                         if line.count("\t") >= 2] if args.schedule else []
+        self.sched_i = 0  # the next game's index in the schedule
+        if self.schedule and os.path.exists(args.schedule + ".next"):
+            self.sched_i = self.game_index(open(args.schedule + ".next").read().strip())
+        self.sched_paused = False
+        self.challenge_game = None  # the index the challenge in flight is for
+        self.challenge_sent = None  # when it went (monotonic)
+        self.challenge_to = None  # the server's: our pending challenge, if any
+
+    def game_index(self, game):
+        for i, row in enumerate(self.schedule):
+            if row[0] == str(game):
+                return i
+        if str(game) == "done":
+            return len(self.schedule)
+        raise ValueError(f"no game {game!r} in the schedule")
+
+    def sched_state(self):
+        i = self.sched_i
+        return dict(next=self.schedule[i][0] if i < len(self.schedule) else "done",
+                    team=self.schedule[i][1] if i < len(self.schedule) else None,
+                    games=len(self.schedule), paused=self.sched_paused, opponent=self.args.challenge,
+                    in_flight=None if self.challenge_game is None else self.schedule[self.challenge_game][0])
+
+    def sched_save(self):
+        with open(self.args.schedule + ".next", "w") as f:
+            f.write(self.sched_state()["next"] + "\n")
+
+    def tick(self):
+        """Sends the schedule's next challenge when it's due."""
+        if not self.schedule or not self.named or self.sched_paused or self.sched_i >= len(self.schedule):
+            return
+        opp = to_id(self.args.challenge)
+        if self.challenge_to or any(b.foe == opp for b in self.battles.values()):
+            return
+        if self.challenge_sent is not None and time.monotonic() - self.challenge_sent < CHALLENGE_RETRY:
+            return
+        game, name, packed = self.schedule[self.sched_i]
+        self.team_for[opp] = f"game {game}: {name}"
+        say("schedule: challenging", self.args.challenge, f"to game {game} of {len(self.schedule)} with", name)
+        self.send("", f"/utm {packed}")
+        self.send("", f"/challenge {self.args.challenge}, {FORMAT}")
+        self.challenge_game, self.challenge_sent = self.sched_i, time.monotonic()
+        self.emit("schedule", **self.sched_state())
+
+    async def ticker(self):
+        while True:
+            await asyncio.sleep(TICK)
+            try:
+                self.tick()
+            except Exception:  # noqa: BLE001
+                say("error in the schedule:", traceback.format_exc())
 
     def emit(self, event, **fields):
         if not self.listeners:
@@ -435,6 +552,10 @@ class Bot:
     def challenged(self, user, fmt):
         if not self.named:
             return
+        if self.schedule and to_id(user) == to_id(self.args.challenge):
+            self.emit("challenge", user=user, format=fmt, action="rejected")
+            self.send("", f"/reject {user}")  # we challenge them, with the schedule's team
+            return
         if self.args.accept_from and to_id(user) != to_id(self.args.accept_from):
             self.emit("challenge", user=user, format=fmt, action="ignored")
             return
@@ -446,8 +567,13 @@ class Bot:
             self.send("", f"/reject {user}")
 
     def ended(self, room):
-        self.battles.pop(room, None)
+        b = self.battles.pop(room, None)
         self.games += 1
+        if b is not None and b.sched is not None:
+            self.sched_i = max(self.sched_i, b.sched + 1)
+            self.sched_save()
+            say("schedule: game", self.schedule[b.sched][0], "over; next", self.sched_state()["next"])
+            asyncio.get_running_loop().call_later(3, self.tick)
         self.send("", f"/leave {room}")
 
     def global_message(self, line):
@@ -468,12 +594,20 @@ class Bot:
             say("logged in as", repr(p[2]), "named" if p[3] == "1" else "guest")
             self.named = p[3] == "1"
         elif tag == "updatechallenges":
-            for user, fmt in (json.loads(p[2]).get("challengesFrom") or {}).items():
+            data = json.loads(p[2])
+            self.challenge_to = data.get("challengeTo")
+            for user, fmt in (data.get("challengesFrom") or {}).items():
                 self.challenged(user, fmt)
         elif tag == "popup":
             say("popup:", "|".join(p[2:])[:300])
+            if "already challenging" in line:
+                self.challenge_to = True  # one of ours is still pending
         elif tag == "pm":
             say("pm:", "|".join(p[2:])[:300])
+            # our own challenge, as the server reports it: "|pm| US|THEM|/challenge FORMAT|...",
+            # and "/challenge" with nothing after once it's accepted, declined or cancelled
+            if len(p) > 4 and to_id(p[2]) == to_id(self.args.name) and p[4].startswith("/challenge"):
+                self.challenge_to = p[4][len("/challenge"):].strip() or None
             if len(p) > 4 and not p[4].startswith("/"):
                 self.emit("pm", user=user_name(p[2]), to=user_name(p[3]), text="|".join(p[4:]))
             # a challenge: "|pm| SENDER|RECEIVER|/challenge FORMAT|..."
@@ -490,6 +624,11 @@ class Bot:
             say("battle", room, title, "| team:", team)
             self.battles[room] = Battle(self, room)
             self.battles[room].title = title
+            self.battles[room].foe = foes[0] if foes else None
+            if self.challenge_game is not None and foes and foes[0] == to_id(self.args.challenge):
+                self.battles[room].sched = self.challenge_game  # the challenge we sent
+                say("schedule: game", self.schedule[self.challenge_game][0], "is", room)
+                self.challenge_game = self.challenge_sent = self.challenge_to = None  # accepted
             self.battles[room].out.write(json.dumps({"title": title, "team": team, "ckpt": self.args.ckpt}) + "\n")
             self.emit("battle", room=room, title=title, team=team, foe=foes[0] if foes else None,
                       mode=self.battles[room].mode)
@@ -530,18 +669,20 @@ class Bot:
                 raise ValueError("no decision pending")
             if c.get("rqid") is not None and c["rqid"] != p["rqid"]:
                 raise ValueError(f"the pending decision is rqid {p['rqid']}")
+            used = None
             if cmd == "choose":
                 i = int(c["i"])
                 if not 0 <= i < len(p["cmds"]):
                     raise ValueError(f"choice {i} of {len(p['cmds'])}")
             elif p["logp"] is None:
                 i = None  # the fallback
-            elif any(k in c for k in ("temperature", "greedy", "top_k", "ban")):
-                i = repick(p["logp"], self.rng, float(c.get("temperature", 1.0)), bool(c.get("greedy", False)),
-                           int(c.get("top_k", 0)), [int(x) for x in c.get("ban", [])])
+            elif any(k in c for k in ("temperature", "greedy", "top_k", "ban", "min_prob")):
+                i, used = repick(p["logp"], self.rng, float(c.get("temperature", 1.0)),
+                                 bool(c.get("greedy", False)), int(c.get("top_k", 0)),
+                                 [int(x) for x in c.get("ban", [])], float(c.get("min_prob", 0.0)))
             else:
                 i = p["pick"]
-            b.commit("harness", i)
+            b.commit("harness", i, used=used)
             return dict(pick=i)
         if cmd == "raw":
             room, text = c.get("room", ""), str(c.get("text", ""))
@@ -574,6 +715,15 @@ class Bot:
             self.battle(c)
             self.send(c["room"], "/timer on" if c.get("on", True) else "/timer off")
             return {}
+        if cmd == "schedule":
+            if not self.schedule:
+                raise ValueError("no --schedule")
+            if c.get("game") is not None:
+                self.sched_i = self.game_index(c["game"])
+                self.sched_save()
+            if c.get("paused") is not None:
+                self.sched_paused = bool(c["paused"])
+            return self.sched_state()
         raise ValueError(f"unknown cmd {cmd!r}")
 
     async def serve(self, reader, writer):
@@ -612,18 +762,25 @@ class Bot:
     async def connect(self):
         async with websockets.connect(SERVER, max_size=None) as ws:
             self.ws = ws
-            async for text in ws:
-                try:
-                    if text.startswith(">"):
-                        room, _, body = text[1:].partition("\n")
-                        if room.startswith("battle-"):
-                            self.room_message(room, body)
-                        continue
-                    for line in text.split("\n"):
-                        if line.startswith("|"):
-                            self.global_message(line)
-                except Exception:  # noqa: BLE001
-                    say("error handling a message:", traceback.format_exc())
+            ticker = asyncio.get_running_loop().create_task(self.ticker())
+            try:
+                await self.receive(ws)
+            finally:
+                ticker.cancel()
+
+    async def receive(self, ws):
+        async for text in ws:
+            try:
+                if text.startswith(">"):
+                    room, _, body = text[1:].partition("\n")
+                    if room.startswith("battle-"):
+                        self.room_message(room, body)
+                    continue
+                for line in text.split("\n"):
+                    if line.startswith("|"):
+                        self.global_message(line)
+            except Exception:  # noqa: BLE001
+                say("error handling a message:", traceback.format_exc())
 
 
 def main():
@@ -633,20 +790,32 @@ def main():
     ap.add_argument("--window", type=int, default=32)
     ap.add_argument("--teams", required=True, help="the team pool: lines of NAME, a tab, a packed team")
     ap.add_argument("--accept-from", default="", help="accept only this user's challenges (none: anyone's)")
+    ap.add_argument("--temperature", type=float, default=1.0, help="sampling temperature (0: greedy)")
+    ap.add_argument("--min-prob", type=float, default=0.0,
+                    help="after the temperature, probabilities under this / the number of choices go to 0 "
+                         "and the rest renormalize (1: under uniform; 0: off)")
+    ap.add_argument("--schedule", default="", help="games to challenge --challenge to: NUMBER, NAME, packed team")
+    ap.add_argument("--challenge", default="", help="the user the schedule's games are against")
     ap.add_argument("--login", required=True, help="a file: the name, then the password")
     ap.add_argument("--games-dir", default="games")
     ap.add_argument("--threads", type=int, default=4)
-    ap.add_argument("--chat", action="store_true", help="say each decision's policy and P(win) in the room")
+    ap.add_argument("--chat", default="off", choices=["off", "full", "redacted"],
+                    help="say each decision's policy and P(win) in the room; redacted: unshown choices "
+                         "as just move or switch")
     ap.add_argument("--control-port", type=int, default=0, help="the harness's port on 127.0.0.1 (0: none)")
     ap.add_argument("--mode", default="auto", choices=MODES, help="how new battles decide")
     ap.add_argument("--deadline", type=float, default=60.0,
                     help="seconds a proposed decision waits before the policy's pick goes")
     args = ap.parse_args()
+    if bool(args.schedule) != bool(args.challenge):
+        ap.error("--schedule and --challenge go together")
     args.name, args.password = open(args.login).read().split("\n")[:2]
     os.makedirs(args.games_dir, exist_ok=True)
     bot = Bot(args)
-    say(f"policy {args.ckpt} ({args.weights}), window {args.window}; {len(bot.pool)} teams; "
-        f"accepting {FORMAT} challenges from {args.accept_from or 'anyone'}; mode {args.mode}"
+    say(f"policy {args.ckpt} ({args.weights}), temperature {args.temperature}, min prob {args.min_prob}, window {args.window}; "
+        f"{len(bot.pool)} teams; accepting {FORMAT} challenges from {args.accept_from or 'anyone'}; mode {args.mode}"
+        + (f"; schedule {args.schedule} against {args.challenge}, next game {bot.sched_state()['next']}"
+           if bot.schedule else "")
         + (f", control on 127.0.0.1:{args.control_port}" if args.control_port else ""))
     while True:  # reconnect; battles in progress are lost to the server's timer
         try:
@@ -656,6 +825,7 @@ def main():
             say("connection failed:", traceback.format_exc())
         bot.battles.clear()
         bot.named = False
+        bot.challenge_game = bot.challenge_sent = bot.challenge_to = None
         time.sleep(RECONNECT)
 
 

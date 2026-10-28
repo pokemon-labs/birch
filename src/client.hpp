@@ -259,6 +259,26 @@ class Client {
   }
 
   Player viewer() const { return viewer_; }
+  // Whether choice `i` of the last request names only what the log has
+  // shown the other player (the user's, 2026-10-28, for redacted chat): a
+  // switch to a Pokémon that has appeared, or a move the active Pokémon has
+  // used (Hidden Power by its family). Struggle and a locked move count as
+  // shown.
+  bool revealed(uint8_t i) const {
+    if (i >= n) throw std::out_of_range("choice");
+    const Choice c = options[i];
+    const Side& ours = bk_.battle.side(viewer_);
+    if (c.type() == Choice::Switch) {
+      return ours.pokemon[party_[c.data() - 1]].species != Bookkeeping::UNKNOWN;
+    }
+    if (c.type() != Choice::Move || c.data() == 0) return true;
+    Move m = req.active.moves[c.data() - 1].id;
+    if (is_hidden_power(m)) m = Move::HiddenPower;
+    for (const MoveSlot& s : ours.active.moves) {
+      if (s.id == m) return true;
+    }
+    return false;
+  }
   // The bookkeeping state now, STATE_FIELDS int16s.
   std::array<int16_t, STATE_FIELDS> state() const {
     std::array<int16_t, STATE_FIELDS> out{};
@@ -289,6 +309,8 @@ class Client {
   std::vector<std::vector<Obs>> history_;
   // Our side's max HP by party position, for "0 fnt".
   std::array<uint16_t, 6> max_hp_{};
+  // The last request's Pokémon's party positions, by request position.
+  std::array<uint8_t, 6> party_{};
 
   // Our nicknames, by party position, from the first request.
   void name_side(const json::Value& side) {
@@ -381,6 +403,7 @@ class Client {
       size_t at = 0;
       while (at < 6 && ours[at] != nick) at++;
       if (at == 6) bad_request("unknown Pokémon \"" + std::string(nick) + "\"");
+      party_[i] = uint8_t(at);
 
       // DETAILS: species[, Llevel][, M|F][, shiny]
       const std::string& details = text(x, "details");

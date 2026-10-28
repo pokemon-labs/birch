@@ -6,12 +6,13 @@ when it says ok false.
     python nn/botctl.py events [--room R] [--type decision,chat] [--count N]
     python nn/botctl.py state
     python nn/botctl.py choose ROOM I [--rqid Q]
-    python nn/botctl.py auto ROOM [--temperature T] [--greedy] [--top-k K] [--ban 0,3]
+    python nn/botctl.py auto ROOM [--temperature T] [--greedy] [--top-k K] [--ban 0,3] [--min-prob P]
     python nn/botctl.py raw ROOM "/choose move 2"
     python nn/botctl.py mode [ROOM] propose
     python nn/botctl.py say ROOM TEXT...
     python nn/botctl.py pm USER TEXT...
     python nn/botctl.py accept USER | reject USER | forfeit ROOM | timer ROOM on|off
+    python nn/botctl.py schedule [--game N] [--pause | --resume]
 
 `events` prints one JSON line per event (decisions still pending first),
 filtered by room and type, and exits after `--count` of them (0: never), so
@@ -77,6 +78,7 @@ def main():
     a.add_argument("--greedy", action="store_true")
     a.add_argument("--top-k", type=int)
     a.add_argument("--ban", default="", help="comma-separated choice indices")
+    a.add_argument("--min-prob", type=float)
     r = sub.add_parser("raw")
     r.add_argument("room")
     r.add_argument("text")
@@ -91,6 +93,10 @@ def main():
     t = sub.add_parser("timer")
     t.add_argument("room")
     t.add_argument("on", choices=["on", "off"])
+    sc = sub.add_parser("schedule")
+    sc.add_argument("--game", help="the next game's number")
+    sc.add_argument("--pause", action="store_true")
+    sc.add_argument("--resume", action="store_true")
     args = ap.parse_args()
 
     if args.cmd == "events":
@@ -108,6 +114,8 @@ def main():
             c["top_k"] = args.top_k
         if args.ban:
             c["ban"] = [int(x) for x in args.ban.split(",")]
+        if args.min_prob is not None:
+            c["min_prob"] = args.min_prob
     elif args.cmd == "raw":
         c.update(room=args.room, text=args.text)
     elif args.cmd == "mode":
@@ -122,6 +130,13 @@ def main():
         c["room"] = args.room
     elif args.cmd == "timer":
         c.update(room=args.room, on=args.on == "on")
+    elif args.cmd == "schedule":
+        if args.pause and args.resume:
+            ap.error("--pause or --resume")
+        if args.game is not None:
+            c["game"] = args.game
+        if args.pause or args.resume:
+            c["paused"] = args.pause
     return command(args.port, c)
 
 
