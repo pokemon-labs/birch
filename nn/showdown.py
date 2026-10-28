@@ -592,7 +592,10 @@ class Bot:
             self.send("", f"/trn {self.args.name},0,{assertion}")
         elif tag == "updateuser":
             say("logged in as", repr(p[2]), "named" if p[3] == "1" else "guest")
-            self.named = p[3] == "1"
+            was, self.named = self.named, p[3] == "1"
+            # the avatar once per login (|updateuser|NAME|NAMED|AVATAR|SETTINGS)
+            if self.named and not was and self.args.avatar and (len(p) < 5 or p[4] != self.args.avatar):
+                self.send("", f"/avatar {self.args.avatar}")
         elif tag == "updatechallenges":
             data = json.loads(p[2])
             self.challenge_to = data.get("challengeTo")
@@ -797,6 +800,7 @@ def main():
     ap.add_argument("--schedule", default="", help="games to challenge --challenge to: NUMBER, NAME, packed team")
     ap.add_argument("--challenge", default="", help="the user the schedule's games are against")
     ap.add_argument("--login", required=True, help="a file: the name, then the password")
+    ap.add_argument("--avatar", default="birch-gen3", help="the avatar set on login (empty: leave it)")
     ap.add_argument("--games-dir", default="games")
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--chat", default="off", choices=["off", "full", "redacted"],
