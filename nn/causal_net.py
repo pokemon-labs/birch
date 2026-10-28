@@ -185,6 +185,8 @@ class CausalPolicy(Policy):
 # Registered beside policy.SIZES' (importing this module adds them): "cs" the
 # measured default, "cs_tiny" for CPU smoke tests.
 SIZES["cs"] = CausalConfig()
+# CS2 (the user, 2026-10-27): 5 decision layers, 4 causal layers, d 256
+SIZES["cs2"] = CausalConfig(depth=5, causal_depth=4)
 SIZES["cs_tiny"] = CausalConfig(d=32, heads=2, ff=64, field_d=8, line_ff=32, window=6)
 
 
