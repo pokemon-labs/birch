@@ -12,7 +12,7 @@
 // under the true world (uniform, and preferring IV 31 and a full budget),
 // with their stats.
 //
-//   g++ -std=c++20 -O2 -I ~/hoenn/src -I src -I tools tools/rollout_spreads.cpp
+//   g++ -std=c++20 -O2 -I ~/hoenn/src -I src -I tests/cpp experiments/rollout_spreads.cpp
 //   ./a.out [seed [samples [teams dir]]]
 
 #include <algorithm>

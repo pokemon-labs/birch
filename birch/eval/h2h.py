@@ -1,22 +1,20 @@
-"""Checkpoint against checkpoint (2026-10-26): `match` (nn/agents.py) over
+"""Checkpoint against checkpoint (2026-10-26): `match` (birch/eval/agents.py) over
 the team files, in chunks of battles to keep GPU memory small, with a cap
 on this process's share so it can't take memory from a training run on the
 same GPU.
 
-    python nn/h2h.py A.pt B.pt TEAMFILES... [--battles 2048] [--weights ema] [--weights_b net]
+    python -m birch.eval.h2h A.pt B.pt TEAMFILES... [--battles 2048] [--weights ema] [--weights_b net]
 
 Prints A's wins, ties, losses, score and Wilson 95% interval.
 """
 
 import argparse
-import sys
 
 import torch
 
-sys.path.insert(0, __file__.rsplit("/", 1)[0])
-import birch_env  # noqa: E402
-import metrics  # noqa: E402
-from agents import NetAgent, load_policy, match  # noqa: E402
+from birch._ext import birch_env  # noqa: E402
+from birch.rl import metrics  # noqa: E402
+from birch.eval.agents import NetAgent, load_policy, match  # noqa: E402
 
 
 def main():

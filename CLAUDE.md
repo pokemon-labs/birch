@@ -4,7 +4,10 @@ Birch is a suite of tools for Gen III singles on Pokémon Showdown, mainly
 for reinforcement learning, search and online battling. It's built on
 hoenn, the header-only Gen III engine at `~/hoenn`. Hoenn's `src/` is the
 include path, so `#include "data.hpp"` means `~/hoenn/src/data.hpp`.
-Unless a path is under `src/` here, assume it's hoenn's: `docs/RL.md`,
+Birch's own code is under `src/` (C++ headers), `birch/` (the Python
+package, `python -m birch.rl.train`), `tests/cpp/`, `tests/py/`,
+`experiments/`, `codegen/` and `box/` (README's "Layout"). Any other
+path is hoenn's: `docs/RL.md`,
 `view.hpp`, `format.hpp`, `damage.hpp`, `teams/ou/`,
 `src/data/`, and hoenn's own `CLAUDE.md`.
 
@@ -268,7 +271,7 @@ net's.
 - **Stat keys**: a t set is keyed per stat by `StatKey {stat, effect,
   ability, item}`, only the ability and item that act on that stat, the
   rest folded to `None`. The lists are in `model/stats_fine.hpp`, checked
-  against hoenn's `damage()` and Speed by `tools/check_stat_keys.cpp`.
+  against hoenn's `damage()` and Speed by `tests/cpp/check_stat_keys.cpp`.
 - **`FineStats` holds every key from battle start** (species, format,
   `None`), so evidence rules narrow every key and take no domains. A
   missing key means every t; an empty set means ruled out.
@@ -308,7 +311,7 @@ net's.
   move to its slot's PP).
 - **Legality of combinations**: `model/validator.hpp` ports Showdown's
   `validateSet` and `validateTeam` for gen 3 singles, OU only for now
-  (the user's), checked against Node by `tools/check_validator.cpp`. The
+  (the user's), checked against Node by `tests/cpp/check_validator.cpp`. The
   user's idea, not decided: run it as an implicit observation whenever a
   set's fields change. Claude's sketch, unchecked: free moves plus moves
   from one live source (an event or an egg chain); U is the free moves
@@ -335,7 +338,7 @@ The env outruns the 4090's actor (HistoryNet: 2.48M decisions/s against
 "Measured" below), so the GPU is the bound and everything but the env is
 Python (the user's).
 
-- **Env** (`src/env.hpp`, bound by `nn/birch_env.cpp`, plain pybind11 +
+- **Env** (`src/env.hpp`, bound by `birch/_ext/birch_env.cpp`, plain pybind11 +
   numpy): lockstep self-play, `step(picks)` answers every pending decision
   and returns the next ones (flat tokens + offsets, requests, hoenn Choice
   bytes + count, the games that ended). Fixed shards with their own RNGs,
@@ -348,7 +351,7 @@ Python (the user's).
   (the user's); the rejected pick stays in the trajectory as an action.
 - **Teams**: team files as every hoenn tool takes them, pooled (the
   user's); none means truly random teams. **Exp3 over the pool**
-  (`nn/teams.py`, the user's, 2026-10-23) replaces Ataraxos's setup net:
+  (`birch/rl/teams.py`, the user's, 2026-10-23) replaces Ataraxos's setup net:
   both sides draw from one p = (1 − γ) softmax(log w) + γ/K; a game is two
   rounds, P1's team rewarded s = (result + 1)/2, P2's 1 − s, each over the
   probability it was drawn with (the env reports it). The weights persist
@@ -360,9 +363,9 @@ Python (the user's).
   a second Nash estimate without the exploration floor. On the 4,863-team
   corpus, `--team_eta 0` (= γ/K ≈ 2e-5); 1e-4 is past Exp3's stability
   bound at that K and collapsed a 50-team pool to p_eff ≈ 2 in 7
-  iterations. **Pair records** (`nn/teams.py`'s `Pairs`, 2026-10-26): W/D/L
+  iterations. **Pair records** (`birch/rl/teams.py`'s `Pairs`, 2026-10-26): W/D/L
   and capped per ordered team pair, saved in `teams{it}.npz` and in
-  checkpoints; `nn/pairs.py` prints them.
+  checkpoints; `birch/eval/pairs.py` prints them.
 - **`max_turns`** 300, a capped game a draw (the user's, 2026-10-26;
   dropped at 200 from 10-25, a tie at 100 before). `--at_cap`: `draw`
   (default) is the env's tie, in the trajectories, Exp3 and the matchup
@@ -372,7 +375,7 @@ Python (the user's).
   example. Random play on the OU teams: 74 decisions a side (p50 65, p99
   184), 6.2% capped at 200 against 22.9% at 100. D's games: 0.09% capped,
   0.58% ties.
-- **Policy head** (`nn/policy.py`): q from the active Pokémon's request
+- **Policy head** (`birch/nets/policy.py`): q from the active Pokémon's request
   token; k per choice = key(E[Choice byte] + the target's request token:
   move slot i, side slot s, nothing for Struggle). The user's idea of
   learned "move 3" / "switch 2" tokens; the content added so the label
@@ -385,7 +388,7 @@ Python (the user's).
 - **Nets** (`--size`; the HistoryNet, run D's 21.2M net, and its code
   were removed 2026-10-30, the user's: "CS is better"; D's checkpoints no
   longer load):
-  - `cs` (the default), the **small causal net** (`nn/causal_net.py` +
+  - `cs` (the default), the **small causal net** (`birch/nets/causal_net.py` +
     `causal_actor.py`, 4.68M; the user's ask, 2026-10-26: under 5M, the
     same input, a causal history encoder). The line and update encoders
     (`history_net.py`, `policy.py`), then 2 causal layers over a player's summaries in a
@@ -398,10 +401,10 @@ Python (the user's).
     a decision costs one position; with `--graphs` (CUDA, default on) the
     step runs at fixed shapes as CUDA graphs. Chosen over a GRU (R) and a
     shrunk HistoryNet (S1) by the box bench (2026-10-26, "Status"); the
-    user settled on it. `nn/test_causal.py` checks it.
+    user settled on it. `tests/py/test_causal.py` checks it.
   - `cs2`: 5 decision layers, 4 causal layers (the user's, 2026-10-27).
   - `cs_tiny`: for tests.
-- **Loop** (`nn/train.py`, `causal_actor.py`, `buffer.py`): stratego's `rl.py`
+- **Loop** (`birch/rl/train.py`, `causal_actor.py`, `buffer.py`): stratego's `rl.py`
   losses and defaults (clipped PPO, KL to the data policy, annealed KL to
   the magnet, categorical value, λ 0.8 / 0.5, the advantage filter, one
   epoch, EMA). An iteration plays until K games end; games in progress
@@ -423,12 +426,12 @@ Python (the user's).
   15, `eval_every` 7. The box runs override them: D and cs1 use
   `games_per_iter` 2048 and `lr_ceil` 3e-4 ("Status").
 - **Learner speed** (2026-10-26): `--compile` compiles the net's forward
-  and `summarize` (`nn/test_compile.py` checks it against eager). The
+  and `summarize` (`tests/py/test_compile.py` checks it against eager). The
   learner keeps an iteration's data on the GPU, pads lines there and
   reads its stats back once (`train_prep_s`, `train_issue_s`,
   `train_wait_s` in `log.jsonl`): 8.1 → 4.2–6.0 s an iteration for cs. It
   is still bound by the CPU issuing kernels.
-- **Matchup net** (the user's, 2026-10-25; `nn/matchup.py`, in
+- **Matchup net** (the user's, 2026-10-25; `birch/rl/matchup.py`, in
   `train.py` as `--matchup`, on by default with a pool): for team
   building later. Exp3 stays; the matchup net trains on the same games and
   feeds nothing back yet. Input: a whole pool team (species, moves, item,
@@ -455,13 +458,13 @@ Python (the user's).
     games before training on them (`matchup/before_*`, net and EMA), a
     held-out score over mostly seen pairs.
 - **Evaluation**: anchors that read only what a Showdown player reads
-  (the user's, 2026-10-25): `nn/agents.py`'s `RandomAgent`, `MaxDamage`
+  (the user's, 2026-10-25): `birch/eval/agents.py`'s `RandomAgent`, `MaxDamage`
   (expected damage against the foe's active, from the request and the
   log) and `NetAgent` (a checkpoint), each acting on the env's tokens,
   request and choices. Defaults `random,maxdamage`; both the EMA
   (`eval/`) and the current weights (`eval_net/`) are evaluated; read
   `eval_net/`, since the EMA lags ~100 iterations. Checkpoint against
-  checkpoint by hand with `nn/h2h.py A.pt B.pt TEAMS [--weights ema]
+  checkpoint by hand with `birch/eval/h2h.py A.pt B.pt TEAMS [--weights ema]
   [--weights_b net]` (the user runs those; no scheduled round robin).
   Cross-play between parameter-search runs comes later (the user's plan).
 
@@ -528,7 +531,7 @@ Python (the user's).
   B path dead-ending) are handled as they show up (the user's,
   2026-10-21). Before the tracker exists, the divergences alone, by field
   and first differing message, list the observations it must handle.
-  `tools/check_divergence.cpp GAMES SEED TRIES`: B on P2's set, viewer P1;
+  `experiments/check_divergence.cpp GAMES SEED TRIES`: B on P2's set, viewer P1;
   A and B the real value and one drawn from the field's observation under
   `None`, either way round. P1 observes the view, the Result and its own
   legal choices (the request). Each update's first try is A's own branch
@@ -583,12 +586,12 @@ yet; each checker's header says what it checks):
   88 teams nearest at turn 1, 3.8 at turn 5, 1.4 at turn 10.
 - `text_parser.hpp` (`check_text_parser`), `client.hpp`
   (`check_client`), the hits read off the log (`check_log_hits`).
-- Training: `nn/test_*.py` all pass; torch is in `~/oak/.venv` on the
+- Training: `tests/py/test_*.py` all pass; torch is in `~/oak/.venv` on the
   laptop (build `birch_env` with the system pybind11, both Python 3.14).
   Not tried: DDP.
 
 First 4090 rental (from 2026-10-25; `runs/` goes to the HF repo
-`opencover/birch-runs` every 20 min via `nn/box/hf_sync.sh`):
+`opencover/birch-runs` every 20 min via `box/hf_sync.sh`):
 
 - Short runs A–C on the 50 sample teams reached ~0.9 against random in
   60–80 iterations.

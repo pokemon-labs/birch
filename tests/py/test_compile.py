@@ -1,6 +1,6 @@
 """Compiled against eager (train.compile_net), on the same weights:
 
-    python nn/test_compile.py [--ckpt PATH] [--device cuda] [--games N] [TEAM_FILE ...]
+    python tests/py/test_compile.py [--ckpt PATH] [--device cuda] [--games N] [TEAM_FILE ...]
 
 Two copies of the net, one eager and one compiled, act on the same
 decisions (the eager one picks), then the learner's forward and gradients
@@ -21,13 +21,13 @@ import time
 import numpy as np
 import torch
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import birch_env  # noqa: E402
-from buffer import Buffer, returns_and_advantages  # noqa: E402
-from causal_actor import CausalActor  # noqa: E402
-from causal_net import make_net  # noqa: E402
-from policy import CHOICES, SIZES  # noqa: E402
-import train  # noqa: E402
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+from birch._ext import birch_env  # noqa: E402
+from birch.rl.buffer import Buffer, returns_and_advantages  # noqa: E402
+from birch.nets.causal_actor import CausalActor  # noqa: E402
+from birch.nets.causal_net import make_net  # noqa: E402
+from birch.nets.policy import CHOICES, SIZES  # noqa: E402
+from birch.rl import train  # noqa: E402
 
 
 def sync(dev):

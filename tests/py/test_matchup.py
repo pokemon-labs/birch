@@ -1,6 +1,6 @@
-"""Checks the matchup net (nn/matchup.py) on a CPU:
+"""Checks the matchup net (birch/rl/matchup.py) on a CPU:
 
-    ~/oak/.venv/bin/python nn/test_matchup.py TEAM_FILE ...
+    ~/oak/.venv/bin/python tests/py/test_matchup.py TEAM_FILE ...
 
 - birch_env's `team_sets` for the pool: shapes and ranges, Hidden Power typed;
 - M is antisymmetric (M(A, B) = -M(B, A)) and M(A, A) = 0, at both sizes;
@@ -18,10 +18,10 @@ import sys
 import numpy as np
 import torch
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import birch_env  # noqa: E402
-import matchup  # noqa: E402
-from matchup import MOVES, SET_FIELDS, SPECIES, Matchup, MatchupNet  # noqa: E402
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+from birch._ext import birch_env  # noqa: E402
+from birch.rl import matchup  # noqa: E402
+from birch.rl.matchup import MOVES, SET_FIELDS, SPECIES, Matchup, MatchupNet  # noqa: E402
 
 HIDDEN_POWER = 237  # hoenn's Move::HiddenPower (generic; the env types it)
 

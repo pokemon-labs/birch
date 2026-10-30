@@ -1,5 +1,5 @@
 """The line and update encoders (draft, 2026-10-23), shared by the causal
-net (nn/causal_net.py), which supplies the history and the decision block.
+net (birch/nets/causal_net.py), which supplies the history and the decision block.
 The HistoryNet's own history encoder (run D) was removed 2026-10-30.
 
 The user's (2026-10-23):
@@ -24,14 +24,12 @@ and passed through an MLP; the UpdateEncoder is 2 layers at the trunk's
 width; at most `max_lines` lines per update.
 """
 
-import sys
 from dataclasses import dataclass
 
 import torch
 import torch.nn as nn
 
-sys.path.insert(0, __file__.rsplit("/", 1)[0])
-from move_net import (ABILITY, ABILITY2, ACTOR, BYTE, COLUMNS, HP, ITEM, KIND, MAX_HP, MOVE, MOVE2, NUM, OTHER,
+from birch.nets.move_net import (ABILITY, ABILITY2, ACTOR, BYTE, COLUMNS, HP, ITEM, KIND, MAX_HP, MOVE, MOVE2, NUM, OTHER,
                       REQUEST_FIELDS, SPECIES, STATUS, SUB, SUB2, Config, MoveNet)
 
 SLOTS = 14  # COLUMNS, with HP and MAX_HP as one slot

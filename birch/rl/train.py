@@ -1,17 +1,17 @@
 """Ataraxos self-play training (draft, 2026-10-23) over birch_env.
 
-    ~/oak/.venv/bin/python nn/train.py --run runs/x [--key value ...] TEAM_FILE ...
+    ~/oak/.venv/bin/python -m birch.rl.train --run runs/x [--key value ...] TEAM_FILE ...
 
 The recipe is ~/stratego's pyengine/core/rl.py (docs/ataraxos-context.md):
 clipped PPO, a reverse KL to the data policy, an annealed reverse KL to a
 magnet, terminal rewards, separate lambdas for returns and advantages, the
 advantage filter, one epoch, an EMA of the weights. The differences:
-  - the data's (nn/buffer.py): an iteration plays until `games_per_iter`
+  - the data's (birch/rl/buffer.py): an iteration plays until `games_per_iter`
     games end, and a minibatch is whole trajectories, since a decision's
     input is its player's game so far;
-  - the setup network is Exp3 over the team pool (nn/teams.py; the user's,
+  - the setup network is Exp3 over the team pool (birch/rl/teams.py; the user's,
     2026-10-23), its draws counted as the Nash estimate;
-  - with a pool, the matchup net (nn/matchup.py, for team building later)
+  - with a pool, the matchup net (birch/rl/matchup.py, for team building later)
     trains on each iteration's ended games after the move net's step;
   - a game ended by the turn cap (`max_turns`, 300 turns) goes by
     `at_cap` (the user's, 2026-10-26): "draw" (the default) is the tie the
@@ -26,10 +26,10 @@ advantage filter, one epoch, an EMA of the weights. The differences:
     `games_per_iter` doesn't change how fast they anneal; 0 counts
     iterations as stratego does;
   - evaluation plays both the EMA and the current weights against each
-    anchor (nn/agents.py: "random", "maxdamage" or a checkpoint);
-  - the net is the small causal net (nn/causal_net.py, 2026-10-26; `size`
+    anchor (birch/eval/agents.py: "random", "maxdamage" or a checkpoint);
+  - the net is the small causal net (birch/nets/causal_net.py, 2026-10-26; `size`
     cs, cs2 or cs_tiny): the env adds the bookkeeping state, the actor
-    caches each layer's keys and values (nn/causal_actor.py, CUDA-graphed
+    caches each layer's keys and values (birch/nets/causal_actor.py, CUDA-graphed
     with `graphs`), and the value is W/D/L logits by cross-entropy against
     TD(lambda) over the distribution. The HistoryNet (run D) was removed
     2026-10-30.
@@ -40,9 +40,9 @@ team files can follow as positional arguments. The run directory gets
 config.json, log.jsonl (one line per iteration), ckpt{it}.pt and, with a
 pool, teams{it}.npz (Exp3's log-weights, p and q_avg, the draw counts, the names,
 and every ordered team pair's wins, ties, losses and capped ties so far from
-P1's side, as pair_a, pair_b, pair_wdlc; `nn/pairs.py` prints them).
+P1's side, as pair_a, pair_b, pair_wdlc; `birch/eval/pairs.py` prints them).
 On CUDA, gpu.csv samples nvidia-smi (`--gpu_log` seconds); log.jsonl's
-`time` lines it up with the phases. The diagnostics are nn/metrics.py's.
+`time` lines it up with the phases. The diagnostics are birch/rl/metrics.py's.
 
 `--resume latest` (the run's newest checkpoint) or `--resume PATH` carries on
 from a checkpoint: weights, EMA, optimizer, iteration, Exp3, the draw counts
@@ -64,23 +64,21 @@ import re
 import resource
 import shutil
 import subprocess
-import sys
 import time
 from dataclasses import dataclass, field
 
 import numpy as np
 import torch
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import birch_env  # noqa: E402
-from causal_actor import make_actor  # noqa: E402
-from causal_net import CausalPolicy, DeviceData, learner_forward, make_net  # noqa: E402
-from agents import NetAgent, make_agent, match  # noqa: E402
-from buffer import Buffer, minibatches, returns_and_advantages, split  # noqa: E402
-from policy import CHOICES, SIZES  # noqa: E402
-import metrics  # noqa: E402
-import teams  # noqa: E402
-from matchup import Matchup  # noqa: E402
+from birch._ext import birch_env  # noqa: E402
+from birch.nets.causal_actor import make_actor  # noqa: E402
+from birch.nets.causal_net import CausalPolicy, DeviceData, learner_forward, make_net  # noqa: E402
+from birch.eval.agents import NetAgent, make_agent, match  # noqa: E402
+from birch.rl.buffer import Buffer, minibatches, returns_and_advantages, split  # noqa: E402
+from birch.nets.policy import CHOICES, SIZES  # noqa: E402
+from birch.rl import metrics  # noqa: E402
+from birch.rl import teams  # noqa: E402
+from birch.rl.matchup import Matchup  # noqa: E402
 
 @dataclass
 class Config:
@@ -96,7 +94,7 @@ class Config:
     # dropped before)
     max_turns: int = 300
     at_cap: str = "draw"
-    # Exp3 over the team pool (nn/teams.py): uniform exploration gamma_t =
+    # Exp3 over the team pool (birch/rl/teams.py): uniform exploration gamma_t =
     # max(floor, gamma (1 + rounds / tau)^-decay), rounds two per game, about
     # 0.04 at 16M rounds (a 24 h rental; the user's, 2026-10-25), tau 0 fixed;
     # the step size (0: gamma_t / pool size)
@@ -105,7 +103,7 @@ class Config:
     team_gamma_tau: float = 3e6
     team_gamma_decay: float = 0.5
     team_eta: float = 0.0
-    # the matchup net (nn/matchup.py; the user's, 2026-10-25), with a pool
+    # the matchup net (birch/rl/matchup.py; the user's, 2026-10-25), with a pool
     # only: its size ("" off), then Ataraxos's setup-network recipe
     matchup: str = "default"
     matchup_epochs: int = 5
@@ -149,7 +147,7 @@ class Config:
     # "attack_switch": half on moves, half on switches, uniform within (the
     # default, 2026-10-23); "uniform": uniform over the legal choices
     magnet: str = "attack_switch"
-    # evaluation (nn/agents.py): "random", "maxdamage" or checkpoint paths;
+    # evaluation (birch/eval/agents.py): "random", "maxdamage" or checkpoint paths;
     # every ~15 min and saves every ~30 min at ~125 s an iteration (est.)
     anchors: list = field(default_factory=lambda: ["random", "maxdamage"])
     eval_every: int = 7

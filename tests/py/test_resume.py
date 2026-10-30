@@ -1,6 +1,6 @@
-"""Checks nn/train.py's --resume on a CPU, with a tiny net:
+"""Checks birch/rl/train.py's --resume on a CPU, with a tiny net:
 
-    ~/oak/.venv/bin/python nn/test_resume.py TEAM_FILE ...
+    ~/oak/.venv/bin/python tests/py/test_resume.py TEAM_FILE ...
 
 Runs 2 iterations saving each, then resumes from `latest` for 2 more, and
 checks: the resumed learner starts from the checkpoint's weights, EMA,
@@ -19,8 +19,8 @@ import tempfile
 import numpy as np
 import torch
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import train  # noqa: E402
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+from birch.rl import train  # noqa: E402
 
 
 def main():

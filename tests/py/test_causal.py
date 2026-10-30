@@ -1,7 +1,7 @@
-"""Checks the causal net's path (nn/causal_net.py, nn/causal_actor.py) and
+"""Checks the causal net's path (birch/nets/causal_net.py, birch/nets/causal_actor.py) and
 the env's bookkeeping state, in float32:
 
-    ~/oak/.venv/bin/python nn/test_causal.py [--device cuda] [--games N] [TEAM_FILE ...]
+    ~/oak/.venv/bin/python tests/py/test_causal.py [--device cuda] [--games N] [TEAM_FILE ...]
 
 - the state (src/state_tokens.hpp): the foe's active is its slot 1, ours
   is the request's, boosts within -6..6, nothing seen that doesn't exist;
@@ -13,7 +13,7 @@ the env's bookkeeping state, in float32:
   with trajectories truncated (at_cap "bootstrap");
 - the gradients accumulated over micro-batches (train.split) match one
   pass's, and the magnets are distributions over the legal choices (both
-  from the HistoryNet's nn/test_train.py, removed 2026-10-30);
+  from the HistoryNet's tests/py/test_train.py, removed 2026-10-30);
 - on CUDA, the graphed actor (fixed shapes, padding rows) gives the eager
   actor's log-probs and values;
 - one training iteration runs and its losses are finite.
@@ -26,13 +26,13 @@ import sys
 import numpy as np
 import torch
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import birch_env  # noqa: E402
-from buffer import Buffer, returns_and_advantages  # noqa: E402
-from causal_actor import CausalActor  # noqa: E402
-import causal_net as cn  # noqa: E402
-from policy import CHOICES, SIZES  # noqa: E402
-import train  # noqa: E402
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+from birch._ext import birch_env  # noqa: E402
+from birch.rl.buffer import Buffer, returns_and_advantages  # noqa: E402
+from birch.nets.causal_actor import CausalActor  # noqa: E402
+from birch.nets import causal_net as cn  # noqa: E402
+from birch.nets.policy import CHOICES, SIZES  # noqa: E402
+from birch.rl import train  # noqa: E402
 
 
 def check_state(teams, seed):

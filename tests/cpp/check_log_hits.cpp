@@ -28,7 +28,7 @@
 //   after -end|move: Future Sight, possibly into a Substitute.
 // - A crash is hits[1], and its crit isn't shown.
 //
-//   g++ -std=c++20 -O2 -I ~/hoenn/src -I src -I tools tools/check_log_hits.cpp
+//   g++ -std=c++20 -O2 -I ~/hoenn/src -I src -I tests/cpp tests/cpp/check_log_hits.cpp
 //   ./a.out [games [seed [teams dir]]]
 
 #include <algorithm>

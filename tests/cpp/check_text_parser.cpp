@@ -6,7 +6,7 @@
 // nicknames numbered as the view numbers them). The views are what the
 // ladder's text gives.
 //
-// Random self-play on truly random teams (tools/random_team.hpp), random
+// Random self-play on truly random teams (src/random_team.hpp), random
 // choices. Nicknames are the species' names, made distinct within a side
 // (repeats get " 2", " 3", ...), since the text names Pokémon by nickname.
 // A mismatch is counted by the first differing message's kind and printed
@@ -17,7 +17,7 @@
 // Power's move ID ("Hidden Power" parses as Move::HiddenPower). See
 // CLAUDE.md, "The status byte".
 //
-//   g++ -std=c++20 -O2 -I ~/hoenn/src -I src -I tools tools/check_text_parser.cpp
+//   g++ -std=c++20 -O2 -I ~/hoenn/src -I src -I tests/cpp tests/cpp/check_text_parser.cpp
 //   ./a.out [games [seed]]
 
 #include <cstdio>

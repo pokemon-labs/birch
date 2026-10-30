@@ -1,10 +1,10 @@
 // Python binding for src/client.hpp's Client (draft, 2026-10-26): one
-// Showdown battle as one player sees it, for nn/showdown.py. Build as
-// birch_env (nn/birch_env.cpp):
+// Showdown battle as one player sees it, for birch/play/showdown.py. Build as
+// birch_env (birch/_ext/birch_env.cpp):
 //
 //   g++-14 -std=c++20 -O2 -shared -fPIC $(python3 -m pybind11 --includes) \
-//     -I ~/hoenn/src -I src -I tools nn/birch_client.cpp \
-//     -o nn/birch_client$(python3-config --extension-suffix)
+//     -I ~/hoenn/src -I src birch/_ext/birch_client.cpp \
+//     -o birch/_ext/birch_client$(python3-config --extension-suffix)
 //
 // Client():
 //   feed(message): one message of the battle room, its ">room" line removed,

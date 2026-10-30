@@ -1,17 +1,17 @@
 """Agents and matches (2026-10-25): anything that picks from what a Showdown
 player sees.
 
-An agent gets the env's decisions (`act(obs)`, obs as nn/birch_env.cpp
+An agent gets the env's decisions (`act(obs)`, obs as birch/_ext/birch_env.cpp
 gives it, or a subset of one: battle, game, player, tokens, offsets,
 request, choices, n) and returns one pick per decision, an index into its
 choices. That is the net's whole input: its view of the log as tokens and
 the request, which src/client.hpp gives on Showdown exactly as the env does
-in training (tools/check_client.cpp). So every agent here reads only what a
+in training (tests/cpp/check_client.cpp). So every agent here reads only what a
 Showdown player can, and the same agent can play the ladder once a driver
 feeds it the Client's output.
 
 - NetAgent: a CausalPolicy, through the causal actor's key/value cache
-  (nn/causal_actor.py).
+  (birch/nets/causal_actor.py).
 - RandomAgent: uniform over the legal choices.
 - MaxDamage: the move with the highest expected damage score against the
   foe's active Pokémon, from the request and the log alone (below).
@@ -22,16 +22,14 @@ counts. `make_agent(name, ...)` turns an anchor name into an agent:
 "random", "maxdamage", or a checkpoint path.
 """
 
-import sys
 
 import numpy as np
 import torch
 
-sys.path.insert(0, __file__.rsplit("/", 1)[0])
-import birch_env  # noqa: E402
-from causal_actor import make_actor  # noqa: E402
-from causal_net import make_net  # noqa: E402
-from policy import SIZES  # noqa: E402
+from birch._ext import birch_env  # noqa: E402
+from birch.nets.causal_actor import make_actor  # noqa: E402
+from birch.nets.causal_net import make_net  # noqa: E402
+from birch.nets.policy import SIZES  # noqa: E402
 
 # request field layout (src/tokens.hpp's encode)
 HEADER, ACTIVE_MOVE, SIDE = 9, 4, 23

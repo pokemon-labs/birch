@@ -1,6 +1,6 @@
-"""Checks the team draws (src/env.hpp) and Exp3 (nn/teams.py):
+"""Checks the team draws (src/env.hpp) and Exp3 (birch/rl/teams.py):
 
-    ~/oak/.venv/bin/python nn/test_teams.py TEAM_FILE ...
+    ~/oak/.venv/bin/python tests/py/test_teams.py TEAM_FILE ...
 
 - the env's draws follow the weights it's given: each End's probabilities
   are the weights' at its draw, the draw counts are 2 per game started, and
@@ -19,9 +19,9 @@ import sys
 
 import numpy as np
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import birch_env  # noqa: E402
-from teams import Exp3  # noqa: E402
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+from birch._ext import birch_env  # noqa: E402
+from birch.rl.teams import Exp3  # noqa: E402
 
 
 def env_draws(files, battles=512, steps=400, seed=1):

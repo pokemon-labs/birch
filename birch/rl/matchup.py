@@ -1,6 +1,6 @@
 """The matchup net (draft, 2026-10-25): P(team A beats team B) for team
 building later (the user's). Exp3 stays the run's setup network
-(nn/teams.py); this net trains on the same games and feeds nothing back yet.
+(birch/rl/teams.py); this net trains on the same games and feeds nothing back yet.
 
     M(A, B) = g(A, B) - g(B, A),   P(A beats B) = sigmoid(M(A, B)),
 
@@ -29,7 +29,6 @@ the games that ended in the iteration, no window; 5 epochs in batches of
 iteration; from iteration 0.
 """
 
-import sys
 from dataclasses import dataclass
 
 import numpy as np
@@ -37,9 +36,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-sys.path.insert(0, __file__.rsplit("/", 1)[0])
-from history_net import encoder  # noqa: E402
-from move_net import ABILITIES_N, ITEMS_N, MOVES_N, SPECIES_N  # noqa: E402
+from birch.nets.history_net import encoder  # noqa: E402
+from birch.nets.move_net import ABILITIES_N, ITEMS_N, MOVES_N, SPECIES_N  # noqa: E402
 
 # src/env.hpp's SetField
 SPECIES, MOVES, ITEM, ABILITY, NATURE, LEVEL, GENDER, HAPPINESS, IVS, EVS, STATS = 0, 1, 5, 6, 7, 8, 9, 10, 11, 17, 23

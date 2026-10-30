@@ -4,7 +4,7 @@ ask): logs in, accepts every gen3ou challenge (or one user's, with
 formats, and plays each battle; several at once. With `--schedule` it
 challenges one user instead (below).
 
-    python nn/showdown.py --ckpt runs/cs2b/ckpt2900.pt --teams pool.tsv \
+    python -m birch.play.showdown --ckpt runs/cs2b/ckpt2900.pt --teams pool.tsv \
         --login login.txt [--games-dir games]
 
 `--teams` has a line per team, its name, a tab, and the packed team.
@@ -44,11 +44,11 @@ with "/choose default".
 
 Each battle's raw room text goes to GAMES_DIR/ROOM.log and its decisions
 (choices, probabilities, value) to GAMES_DIR/ROOM.jsonl, to replay failures
-through tools/check_client.
+through tests/cpp/check_client.
 
 Control (2026-10-26, the user's ask): with `--control-port`, a local TCP
 port (127.0.0.1 only) through which a harness watches and steers the bot,
-JSON lines both ways; nn/botctl.py is its CLI. A connection that sends
+JSON lines both ways; birch/play/botctl.py is its CLI. A connection that sends
 {"cmd": "events"} gets every event from then on (the decisions still
 pending first); any other command gets one reply, {"ok": ...}.
 
@@ -93,7 +93,6 @@ import asyncio
 import json
 import os
 import re
-import sys
 import time
 import traceback
 import urllib.parse
@@ -103,10 +102,9 @@ import numpy as np
 import torch
 import websockets
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import birch_client  # noqa: E402
-from causal_actor import make_actor  # noqa: E402
-from agents import load_policy  # noqa: E402
+from birch._ext import birch_client  # noqa: E402
+from birch.nets.causal_actor import make_actor  # noqa: E402
+from birch.eval.agents import load_policy  # noqa: E402
 
 SERVER = "wss://sim3.psim.us/showdown/websocket"
 LOGIN = "https://play.pokemonshowdown.com/api/login"

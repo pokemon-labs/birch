@@ -1,7 +1,7 @@
 // The C++ validator against Showdown's verdicts: reads the cases
 // fuzz_validator.cjs writes (gen 3 OU) and reports every disagreement.
 //
-//   node tools/fuzz_validator.cjs 20000 2000 1 > cases.txt
+//   node tests/cpp/fuzz_validator.cjs 20000 2000 1 > cases.txt
 //   check_validator cases.txt
 #include "model/validator.hpp"
 

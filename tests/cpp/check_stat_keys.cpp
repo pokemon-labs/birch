@@ -124,7 +124,7 @@ const char* stat_name(StatId s) {
 
 // The hit the move makes in battle b: Weather Ball's type and power follow
 // the effective weather, which an ability can change (hoenn's
-// tools/check_damage.cpp, resolve).
+// tests/cpp/check_damage.cpp, resolve).
 Hit resolve(const Battle& b, Hit h) {
   if (get(h.move).effect != hoenn::Effect::WeatherBall) return h;
   switch (detail::effective_weather(b)) {

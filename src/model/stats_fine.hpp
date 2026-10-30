@@ -118,7 +118,7 @@ constexpr Effect effect(hoenn::Nature n, StatId s) {
 // and Minus look at every active Pokémon in gen 3 (Showdown's gen3 mod), so
 // the defender's acts on the attacker's SpA: SpD too. Flash Fire acts
 // through a public volatile, so it's not here. Checked by
-// tools/check_stat_keys.cpp.
+// tests/cpp/check_stat_keys.cpp.
 constexpr hoenn::Ability ability_class(StatId s, hoenn::Ability a) {
   using enum hoenn::Ability;
   if (s != StatId::HP && (a == CloudNine || a == AirLock)) return a;

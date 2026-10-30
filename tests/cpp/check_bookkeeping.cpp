@@ -33,13 +33,13 @@
 //     battle that ends mid-residuals may leave them stepped early
 //     (bookkeeping.hpp's header).
 //
-// Random self-play on truly random teams (tools/random_team.hpp), random
+// Random self-play on truly random teams (src/random_team.hpp), random
 // choices. A mismatch is counted per stream and field, with the first
 // game, update and turn it happened on; set ONLY to a field's name to print
 // the first few of its mismatches with both values, and DUMP to a game's
 // number to print its omniscient log, update by update.
 //
-//   g++ -std=c++20 -O2 -I ~/hoenn/src -I src -I tools tools/check_bookkeeping.cpp
+//   g++ -std=c++20 -O2 -I ~/hoenn/src -I src -I tests/cpp tests/cpp/check_bookkeeping.cpp
 //   ./a.out [games [seed]]
 
 #include <cstdio>

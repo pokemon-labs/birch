@@ -1,6 +1,6 @@
-"""Checks nn/metrics.py on hand-built data (2026-10-25):
+"""Checks birch/rl/metrics.py on hand-built data (2026-10-25):
 
-    ~/oak/.venv/bin/python nn/test_metrics.py
+    ~/oak/.venv/bin/python tests/py/test_metrics.py
 
 - explained variance: 1 for a perfect predictor, 0 for the mean, negative
   for worse;
@@ -17,9 +17,9 @@ import sys
 
 import numpy as np
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from buffer import Data  # noqa: E402
-import metrics  # noqa: E402
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+from birch.rl.buffer import Data  # noqa: E402
+from birch.rl import metrics  # noqa: E402
 
 CHOICES = 9
 

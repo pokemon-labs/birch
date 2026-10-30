@@ -12,7 +12,7 @@
 //
 // Pokémon are named by `names` (format::Names), held by reference, so on the
 // ladder the caller fills in the other side's nicknames as they appear
-// (tools/check_text_parser.cpp does it from the view's numbers).
+// (tests/cpp/check_text_parser.cpp does it from the view's numbers).
 //
 // What the text doesn't carry is rebuilt where the parser can know it:
 //

@@ -2,9 +2,9 @@
 # Pulls the box's runs/ to the laptop every 15 minutes (2026-10-23). From
 # the laptop, in birch; leave it running (and the laptop awake):
 #
-#   nn/box/sync.sh root@HOST PORT [DEST]     # DEST default runs/box
+#   box/sync.sh root@HOST PORT [DEST]     # DEST default runs/box
 #
-# Checkpoints are written to .tmp and renamed (nn/train.py), and .tmp files
+# Checkpoints are written to .tmp and renamed (birch/rl/train.py), and .tmp files
 # are skipped, so a pull never holds half a checkpoint. Nothing is deleted
 # on either side. EVERY=seconds changes the period; ONCE=1 pulls once.
 set -uo pipefail

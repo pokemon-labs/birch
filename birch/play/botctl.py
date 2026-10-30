@@ -1,18 +1,18 @@
-"""The control port's CLI (2026-10-26): watches and steers nn/showdown.py
+"""The control port's CLI (2026-10-26): watches and steers birch/play/showdown.py
 run with `--control-port`. Run it on the bot's machine; the port listens on
 127.0.0.1 only. Each command prints the bot's JSON reply and exits nonzero
 when it says ok false.
 
-    python nn/botctl.py events [--room R] [--type decision,chat] [--count N]
-    python nn/botctl.py state
-    python nn/botctl.py choose ROOM I [--rqid Q]
-    python nn/botctl.py auto ROOM [--temperature T] [--greedy] [--top-k K] [--ban 0,3] [--min-prob P]
-    python nn/botctl.py raw ROOM "/choose move 2"
-    python nn/botctl.py mode [ROOM] propose
-    python nn/botctl.py say ROOM TEXT...
-    python nn/botctl.py pm USER TEXT...
-    python nn/botctl.py accept USER | reject USER | forfeit ROOM | timer ROOM on|off
-    python nn/botctl.py schedule [--game N] [--pause | --resume]
+    python -m birch.play.botctl events [--room R] [--type decision,chat] [--count N]
+    python -m birch.play.botctl state
+    python -m birch.play.botctl choose ROOM I [--rqid Q]
+    python -m birch.play.botctl auto ROOM [--temperature T] [--greedy] [--top-k K] [--ban 0,3] [--min-prob P]
+    python -m birch.play.botctl raw ROOM "/choose move 2"
+    python -m birch.play.botctl mode [ROOM] propose
+    python -m birch.play.botctl say ROOM TEXT...
+    python -m birch.play.botctl pm USER TEXT...
+    python -m birch.play.botctl accept USER | reject USER | forfeit ROOM | timer ROOM on|off
+    python -m birch.play.botctl schedule [--game N] [--pause | --resume]
 
 `events` prints one JSON line per event (decisions still pending first),
 filtered by room and type, and exits after `--count` of them (0: never), so

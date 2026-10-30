@@ -28,6 +28,6 @@ jobs:
           repository: pokemon-labs/hoenn
           ref: ${{ env.HOENN_COMMIT }}
           path: hoenn
-      - run: $CXX -std=c++20 -O2 -I hoenn/src -I src -I tools tools/check_text_parser.cpp -o check_text_parser
+      - run: $CXX -std=c++20 -O2 -I hoenn/src -I src -I tests/cpp tests/cpp/check_text_parser.cpp -o check_text_parser
       # 20,000 games, three streams each: about a minute.
       - run: ./check_text_parser 20000 1

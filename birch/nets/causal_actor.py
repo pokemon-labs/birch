@@ -1,4 +1,4 @@
-"""Acting with the causal net (nn/causal_net.py, 2026-10-26): each layer's
+"""Acting with the causal net (birch/nets/causal_net.py, 2026-10-26): each layer's
 keys and values per (battle, player), a ring of the last window - 1
 positions, so a decision runs its new update and one position of history.
 
@@ -12,14 +12,12 @@ A game's cache mixes the weights of the moments it was written; the learner
 recomputes everything.
 """
 
-import sys
 
 import numpy as np
 import torch
 
-sys.path.insert(0, __file__.rsplit("/", 1)[0])
-from causal_net import CausalPolicy, summarize_grouped  # noqa: E402
-from policy import CHOICES, pad_chunks  # noqa: E402
+from birch.nets.causal_net import CausalPolicy, summarize_grouped  # noqa: E402
+from birch.nets.policy import CHOICES, pad_chunks  # noqa: E402
 
 
 class CausalActor:

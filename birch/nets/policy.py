@@ -1,5 +1,5 @@
 """The policy's shared pieces (draft, 2026-10-23): Policy, the HistoryNet's
-encoders plus the choice embedding that nn/causal_net.py's decision block
+encoders plus the choice embedding that birch/nets/causal_net.py's decision block
 keys its choices with, and the size registry (filled by causal_net).
 
 A decision's choices are hoenn Choice bytes (type in bits 0-1, slot above),
@@ -12,16 +12,14 @@ up to 9, in the env's order. The logit of choice c is q . k_c / sqrt(d):
     move(0) (Struggle, the only move(0) that reaches the net).
 """
 
-import sys
 from dataclasses import dataclass
 
 import numpy as np
 import torch
 import torch.nn as nn
 
-sys.path.insert(0, __file__.rsplit("/", 1)[0])
-from history_net import HistoryConfig, HistoryNet  # noqa: E402
-from move_net import ACTIVE_MOVES  # noqa: E402
+from birch.nets.history_net import HistoryConfig, HistoryNet  # noqa: E402
+from birch.nets.move_net import ACTIVE_MOVES  # noqa: E402
 
 CHOICES = 9  # hoenn's MAX_CHOICES
 
@@ -31,7 +29,7 @@ class PolicyConfig(HistoryConfig):
     pass
 
 
-SIZES = {}  # nn/causal_net.py's: "cs", "cs2", "cs_tiny"
+SIZES = {}  # birch/nets/causal_net.py's: "cs", "cs2", "cs_tiny"
 
 
 def targets(choices: torch.Tensor) -> torch.Tensor:

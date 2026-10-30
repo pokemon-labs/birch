@@ -1,7 +1,7 @@
 """Win/draw/loss per team and per team pair from a run's teams{it}.npz
 (2026-10-26).
 
-    python nn/pairs.py runs/x/teams100.npz [--pairs N] [--matrix]
+    python -m birch.eval.pairs runs/x/teams100.npz [--pairs N] [--matrix]
 
 Both seats are combined: a pair's record is from the first team's side, over
 the games it played as P1 and as P2. A tie by max_turns counts as a draw

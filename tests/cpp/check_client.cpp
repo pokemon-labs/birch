@@ -15,7 +15,7 @@
 //
 // The JSON writer is this file's reading of Showdown, so the reader is
 // checked against it here and against Showdown itself only on a server
-// (nn/showdown.py).
+// (birch/play/showdown.py).
 //
 // Usage: check_client [GAMES] [SEED]
 

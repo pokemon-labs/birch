@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Sets up a box for training and checks it (2026-10-23). Run from birch
-# (nn/box/push.sh does): builds birch_env against $HOENN, installs what's
+# (box/push.sh does): builds birch_env against $HOENN, installs what's
 # missing, records the GPU, and runs the tests. Writes everything it prints
 # to runs/setup.log too.
 #
@@ -54,7 +54,7 @@ $PY -c "import torch, numpy, sys; print('==', sys.version.split()[0], 'torch', t
 echo "== building birch_env with $CXX"
 suffix=$($PY -c "import sysconfig; print(sysconfig.get_config_var('EXT_SUFFIX'))")
 $CXX -std=c++20 -O2 -fopenmp -shared -fPIC $($PY -m pybind11 --includes) \
-  -I "$HOENN/src" -I src -I tools nn/birch_env.cpp -o "nn/birch_env$suffix"
+  -I "$HOENN/src" -I src birch/_ext/birch_env.cpp -o "birch/_ext/birch_env$suffix"
 
 device=cpu
 if $PY -c "import torch, sys; sys.exit(not torch.cuda.is_available())"; then
@@ -67,9 +67,9 @@ echo "== $(nproc) CPUs, $(free -g | awk '/Mem:/ {print $2}') GB RAM, $(df -h . |
 
 teams=$HOENN/teams/ou/sample-teams.txt
 echo "== tests"
-$PY nn/test_env.py --battles 256 "$teams"
-$PY nn/test_teams.py
-$PY nn/test_metrics.py
-$PY nn/test_causal.py --device $device "$teams"
-$PY nn/test_resume.py "$teams"
+$PY tests/py/test_env.py --battles 256 "$teams"
+$PY tests/py/test_teams.py
+$PY tests/py/test_metrics.py
+$PY tests/py/test_causal.py --device $device "$teams"
+$PY tests/py/test_resume.py "$teams"
 echo "== setup ok ($device)"

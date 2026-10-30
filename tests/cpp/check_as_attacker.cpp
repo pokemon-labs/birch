@@ -5,7 +5,7 @@
 // is checked.
 //
 // Every rolled hit is fed, each in the battle as it was at its roll
-// (tools/hits.hpp), except confusion self-hits, called moves, hits into a
+// (tests/cpp/hits.hpp), except confusion self-hits, called moves, hits into a
 // Substitute and moves that aren't table power. The HP lost is from the
 // log's exact |-damage| line.
 //
@@ -16,7 +16,7 @@
 // - the stat under the true ability and item: the values its three nature
 //   effects' keys allow, as a share of the values before any hit.
 //
-//   g++ -std=c++20 -O2 -I ~/hoenn/src -I src -I tools tools/check_as_attacker.cpp
+//   g++ -std=c++20 -O2 -I ~/hoenn/src -I src -I tests/cpp tests/cpp/check_as_attacker.cpp
 //   ./a.out [games [seed [teams dir]]]
 
 #include <algorithm>

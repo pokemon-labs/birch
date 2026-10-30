@@ -12,7 +12,7 @@
 // Under the true world the two models narrow alike: each key is narrowed on
 // its own, and the true world's keys hold no banned item.
 //
-//   g++ -std=c++20 -O2 -I ~/hoenn/src -I src -I tools tools/ban_resolution.cpp
+//   g++ -std=c++20 -O2 -I ~/hoenn/src -I src -I tests/cpp experiments/ban_resolution.cpp
 //   ./a.out [games [seed [teams dir]]]
 
 #include <algorithm>

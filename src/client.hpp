@@ -1,9 +1,9 @@
 // One Showdown battle as one player sees it (draft, 2026-10-25): the battle
 // room's text and the |request| JSON in, the network's input out. That is
 // the same tokens, request fields and choices BattleData gives that player
-// in training (battle_data.hpp), checked by tools/check_client.cpp.
+// in training (battle_data.hpp), checked by tests/cpp/check_client.cpp.
 //
-// The driver (nn/showdown.py) hands over each message of the battle room,
+// The driver (birch/play/showdown.py) hands over each message of the battle room,
 // its ">room" header line removed (`feed`), and each request (`request`).
 // Showdown sends each update's log in one message and then the requests
 // (sim/battle.ts sendUpdates; server/room-battle.ts forwards them in order),

@@ -4,7 +4,7 @@
 // of legality: egg, event and level-gated moves, event IVs and EVs, odd
 // levels, genders and abilities.
 //
-//   node tools/fuzz_validator.cjs SETS TEAMS SEED [--showdown PATH] > cases.txt
+//   node tests/cpp/fuzz_validator.cjs SETS TEAMS SEED [--showdown PATH] > cases.txt
 //
 // Each line: "set" or "team", then per set the hoenn enum values
 // species ability item nature level gender shiny ivs[6] evs[6] moves[4]

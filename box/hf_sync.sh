@@ -4,7 +4,7 @@
 # not by time; every 25 minutes filled the 100 GB private limit). On the box,
 # in birch, after `hf auth login`; leave it running (nohup or tmux):
 #
-#   nn/box/hf_sync.sh opencover/birch-runs
+#   box/hf_sync.sh opencover/birch-runs
 #
 # Each new runs/RUN/ckptN.pt with N % 500 == 0 goes up with its teamsN.npz and
 # the run's logs (*.jsonl, *.json, *.csv). Checkpoints are written as .tmp and

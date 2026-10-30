@@ -7,7 +7,7 @@
 // is checked.
 //
 // Every rolled hit is fed, each in the battle as it was at its roll
-// (tools/hits.hpp), except confusion self-hits, called moves, hits into a
+// (tests/cpp/hits.hpp), except confusion self-hits, called moves, hits into a
 // Substitute, moves that aren't table power, and moves whose lines mention
 // Endure or Focus Band. The percentages are the log's (the line after each
 // exact |-damage|p2a line, which is what P1 sees). The chain restarts
@@ -20,7 +20,7 @@
 // and item, as a share of the values before any hit; and log2 of the t
 // vectors left under the true world (about 39.2 untouched).
 //
-//   g++ -std=c++20 -O2 -I ~/hoenn/src -I src -I tools tools/check_as_defender.cpp
+//   g++ -std=c++20 -O2 -I ~/hoenn/src -I src -I tests/cpp tests/cpp/check_as_defender.cpp
 //   ./a.out [games [seed [teams dir]]]
 
 #include <algorithm>

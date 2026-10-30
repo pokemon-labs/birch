@@ -1,6 +1,6 @@
 """Checks birch_env.SelfPlay (src/env.hpp) under a random policy, and times it.
 
-    ~/oak/.venv/bin/python nn/test_env.py [--battles N] [--steps N] [--seed N]
+    ~/oak/.venv/bin/python tests/py/test_env.py [--battles N] [--steps N] [--seed N]
         [--max-turns N] [TEAM_FILE ...]
 
 With no team files the teams are truly random.
@@ -15,13 +15,14 @@ With no team files the teams are truly random.
 """
 
 import argparse
+import os
 import sys
 import time
 
 import numpy as np
 
-sys.path.insert(0, __import__("os").path.dirname(__file__))
-import birch_env  # noqa: E402
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+from birch._ext import birch_env  # noqa: E402
 
 
 def play(env, steps, seed):
