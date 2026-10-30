@@ -22,8 +22,7 @@ over them. (Following Showdown is not an open choice.)
 ## The goal
 
 Train a Gen III singles agent for Pokémon Showdown with policy
-gradient (actor-critic, PPO-style, regularized as **Ataraxos**:
-`docs/RL.md`, "Training") on hoenn self-play, then play it with
+gradient on hoenn self-play, then play it with
 test-time search: a **belief net** samples **determinizations** (hoenn
 `Battle` + `Durations`) consistent with what the player has seen, and
 **rollouts** in those worlds pick the move.
@@ -473,27 +472,6 @@ Python (the user's).
   [--weights_b net]` (the user runs those; no scheduled round robin).
   Cross-play between parameter-search runs comes later (the user's plan).
 
-## Showdown bot (2026-10-25 and 10-26, draft)
-
-- `src/client.hpp` (bound as `nn/birch_client.cpp`) turns a battle room's
-  text and requests into the tokens, request and choices the env gives,
-  with the choices from the request alone; `tools/check_client.cpp`
-  checks it against the env.
-- `nn/showdown.py`: logs in, accepts every gen3ou challenge (or one
-  user's, `--accept-from`) with a random team from a packed pool, several
-  battles at once, and plays a checkpoint's EMA policy sampled at
-  temperature 1 on the CPU. It doesn't challenge: Showdown refuses
-  challenges from a new account on a datacenter address. A request is
-  answered SETTLE seconds after it arrives, since the live order of log
-  and requests is unchecked; if the client can't read a battle, the rest
-  is `/choose default`. Raw room text and decisions go to
-  `GAMES_DIR/ROOM.{log,jsonl}` for replay through `check_client`.
-- Control port (`--control-port`, 127.0.0.1): JSON lines for a harness to
-  watch decisions and chat and to steer (`auto`, `propose` with a
-  deadline, `manual`); `nn/botctl.py` is its CLI.
-- Known gap: `|-activate|...|move: Struggle` isn't parsed (1 of 30
-  replayed games).
-
 ## Search
 
 - **Ataraxos**: many sampled worlds, a short rollout per (choice, world),
@@ -668,51 +646,6 @@ guides (rules for the divergences from the top; stats last). The old
 recoil, Seismic Toss, ...) fed into `as_defender`'s chain, (HP, Def, SpD)
 cells so physical and special hits share the carry, Speed from move
 order.
-
-## Prior work
-
-- **Ataraxos** (Sokota et al., arXiv 2511.07312): Stratego. Regularized
-  self-play (reverse KL to a magnet), a belief net trained afterwards, and
-  test-time search by rollouts in sampled worlds. The template for phases
-  1 and 3 of `docs/RL.md`.
-- **Metamon** (Grigsby et al., 2025, "Human-level competitive Pokémon via
-  scalable offline RL with transformers"): Showdown gens 1-4, offline RL
-  from replays, no search. It parses the log into a per-turn observation
-  (roughly the bot's team, the foe's active Pokémon and the choices) under
-  a sequence model over turns. From memory; check the paper before citing
-  details.
-- **oak / safari** (Gen 1, `~/oak`, safari's `client.py`): a tracker over
-  Showdown text into an `oak.Battle`, determinized by writing sampled sets
-  into it, then search. Fine for Gen 1, where almost nothing is hidden. In
-  Gen 3 a template `Battle` can hold only the public state; the hidden
-  sets need the observation fields (the user's, 2026-10-20 and 10-22).
-
-## Archive
-
-The pre-restart work is the local branch `feasible-spreads-doc`
-(`git archive feasible-spreads-doc | tar -x -C <scratch dir>`; its notes:
-`git show feasible-spreads-doc:CLAUDE.md`, reference sections copied to
-`docs/tracker_notes.md`). Migrated and done 2026-10-22. Left there on
-purpose: `parsed_battle.hpp` and `check_parsed_battle`, a one-player
-template superseded by "The model", whose switch, Baton Pass and PP rules
-(Pressure, called moves, Mimic, Sketch, Transform, Spite, Leppa, Grudge)
-are worth reading when the public-state tracker gets there;
-`stat_features.hpp` (features get redesigned); `docs/feasible_spreads/`;
-the old decisions on IVs 0 or 31, product keys, and bounding as if no
-silent item were held.
-
-## Decided
-
-Decisions in the sections above carry their dates. The rest:
-
-- Kept from the old branch: the tracker reads hoenn's binary log through
-  `view.hpp`, and Showdown text is parsed into the same bytes; C++
-  headers; PP as an interval per slot; sleep as attempts while Early Bird
-  is possible.
-- Formats (the user's, 2026-10-21): every gen 3 singles format Showdown
-  has, each setting its banlist; OU, UU, Ubers, RU and NU first; the user
-  supplies the bans. OU's Baton Pass Clause correlates a side's Pokémon
-  and comes later. Hackmons and Custom: every set legal, no clauses.
 
 ## Open choices
 
