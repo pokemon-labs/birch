@@ -14,11 +14,11 @@ Move nn/ tests into main tests dir. Rename tools/ to tests/ ?
 
 ~~Needs cmake build system~~
 
-use latest hoenn commit not pinned for tests that pull
+~~use latest hoenn commit not pinned for tests that pull~~
 
 ~~No 'using namespace'. First add hoenn:: back to everything then later user will review if its excessive~~
 
-Update CI with new tests
+~~Update CI with new tests~~
 
 Renames
     - BattleData to ServerBattle?

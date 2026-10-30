@@ -606,9 +606,11 @@ run's logs; the laptop gets results from there, `hf download`, not by rsync):
   history). bf16 against fp32 log-prob gap: 1.3e-2.
 - The bot plays on Showdown as "birch's brew" with D ckpt2275's EMA.
 
-CI (`.github/workflows/test.yml`): `check_text_parser`, 20,000 games,
-against pokemon-labs/hoenn at `HOENN_COMMIT` (5bdac90). Bump the pin
-after the checkers pass against a newer hoenn.
+CI (`.github/workflows/test.yml`), against pokemon-labs/hoenn's latest
+main (the user's, 2026-10-30; no pin): every checker but `check_validator`
+at a fixed seed (the experiments built, not run); `check_validator` on
+`fuzz_validator.cjs` cases from Showdown at hoenn's pin
+(`tools/criteria.toml`); the Python tests on a CPU.
 
 Next for training (open): the learner is still bound by the CPU issuing
 kernels; either fewer, bigger passes (free the actor's 7.2 GB of

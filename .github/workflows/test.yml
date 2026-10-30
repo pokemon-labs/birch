@@ -1,6 +1,8 @@
-# The gating workflow: builds the checkers against hoenn at a pinned commit
-# and runs them at a fixed seed. Bump HOENN_COMMIT when hoenn's protocol or
-# format changes, after the checkers pass locally against the new commit.
+# The gating workflow, against hoenn's latest main: builds every checker,
+# experiment and binding with CMake and runs the checkers at fixed seeds, the
+# validator against Showdown at hoenn's pin, and the Python tests on a CPU.
+# hoenn is checked out at ~/hoenn (CMake's HOENN_DIR and the checkers' team
+# directory default there).
 name: test
 
 on:
@@ -15,10 +17,34 @@ concurrency:
 
 env:
   CXX: g++-14
-  HOENN_COMMIT: 5bdac90ba51b0fc322db187ffb7ab567fc7dbd71
 
 jobs:
-  text_parser:
+  checkers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: pokemon-labs/hoenn
+          path: hoenn
+      - run: ln -s "$GITHUB_WORKSPACE/hoenn" ~/hoenn
+      # Every program in tests/cpp/ and experiments/ (the experiments are
+      # built, not run).
+      - run: cmake -S . -B build -DCMAKE_CXX_COMPILER=$CXX && cmake --build build -j 4
+      - run: build/check_text_parser 20000 1
+      - run: build/check_client 2000 1
+      - run: build/check_bookkeeping 2000 1
+      - run: build/check_log_hits 2000 1
+      - run: build/check_as_attacker 1000 1
+      - run: build/check_as_defender 300 1
+      - run: build/check_stat_keys 100000 1
+      - run: build/check_stats_fine
+      - run: build/check_spread_sampler
+      - run: build/check_obs
+      - run: build/check_move_obs ~/hoenn/teams/ou/*.txt
+
+  validator:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -26,8 +52,49 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: pokemon-labs/hoenn
-          ref: ${{ env.HOENN_COMMIT }}
           path: hoenn
-      - run: $CXX -std=c++20 -O2 -I hoenn/src -I src -I tests/cpp tests/cpp/check_text_parser.cpp -o check_text_parser
-      # 20,000 games, three streams each: about a minute.
-      - run: ./check_text_parser 20000 1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # The Showdown hoenn's tests pin.
+      - id: pin
+        run: echo "commit=$(python3 -c 'import tomllib; print(tomllib.load(open("hoenn/tools/criteria.toml", "rb"))["showdown"]["commit"])')" >> "$GITHUB_OUTPUT"
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: showdown
+          key: showdown-${{ steps.pin.outputs.commit }}-node22
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          git init -q showdown
+          git -C showdown fetch -q --depth 1 https://github.com/smogon/pokemon-showdown.git ${{ steps.pin.outputs.commit }}
+          git -C showdown checkout -q FETCH_HEAD
+          cd showdown && npm ci --no-audit --no-fund && node build
+      - run: $CXX -std=c++20 -O2 -I hoenn/src -I src tests/cpp/check_validator.cpp -o check_validator
+      - run: node tests/cpp/fuzz_validator.cjs 20000 2000 1 --showdown showdown > cases.txt
+      - run: ./check_validator cases.txt
+
+  python:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: pokemon-labs/hoenn
+          path: hoenn
+      - run: ln -s "$GITHUB_WORKSPACE/hoenn" ~/hoenn
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install numpy pybind11 torch --extra-index-url https://download.pytorch.org/whl/cpu
+      - run: |
+          cmake -S . -B build -DCMAKE_CXX_COMPILER=$CXX -DPython_EXECUTABLE=$(which python)
+          cmake --build build -j 4 --target birch_env birch_client
+      - run: python tests/py/test_metrics.py
+      - run: python tests/py/test_teams.py
+      - run: python tests/py/test_env.py
+      - run: python tests/py/test_agents.py --battles 64 ~/hoenn/teams/ou/sample-teams.txt
+      - run: python tests/py/test_causal.py --games 8 ~/hoenn/teams/ou/sample-teams.txt
+      - run: python tests/py/test_resume.py
+      - run: python tests/py/test_compile.py --games 2 ~/hoenn/teams/ou/sample-teams.txt
