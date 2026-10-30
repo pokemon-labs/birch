@@ -18,7 +18,8 @@
 //   `unknown` for the driver to log. Each message is parsed on its own, as
 //   one update.
 // - The names: our side's nicknames by party position, from the first
-//   request (Showdown's order before any switch is the team's); the other
+//   request with the switch-ins before it undone (a rejoin's first request
+//   follows the replayed log; `name_side`); the other
 //   side's numbered 1-6 in the order they first appear, as View numbers
 //   them. Messages are held until the first request, since the leads come in
 //   before it.
@@ -203,6 +204,14 @@ class Client {
       if (line.empty() || line[0] != '|') continue;
       const std::vector<std::string_view> p = detail::fields(line);
       const std::string_view tag = p[1];
+      // A rejoin's |init| message replays the whole log; each update in it
+      // starts with a `t:` line, as each live message does, so it splits
+      // into the live updates (after `start`: the header has one too).
+      if (tag == "t:" && started_ && !lines.empty()) {
+        pending_.push_back(std::move(lines));
+        lines.clear();
+      }
+      if (tag == "start") started_ = true;
       if (tag == "player" && p.size() > 3 && (p[2] == "p1" || p[2] == "p2")) {
         names_.player[p[2] == "p1" ? 0 : 1] = std::string(p[3]);
       }
@@ -300,6 +309,7 @@ class Client {
   TextParser parser_;
   hoenn::Player viewer_ = hoenn::Player::P1;
   bool named_ = false;
+  bool started_ = false; // whether `start` has been fed
   uint8_t seen_ = 0; // the other side's Pokémon named so far
   std::vector<std::vector<std::string>> pending_;
   std::array<uint8_t, 2> teamsize_{6, 6};
@@ -310,15 +320,45 @@ class Client {
   // The last request's Pokémon's party positions, by request position.
   std::array<uint8_t, 6> party_{};
 
-  // Our nicknames, by party position, from the first request.
+  // Our nicknames, by party position: the first request's order with our
+  // switch-ins held so far undone. A request lists the side in its current
+  // order, and a switch-in swaps the incoming Pokémon with the active one
+  // (sim/side.ts), so on a rejoin, whose first request follows the whole
+  // log, the first request's order isn't the team's.
   void name_side(const json::Value& side) {
     const json::Value& pokemon = side["pokemon"];
     if (pokemon.type != json::Value::Array || pokemon.size() == 0 || pokemon.size() > 6) {
       detail::bad_request("bad side");
     }
-    const size_t s = size_t(viewer_);
+    std::array<std::string, 6>& order = names_.nickname[size_t(viewer_)];
     for (size_t i = 0; i < pokemon.size(); i++) {
-      names_.nickname[s][i] = nickname(detail::text(pokemon[i], "ident"));
+      order[i] = nickname(detail::text(pokemon[i], "ident"));
+    }
+    const std::string ours = std::string(viewer_ == hoenn::Player::P1 ? "p1a: " : "p2a: ");
+    std::vector<std::string> ins;
+    std::vector<uint16_t> max; // each switch-in's max HP, exact on our side
+    for (const std::vector<std::string>& lines : pending_) {
+      for (const std::string& l : lines) {
+        const std::vector<std::string_view> p = detail::fields(l);
+        if ((p[1] == "switch" || p[1] == "drag") && p.size() > 4 && p[2].starts_with(ours)) {
+          ins.emplace_back(p[2].substr(ours.size()));
+          const std::string_view hp = p[4].substr(0, p[4].find(' '));
+          const size_t slash = hp.find('/');
+          max.push_back(slash == std::string_view::npos ? 0 : uint16_t(detail::number(hp.substr(slash + 1))));
+        }
+      }
+    }
+    for (size_t k = ins.size(); k-- > 1;) {
+      size_t j = 1;
+      while (j < pokemon.size() && order[j] != ins[k - 1]) j++;
+      if (order[0] != ins[k] || j == pokemon.size()) detail::bad_request("switches don't match the side");
+      std::swap(order[0], order[j]);
+    }
+    // A Pokémon fainted before a rejoin's first request shows "0 fnt" there.
+    for (size_t k = 0; k < ins.size(); k++) {
+      for (size_t i = 0; i < pokemon.size(); i++) {
+        if (order[i] == ins[k] && max[k]) max_hp_[i] = max[k];
+      }
     }
   }
 
