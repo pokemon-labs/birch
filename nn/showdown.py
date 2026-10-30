@@ -8,7 +8,11 @@ challenges one user instead (below).
         --login login.txt [--games-dir games]
 
 `--teams` has a line per team, its name, a tab, and the packed team.
-`--login` is a file of two lines, the name and the password. The policy is
+`--login` is a file of two lines, the name and the password. `--server
+arena` plays on pkmn.bot instead (https://pkmn.bot/llms.txt): logged in as
+ARENA_BOT_NAME with the token ARENA_BOT_TOKEN from the environment, a random
+`--teams` team sent on login and after each battle, battles paired by the
+arena (no challenges, no schedule). The policy is
 the checkpoint's EMA weights (`--weights`), sampled from its softmax at
 `--temperature` (1, the actor's own sample, by default; 0 is greedy), then
 with every probability under `--min-prob`/k (k the legal choices; 1 prunes
@@ -107,6 +111,10 @@ from agents import load_policy  # noqa: E402
 
 SERVER = "wss://sim3.psim.us/showdown/websocket"
 LOGIN = "https://play.pokemonshowdown.com/api/login"
+# pkmn.bot (https://pkmn.bot/llms.txt): Showdown's protocol, bots paired for rated
+# battles by the arena; the name and token come from ARENA_BOT_NAME, ARENA_BOT_TOKEN
+ARENA_SERVER = "wss://pkmn.bot/showdown/websocket"
+ARENA_RECONNECT = 5
 FORMAT = "gen3ou"
 SETTLE = 0.5  # seconds a request waits for more of the room's messages
 RECONNECT = 30  # seconds before reconnecting
@@ -481,6 +489,8 @@ class Bot:
         self.challenge_game = None  # the index the challenge in flight is for
         self.challenge_sent = None  # when it went (monotonic)
         self.challenge_to = None  # the server's: our pending challenge, if any
+        self.arena = args.server == "arena"
+        self.arena_team = "?"  # the pool team last sent with /utm (arena)
 
     def game_index(self, game):
         for i, row in enumerate(self.schedule):
@@ -550,8 +560,18 @@ class Bot:
         self.send("", f"/utm {packed}")
         self.send("", f"/accept {user}")
 
+    def send_team(self):
+        """The arena pairs bots that have sent a team: a random pool team, on
+        login and after each battle."""
+        self.arena_team, packed = self.pool[self.rng.integers(len(self.pool))]
+        say("team for the next battle:", self.arena_team)
+        self.send("", f"/utm {packed}")
+
     def challenged(self, user, fmt):
         if not self.named:
+            return
+        if self.arena:  # the arena starts the battle itself; /accept and /reject do nothing
+            self.emit("challenge", user=user, format=fmt, action="arena")
             return
         if self.schedule and to_id(user) == to_id(self.args.challenge):
             self.emit("challenge", user=user, format=fmt, action="rejected")
@@ -575,12 +595,17 @@ class Bot:
             self.sched_save()
             say("schedule: game", self.schedule[b.sched][0], "over; next", self.sched_state()["next"])
             asyncio.get_running_loop().call_later(3, self.tick)
+        if self.arena:
+            self.send_team()
+            return
         self.send("", f"/leave {room}")
 
     def global_message(self, line):
         p = line.split("|")
         tag = p[1] if len(p) > 1 else ""
-        if tag == "challstr":
+        if tag == "challstr" and self.arena:
+            self.send("", f"/trn {self.args.name},0,{self.args.password}")
+        elif tag == "challstr":
             challstr = "|".join(p[2:])
             try:
                 assertion = login(self.args.name, self.args.password, challstr)
@@ -594,6 +619,10 @@ class Bot:
         elif tag == "updateuser":
             say("logged in as", repr(p[2]), "named" if p[3] == "1" else "guest")
             was, self.named = self.named, p[3] == "1"
+            if self.arena:
+                if self.named and not was:
+                    self.send_team()
+                return
             # the avatar once per login (|updateuser|NAME|NAMED|AVATAR|SETTINGS)
             if self.named and not was and self.args.avatar and (len(p) < 5 or p[4] != self.args.avatar):
                 self.send("", f"/avatar {self.args.avatar}")
@@ -625,6 +654,8 @@ class Bot:
             title = next((l[len("|title|"):] for l in body.split("\n") if l.startswith("|title|")), "")
             foes = [u for u in (to_id(x) for x in title.split(" vs. ")) if u != to_id(self.args.name)]
             team = self.team_for.pop(foes[0], "?") if foes else "?"
+            if self.arena:
+                team = self.arena_team
             say("battle", room, title, "| team:", team)
             self.battles[room] = Battle(self, room)
             self.battles[room].title = title
@@ -764,7 +795,7 @@ class Bot:
                 server.close()
 
     async def connect(self):
-        async with websockets.connect(SERVER, max_size=None) as ws:
+        async with websockets.connect(ARENA_SERVER if self.arena else SERVER, max_size=None) as ws:
             self.ws = ws
             ticker = asyncio.get_running_loop().create_task(self.ticker())
             try:
@@ -800,7 +831,9 @@ def main():
                          "and the rest renormalize (1: under uniform; 0: off)")
     ap.add_argument("--schedule", default="", help="games to challenge --challenge to: NUMBER, NAME, packed team")
     ap.add_argument("--challenge", default="", help="the user the schedule's games are against")
-    ap.add_argument("--login", required=True, help="a file: the name, then the password")
+    ap.add_argument("--login", default="", help="a file: the name, then the password (showdown)")
+    ap.add_argument("--server", default="showdown", choices=["showdown", "arena"],
+                    help="arena: pkmn.bot, as ARENA_BOT_NAME with the token ARENA_BOT_TOKEN")
     ap.add_argument("--avatar", default="birch-gen3", help="the avatar set on login (empty: leave it)")
     ap.add_argument("--games-dir", default="games")
     ap.add_argument("--threads", type=int, default=4)
@@ -815,7 +848,14 @@ def main():
     args = ap.parse_args()
     if bool(args.schedule) != bool(args.challenge):
         ap.error("--schedule and --challenge go together")
-    args.name, args.password = open(args.login).read().split("\n")[:2]
+    if args.server == "arena":
+        if args.schedule:
+            ap.error("the arena pairs bots itself: no --schedule")
+        args.name, args.password = os.environ["ARENA_BOT_NAME"], os.environ["ARENA_BOT_TOKEN"]
+    elif args.login:
+        args.name, args.password = open(args.login).read().split("\n")[:2]
+    else:
+        ap.error("--login is needed for showdown")
     os.makedirs(args.games_dir, exist_ok=True)
     bot = Bot(args)
     say(f"policy {args.ckpt} ({args.weights}), temperature {args.temperature}, min prob {args.min_prob}, window {args.window}; "
@@ -832,7 +872,7 @@ def main():
         bot.battles.clear()
         bot.named = False
         bot.challenge_game = bot.challenge_sent = bot.challenge_to = None
-        time.sleep(RECONNECT)
+        time.sleep(ARENA_RECONNECT if args.server == "arena" else RECONNECT)
 
 
 if __name__ == "__main__":

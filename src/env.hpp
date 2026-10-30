@@ -11,6 +11,14 @@
 // set; nn/teams.py's Exp3 sets them), or with no pool two truly random ones
 // (random_team.hpp). Each End carries its teams and the probability each was
 // drawn with, for Exp3's importance weights; `team_counts` counts the draws.
+// `schedule` queues games with given teams and probabilities, which new games
+// take before drawing; `add_teams` appends teams to the pool, with weight 0
+// until set (2026-10-28, the teambuilder branch: nn/team_rl.py). With
+// `set_idle(true)` (2026-10-29) a battle whose shard has nothing queued
+// waits, asking nothing, instead of drawing a game, and starts the next game
+// queued to its shard at a later gather. `play` (2026-10-29) queues games
+// that bring their own two teams, outside the pool; their End reports the
+// caller's tag as both teams' index, with probability 0.
 // With `max_turns`, a battle still going as turn max_turns + 1 starts ends
 // as a tie with `capped` set, as Showdown's turn limit is (turn 1000 played,
 // data.hpp's MAX_TURNS); the trainer's `at_cap` decides what it counts as
@@ -29,6 +37,7 @@
 #include <array>
 #include <cassert>
 #include <cstdint>
+#include <deque>
 #include <fstream>
 #include <memory>
 #include <random>
@@ -128,6 +137,12 @@ struct End {
   bool capped = false; // a Tie by max_turns
 };
 
+// A scheduled game: pool teams, or its own (`play`).
+struct Queued {
+  Teams teams;
+  std::shared_ptr<const std::array<Team, 2>> own;
+};
+
 struct Shard {
   size_t begin = 0, end = 0;
   std::mt19937_64 rng;
@@ -138,6 +153,7 @@ struct Shard {
   std::vector<int16_t> states;    // STATE_FIELDS per decision, with `state`
   std::vector<End> ends;          // since the last step began
   std::vector<uint64_t> team_counts; // draws per pool team, both sides
+  std::deque<Queued> queue;          // scheduled games, taken before drawing
   uint64_t forced = 0, errors = 0, games = 0, capped = 0;
 };
 
@@ -182,6 +198,56 @@ class SelfPlay {
       cdf_[i] = acc;
     }
   }
+  // Appends teams to the pool, with weight 0; returns the first's index.
+  // Call between steps.
+  size_t add_teams(std::vector<Team> teams) {
+    const size_t first = teams_.size();
+    for (Team& t : teams) teams_.push_back(std::move(t));
+    const double last = cdf_.empty() ? 0 : cdf_.back();
+    prob_.resize(teams_.size(), 0);
+    cdf_.resize(teams_.size(), last);
+    for (Shard& sh : shards_) sh.team_counts.resize(teams_.size(), 0);
+    return first;
+  }
+
+  // Queues games: each new game takes the shortest queue's first, if any,
+  // before drawing. `prob` is what its End reports. Call between steps.
+  void schedule(std::span<const Teams> games) {
+    for (const Teams& g : games) {
+      for (size_t s = 0; s < 2; s++) {
+        if (g.index[s] < 0 || size_t(g.index[s]) >= teams_.size()) throw std::invalid_argument("no such team");
+      }
+      shortest_queue().push_back({g, nullptr});
+    }
+  }
+  // Queues games with their own teams (each 1-6 Pokémon), outside the pool;
+  // game i's End reports {tags[i], tags[i]} as its teams, probability 0. Call
+  // between steps.
+  void play(std::vector<std::array<Team, 2>> games, std::span<const int32_t> tags) {
+    if (tags.size() != games.size()) throw std::invalid_argument("one tag per game");
+    for (size_t i = 0; i < games.size(); i++) {
+      Teams t;
+      t.index = {tags[i], tags[i]};
+      shortest_queue().push_back({t, std::make_shared<const std::array<Team, 2>>(std::move(games[i]))});
+    }
+  }
+  void set_idle(bool on) { idle_when_empty_ = on; }
+  // Records each battle's omniscient log from its next game on (BattleData::trace).
+  void set_trace(bool on) {
+    for (size_t b = 0; b < size_; b++) battles_[b].trace = on;
+  }
+  const BattleData& battle_data(size_t b) const { return battles_[b]; }
+  size_t idle() const {
+    size_t n = 0;
+    for (uint8_t x : idle_) n += x;
+    return n;
+  }
+  size_t scheduled() const {
+    size_t n = 0;
+    for (const Shard& sh : shards_) n += sh.queue.size();
+    return n;
+  }
+
   const std::vector<double>& team_probs() const { return prob_; }
   size_t pool_size() const { return teams_.size(); }
   const std::vector<Team>& pool() const { return teams_; }
@@ -250,6 +316,16 @@ class SelfPlay {
   uint16_t max_turns_;
   bool state_;
   std::vector<double> prob_, cdf_;
+  bool idle_when_empty_ = false;
+  std::vector<uint8_t> idle_ = std::vector<uint8_t>(size_, 0); // waiting for a scheduled game
+
+  std::deque<Queued>& shortest_queue() {
+    size_t best = 0;
+    for (size_t s = 1; s < shards_.size(); s++) {
+      if (shards_[s].queue.size() < shards_[best].queue.size()) best = s;
+    }
+    return shards_[best].queue;
+  }
 
   size_t draw(Shard& sh) {
     const double u = std::uniform_real_distribution<double>(0, cdf_.back())(sh.rng);
@@ -264,13 +340,28 @@ class SelfPlay {
   }
 
   void start(Shard& sh, size_t b) {
+    Teams& t = teams_of_[b];
+    idle_[b] = 0;
+    if (!sh.queue.empty()) {
+      const Queued q = std::move(sh.queue.front());
+      sh.queue.pop_front();
+      t = q.teams;
+      const Team& t1 = q.own ? (*q.own)[0] : teams_[t.index[0]];
+      const Team& t2 = q.own ? (*q.own)[1] : teams_[t.index[1]];
+      battles_[b].reset(*helpers::init_battle(sh.rng(), t1, t2));
+      return;
+    }
+    if (idle_when_empty_) {
+      idle_[b] = 1;
+      return;
+    }
     if (teams_.empty()) {
+      t = Teams{};
       const Team t1 = random_team(sh.rng);
       const Team t2 = random_team(sh.rng);
       battles_[b].reset(*helpers::init_battle(sh.rng(), t1, t2));
       return;
     }
-    Teams& t = teams_of_[b];
     for (size_t s = 0; s < 2; s++) {
       const size_t i = draw(sh);
       t.index[s] = int32_t(i);
@@ -312,8 +403,12 @@ class SelfPlay {
     sh.requests.clear();
     sh.states.clear();
     for (size_t b = sh.begin; b < sh.end; b++) {
+      if (idle_[b]) {
+        if (sh.queue.empty()) continue;
+        start(sh, b);
+      }
       BattleData& d = battles_[b];
-      for (bool again = true; again;) {
+      for (bool again = true; again && !idle_[b];) { // a forced answer can end the game
         again = false;
         for (Player p : {Player::P1, Player::P2}) {
           const size_t i = size_t(p);

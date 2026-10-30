@@ -703,6 +703,14 @@ constexpr void Bookkeeping::apply(const Obs& latest, const History& history) {
   }
   case ArgType::Turn:
     if (battle.turn != 0 && !residuals_ran(history)) tick();
+    // Yawn's sleep comes before Thrash's step in the residuals, which ends
+    // the lock, but the step may have been taken already; a Lum or Chesto
+    // Berry's cure in between keeps it. Only that sleep leaves a count of 2
+    // on a sleeper here.
+    for (const Player q : {Player::P1, Player::P2}) {
+      uint8_t& c = durations.get(q).attacking;
+      if (c == 2 && battle.side(q).get(1).status.asleep() && !uproar(history, q)) c = 0;
+    }
     for (hoenn::Side& s : battle.sides) {
       if (s.active.volatiles.first_turn != 0) s.active.volatiles.first_turn--;
     }
@@ -723,10 +731,6 @@ constexpr void Bookkeeping::apply(const Obs& latest, const History& history) {
     if (asleep) sleep(who) = 1;
     // Static's, Synchronize's and the like's holder is the [of].
     if (pr::StatusFrom(m.u8(2)) == pr::StatusFrom::Ability) reveal_ability(m.id(4), hoenn::Ability(m.u8(3)));
-    // Yawn's sleep comes before Thrash's step in the residuals, which
-    // may have been taken already.
-    uint8_t& c = durations.get(who.player()).attacking;
-    if (asleep && c == 2 && residuals_ran(history) && !uproar(history, who.player())) c = 0;
     break;
   }
   case ArgType::CureStatus:
