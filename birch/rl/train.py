@@ -11,15 +11,12 @@ advantage filter, one epoch, an EMA of the weights. The differences:
     input is its player's game so far;
   - the setup network is Exp3 over the team pool (birch/rl/teams.py; the user's,
     2026-10-23), its draws counted as the Nash estimate;
-  - with a pool, the matchup net (birch/rl/matchup.py, for team building later)
-    trains on each iteration's ended games after the move net's step;
   - a game ended by the turn cap (`max_turns`, 300 turns) goes by
     `at_cap` (the user's, 2026-10-26): "draw" (the default) is the tie the
-    env reports, in the trajectories, Exp3 and the matchup net; "drop" (the
-    rule from 2026-10-25 to 10-26, at 200) keeps no trajectory, no Exp3
-    round and no matchup example; "bootstrap" keeps the trajectories, each
-    ending on its last decision's own value, and gives no Exp3 round or
-    matchup example;
+    env reports, in the trajectories and Exp3; "drop" (the rule from
+    2026-10-25 to 10-26, at 200) keeps no trajectory and no Exp3 round;
+    "bootstrap" keeps the trajectories, each ending on its last decision's
+    own value, and gives no Exp3 round;
   - the LR and magnet schedules count trained decisions, one step per
     `schedule_decisions` (5M, about one of the paper's iterations), where
     stratego's code counts iterations (Claude's, 2026-10-25), so a change of
@@ -78,7 +75,6 @@ from birch.rl.buffer import Buffer, minibatches, returns_and_advantages, split  
 from birch.nets.policy import CHOICES, SIZES  # noqa: E402
 from birch.rl import metrics  # noqa: E402
 from birch.rl import teams  # noqa: E402
-from birch.rl.matchup import Matchup  # noqa: E402
 
 @dataclass
 class Config:
@@ -103,14 +99,6 @@ class Config:
     team_gamma_tau: float = 3e6
     team_gamma_decay: float = 0.5
     team_eta: float = 0.0
-    # the matchup net (birch/rl/matchup.py; the user's, 2026-10-25), with a pool
-    # only: its size ("" off), then Ataraxos's setup-network recipe
-    matchup: str = "default"
-    matchup_epochs: int = 5
-    matchup_batch: int = 1024
-    matchup_lr: float = 5e-5
-    matchup_clip: float = 0.5
-    matchup_ema: float = 0.99  # per iteration, as the move net's
     # iteration
     iters: int = 10**9
     # the user's, 2026-10-25: ~6k kept decisions a step, as the paper's 16
@@ -345,7 +333,7 @@ class Learner:
             clip_frac=((ratio - 1).abs() > cfg.clip_range).float().mean(),
             ratio_mean=ratio.mean(), ratio_max=ratio.max()).items()}
 
-    def save(self, path, exp3=None, rng=None, team_counts=None, matchup=None, pairs=None):
+    def save(self, path, exp3=None, rng=None, team_counts=None, pairs=None):
         """Written to a temporary file and renamed, so a sync never copies
         half a checkpoint."""
         ck = dict(net=self.net.state_dict(), ema=self.ema.state_dict(), optim=self.optim.state_dict(),
@@ -354,7 +342,7 @@ class Learner:
                   rng=rng.bit_generator.state if rng is not None else None,
                   torch_rng=torch.get_rng_state(),
                   cuda_rng=torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None,
-                  team_counts=team_counts, matchup=matchup.state() if matchup is not None else None,
+                  team_counts=team_counts,
                   pairs=pairs.state() if pairs is not None else None)
         torch.save(ck, path + ".tmp")
         os.replace(path + ".tmp", path)
@@ -471,19 +459,8 @@ def main(argv=None):
         pairs.load(ck["pairs"])
     if exp3 is not None:
         env.set_team_weights(exp3.probs())
-    mu = None
-    if exp3 is not None and cfg.matchup:
-        mu = Matchup(cfg.matchup, env.team_sets, cfg.device, cfg.matchup_epochs, cfg.matchup_batch,
-                     cfg.matchup_lr, cfg.matchup_clip, cfg.matchup_ema, cfg.amp)
-        print(f"matchup net: {sum(p.numel() for p in mu.net.parameters()) / 1e6:.2f}M params")
-        if ck is not None:
-            if ck.get("matchup") is not None:
-                mu.load(ck["matchup"])
-            else:
-                print("the checkpoint has no matchup net; it starts fresh")
     actor = make_actor(learner.net, cfg.battles, cfg.device, amp=cfg.amp, graphs=cfg.graphs)
     buffer = Buffer(learner.net.c.max_lines, cfg.at_cap)
-    ends_team, ends_result = [], []
 
     def ended(obs):
         done = (obs["end_capped"] == 0) | (cfg.at_cap == "draw")  # a capped game counts only as a draw
@@ -492,8 +469,6 @@ def main(argv=None):
         if exp3 is not None and done.any():
             exp3.update(obs["end_team"][done], obs["end_prob"][done], obs["end_result"][done])
             env.set_team_weights(exp3.probs())
-            ends_team.append(obs["end_team"][done])
-            ends_result.append(obs["end_result"][done])
 
     obs = env.reset()
     ended(obs)  # a game with no decision to send can end in reset
@@ -530,13 +505,6 @@ def main(argv=None):
         stats = learner.train(data, rng)
         t2 = time.perf_counter()
         train_gb = peak_gb(learner.dev)
-        if mu is not None and ends_result:
-            stats.update(mu.train(np.concatenate(ends_team), np.concatenate(ends_result), rng))
-            stats["matchup_s"] = time.perf_counter() - t2
-            if learner.dev.type == "cuda":
-                stats["matchup_gb"] = peak_gb(learner.dev)
-        ends_team.clear()
-        ends_result.clear()
         r = data.reward[::1]
         env_now = env.stats
         d_env = {k: env_now[k] - env_before[k] for k in env_now}
@@ -570,7 +538,7 @@ def main(argv=None):
                     stats[f"{prefix}/{os.path.basename(name)}_ci95"] = list(metrics.wilson(score, w + t + l))
         t4 = time.perf_counter()
         if learner.it % cfg.save_every == 0:
-            learner.save(os.path.join(cfg.run, f"ckpt{learner.it}.pt"), exp3, rng, team_counts, mu, pairs)
+            learner.save(os.path.join(cfg.run, f"ckpt{learner.it}.pt"), exp3, rng, team_counts, pairs)
             if exp3 is not None:
                 np.savez(os.path.join(cfg.run, f"teams{learner.it}.npz"), log_w=exp3.log_w, p=exp3.probs(), q_avg=exp3.q_avg(),
                          counts=team_counts, names=np.array(env.team_names), **pairs.arrays())
@@ -584,8 +552,7 @@ def main(argv=None):
         log.flush()
         keys = ("it", "games", "games_per_s", "decisions_per_s", "act_s", "train_s", "iter_s", "act_gb", "train_gb", "loss",
                 "value_loss", "value_ev", "entropy", "entropy_norm", "kl_data", "clip_frac", "grad_clipped", "kept",
-                "mean_length", "ties", "teams/gamma", "teams/p_eff", "teams/nash_eff", "teams/q_avg_eff", "matchup_s",
-                "matchup/before_ema_loss")
+                "mean_length", "ties", "teams/gamma", "teams/p_eff", "teams/nash_eff", "teams/q_avg_eff")
         print(" ".join(f"{k}={stats[k]:.4g}" if isinstance(stats.get(k), float) else f"{k}={stats.get(k)}"
                        for k in keys if k in stats) + "".join(f" {k}={v:.3f}" for k, v in stats.items()
                                                if k.startswith("eval") and isinstance(v, float)), flush=True)

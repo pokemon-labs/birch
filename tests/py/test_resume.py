@@ -4,9 +4,8 @@
 
 Runs 2 iterations saving each, then resumes from `latest` for 2 more, and
 checks: the resumed learner starts from the checkpoint's weights, EMA,
-optimizer and RNGs; the iterations carry on (3, 4); Exp3's rounds, the
-team draw counts and the matchup net's optimizer carry on rather than
-restart; log.jsonl has the resume
+optimizer and RNGs; the iterations carry on (3, 4); Exp3's rounds and the
+team draw counts carry on rather than restart; log.jsonl has the resume
 marker; a checkpoint from another size is refused. The games in progress
 are dropped, so the resumed run isn't compared with an uninterrupted one.
 """
@@ -28,7 +27,7 @@ def main():
     with tempfile.TemporaryDirectory() as run:
         common = ["--run", run, "--size", "cs_tiny", "--device", "cpu", "--battles", "32", "--threads", "2",
                   "--games_per_iter", "32", "--minibatch", "64", "--eval_every", "2", "--eval_battles", "16",
-                  "--save_every", "1", "--matchup", "tiny", *team_files]
+                  "--save_every", "1", *team_files]
         train.main(["--iters", "2", *common])
         ck2 = torch.load(os.path.join(run, "ckpt2.pt"), weights_only=False)
         assert ck2["it"] == 2
@@ -52,8 +51,6 @@ def main():
             c2, c4 = np.asarray(ck2["team_counts"]), np.asarray(ck4["team_counts"])
             assert (c4 >= c2).all() and c4.sum() > c2.sum(), "draw counts restarted"
             assert ck4["exp3"]["rounds"] > ck2["exp3"]["rounds"], "Exp3 restarted"
-            steps = [float(ck["matchup"]["optim"]["state"][0]["step"]) for ck in (ck2, ck3)]
-            assert steps[1] > steps[0] > 0, f"the matchup net restarted: {steps}"
         lines = [json.loads(l) for l in open(os.path.join(run, "log.jsonl"))]
         assert [l.get("it", l.get("resume")) for l in lines] == [1, 2, 2, 3, 4], lines
         assert "resume" in lines[2]

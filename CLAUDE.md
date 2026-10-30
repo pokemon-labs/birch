@@ -368,12 +368,11 @@ Python (the user's).
   checkpoints; `birch/eval/pairs.py` prints them.
 - **`max_turns`** 300, a capped game a draw (the user's, 2026-10-26;
   dropped at 200 from 10-25, a tie at 100 before). `--at_cap`: `draw`
-  (default) is the env's tie, in the trajectories, Exp3 and the matchup
-  net; `drop` keeps no trajectory, Exp3 round or matchup example;
-  `bootstrap` keeps the trajectories, each ending on its last decision's
-  own value (`buffer.py`'s `truncated`), with no Exp3 round or matchup
-  example. Random play on the OU teams: 74 decisions a side (p50 65, p99
-  184), 6.2% capped at 200 against 22.9% at 100. D's games: 0.09% capped,
+  (default) is the env's tie, in the trajectories and Exp3; `drop` keeps
+  no trajectory or Exp3 round; `bootstrap` keeps the trajectories, each
+  ending on its last decision's own value (`buffer.py`'s `truncated`),
+  with no Exp3 round. Random play on the OU teams: 74 decisions a side
+  (p50 65, p99 184), 6.2% capped at 200 against 22.9% at 100. D's games: 0.09% capped,
   0.58% ties.
 - **Policy head** (`birch/nets/policy.py`): q from the active Pokémon's request
   token; k per choice = key(E[Choice byte] + the target's request token:
@@ -419,9 +418,8 @@ Python (the user's).
 - **Defaults** (the user's, 2026-10-25, now the code's): `games_per_iter`
   16384 and `minibatch` 6144, `--microbatch` for memory. The paper took
   ~6k kept decisions a step (`docs/SURVEY.md`, item 1). EMA 0.99 per
-  iteration (stratego 0.999 over 42k iterations), for the move net and
-  the matchup net. Left to Claude: the schedules step once per
-  `schedule_decisions` 5e6 trained decisions (stratego's code counts
+  iteration (stratego 0.999 over 42k iterations). Left to Claude: the
+  schedules step once per `schedule_decisions` 5e6 trained decisions (stratego's code counts
   iterations), `temperature_floor` 0.005 (stratego 0.001), `save_every`
   15, `eval_every` 7. The box runs override them: D and cs1 use
   `games_per_iter` 2048 and `lr_ceil` 3e-4 ("Status").
@@ -431,32 +429,12 @@ Python (the user's).
   reads its stats back once (`train_prep_s`, `train_issue_s`,
   `train_wait_s` in `log.jsonl`): 8.1 → 4.2–6.0 s an iteration for cs. It
   is still bound by the CPU issuing kernels.
-- **Matchup net** (the user's, 2026-10-25; `birch/rl/matchup.py`, in
-  `train.py` as `--matchup`, on by default with a pool): for team
-  building later. Exp3 stays; the matchup net trains on the same games and
-  feeds nothing back yet. Input: a whole pool team (species, moves, item,
-  ability, nature, EVs, IVs; slot 0 marked as the lead). Output P(A beats
-  B) = σ(M(A, B)), a tie 1/2, by BCE on s = (result + 1)/2.
-  - Form: M(A, B) = g(A, B) − g(B, A), antisymmetric by construction.
-    Per-team self-attention over the 6 sets, then cross-attention between
-    the two teams (the user's first idea, x(A)·y(B) − x(B)·y(A), was
-    replaced by attention, Claude's recommendation, accepted).
-  - Size: d 384, FF 1536, 6 self + 4 cross layers, 19.3M (the user's).
-    A cross layer attends to both teams' tokens with an own / foe
-    embedding on the keys, so one pass gives g(A, B) and g(B, A)
-    (Claude's).
-  - Data as Ataraxos's setup net (paper S3.3): the games that finished in
-    the iteration, no window (the user's); 5 epochs, batch 1024, Adam
-    LR 5e-5, grad norm clip 0.5, its own EMA; from iteration 0.
-  - Pool only, no truly random teams (the user's); the env exposes the
-    pool's sets as `team_sets` (`src/env.hpp`'s `encode_set`: Hidden Power
-    typed, stats computed). Auxiliary targets (margin, per-Pokémon
-    outcomes) paused (the user's); win/loss alone is the baseline.
-  - Evaluate on held-out pairs and held-out teams (Claude's, not
-    approved), against the empirical per-pair rate and a skew form over
-    team-ID embeddings. Logged now: each iteration's loss and Brier on its
-    games before training on them (`matchup/before_*`, net and EMA), a
-    held-out score over mostly seen pairs.
+- **Matchup net**: removed 2026-10-30 (the user's: underwhelming; OU
+  teambuilding paused, Smogon 1v1 first). It predicted P(team A beats B)
+  from the pool's sets and trained beside the move net on its games; the
+  code (`matchup.py`, `--matchup`, the env's `team_sets`) is at eea6150 and
+  the weights are kept elsewhere. Old checkpoints still resume (the
+  `matchup` entry is ignored).
 - **Evaluation**: anchors that read only what a Showdown player reads
   (the user's, 2026-10-25): `birch/eval/agents.py`'s `RandomAgent`, `MaxDamage`
   (expected damage against the foe's active, from the request and the
@@ -464,7 +442,7 @@ Python (the user's).
   request and choices. Defaults `random,maxdamage`; both the EMA
   (`eval/`) and the current weights (`eval_net/`) are evaluated; read
   `eval_net/`, since the EMA lags ~100 iterations. Checkpoint against
-  checkpoint by hand with `birch/eval/h2h.py A.pt B.pt TEAMS [--weights ema]
+  checkpoint by hand with `python -m birch.eval.h2h A.pt B.pt TEAMS [--weights ema]
   [--weights_b net]` (the user runs those; no scheduled round robin).
   Cross-play between parameter-search runs comes later (the user's plan).
 
