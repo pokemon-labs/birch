@@ -293,7 +293,7 @@ def check(seed=0):
     """Padding the lines doesn't change a summary; the history at a
     position doesn't depend on later ones; params at the default size."""
     torch.manual_seed(seed)
-    from move_net import COLUMNS, KIND, REQUEST_FIELDS
+    from birch.nets.move_net import COLUMNS, KIND, REQUEST_FIELDS
     c = CausalConfig(d=32, heads=2, ff=64, field_d=8, line_ff=32, window=4)
     net = CausalPolicy(c).eval()
     with torch.no_grad():

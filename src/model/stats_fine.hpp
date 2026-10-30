@@ -337,17 +337,17 @@ struct FineStats {
                    uint8_t roll_max = 15, bool ability_known = false) {
 
     if (!table_power(move)) return;
-    Hit hit = Hit::of(move);
+    hoenn::Hit hit = hoenn::Hit::of(move);
     hit.crit = crit;
     // As damage(): Beat Up and Future Sight, the typeless special hits, are
     // out above.
-    const bool physical = detail::typeless(hit) || hit.type < Type::Mystery;
+    const bool physical = hoenn::detail::typeless(hit) || hit.type < hoenn::Type::Mystery;
     const StatId narrowed = physical ? StatId::Atk : StatId::SpA;
 
-    Battle scratch = battle;
-    Side& side = scratch.side(attacker);
-    ActivePokemon& active = side.active;
-    Pokemon& mon = side.get(1);
+    hoenn::Battle scratch = battle;
+    hoenn::Side& side = scratch.side(attacker);
+    hoenn::ActivePokemon& active = side.active;
+    hoenn::Pokemon& mon = side.get(1);
     assert(mon.species == species && mon.level == level);
     uint16_t& stat_a = physical ? active.stats.atk : active.stats.spa;
     uint16_t& stat_m = physical ? mon.stats.atk : mon.stats.spa;
@@ -367,7 +367,7 @@ struct FineStats {
           const uint32_t d = hoenn::damage(scratch, attacker, foe(attacker), hit);
           last_fits = false;
           for (uint8_t r = roll_min; r <= roll_max && !last_fits; ++r) {
-            const uint32_t x = apply_roll(d, r);
+            const uint32_t x = hoenn::apply_roll(d, r);
             last_fits = capped ? x >= damage : x == damage;
           }
           last_value = value;
@@ -434,16 +434,16 @@ struct FineStats {
       forget_hp();
       return;
     }
-    Hit hit = Hit::of(move);
+    hoenn::Hit hit = hoenn::Hit::of(move);
     hit.crit = crit;
-    const bool physical = detail::typeless(hit) || hit.type < Type::Mystery;
+    const bool physical = hoenn::detail::typeless(hit) || hit.type < hoenn::Type::Mystery;
     const StatId narrowed = physical ? StatId::Def : StatId::SpD;
-    const Player defender = foe(attacker);
+    const hoenn::Player defender = foe(attacker);
 
-    Battle scratch = battle;
-    Side& side = scratch.side(defender);
-    ActivePokemon& active = side.active;
-    Pokemon& mon = side.get(1);
+    hoenn::Battle scratch = battle;
+    hoenn::Side& side = scratch.side(defender);
+    hoenn::ActivePokemon& active = side.active;
+    hoenn::Pokemon& mon = side.get(1);
     assert(mon.species == species && mon.level == level);
     uint16_t& stat_a = physical ? active.stats.def : active.stats.spd;
     uint16_t& stat_m = physical ? mon.stats.def : mon.stats.spd;
@@ -464,7 +464,7 @@ struct FineStats {
       std::vector<uint32_t>& cells = chain.cells.at(c);
       if (!ability_known) active.ability = mon.ability = c.first;
       if (!item_known) mon.item = c.second;
-      if (matchup(scratch, attacker, hit) & MoveResult::NO_EFFECT) {
+      if (matchup(scratch, attacker, hit) & hoenn::MoveResult::NO_EFFECT) {
         std::fill(cells.begin(), cells.end(), 0);
         continue;
       }
@@ -490,7 +490,7 @@ struct FineStats {
             for (uint32_t left = m; left != 0; left &= left - 1) {
               const uint32_t hp = lo0 + uint32_t(__builtin_ctz(left));
               for (uint8_t r = roll_min; r <= roll_max; ++r) {
-                const uint32_t d = apply_roll(it->second, r);
+                const uint32_t d = hoenn::apply_roll(it->second, r);
                 const uint32_t after = d >= hp ? 0 : hp - d;
                 if (after >= lo1 && after <= hi1) out |= uint32_t(1) << (after - lo1);
               }

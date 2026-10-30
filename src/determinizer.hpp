@@ -80,13 +80,13 @@ constexpr Match match(std::span<const hoenn::helpers::Pokemon> team, const std::
   for (uint8_t i = 0; i < 6; ++i) {
     if (!seen[i].species.known()) continue;
     revealed++;
-    for (uint8_t j = 0; j < n; ++j) fit[i] |= uint8_t(fits(team[j], seen[i]) << j);
+    for (uint8_t j = 0; j < n; ++j) fit[i] |= uint8_t(determinizer::fits(team[j], seen[i]) << j);
   }
   std::array<int8_t, 6> owner{-1, -1, -1, -1, -1, -1};
   uint8_t matched = 0;
   for (uint8_t i = 0; i < 6; ++i) {
     uint8_t tried = 0;
-    if (fit[i] != 0 && augment(i, fit, tried, owner)) matched++;
+    if (fit[i] != 0 && determinizer::augment(i, fit, tried, owner)) matched++;
   }
   Match out{uint8_t(revealed - matched + (n > teamsize ? n - teamsize : teamsize - n)), {-1, -1, -1, -1, -1, -1}};
   for (uint8_t j = 0; j < n; ++j) {

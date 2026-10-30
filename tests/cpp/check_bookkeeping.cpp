@@ -61,11 +61,9 @@
 #include "random_team.hpp"
 #include "view.hpp"
 
-
-
 namespace {
 
-using Recorded = Options<protocol::FixedLog, Chance<>, NullCalc>;
+using Recorded = hoenn::Options<hoenn::protocol::FixedLog, hoenn::Chance<>, hoenn::NullCalc>;
 
 constexpr const char* STREAMS[3] = {"omniscient", "p1", "p2"};
 
@@ -122,7 +120,7 @@ void fail(Counts& n, const Where& w, const std::string& field, long want, long g
 // appearance.
 struct Numbering {
   int stream;
-  const protocol::View* views;
+  const hoenn::protocol::View* views;
 
   bool exact(size_t s) const { return stream == 0 || size_t(stream - 1) == s; }
   // Party position `pos` (1-6, or 0) of side s as the stream numbers it; 0
@@ -133,20 +131,20 @@ struct Numbering {
   }
 };
 
-Move untyped(Move m) { return is_hidden_power(m) ? Move::HiddenPower : m; }
+hoenn::Move untyped(hoenn::Move m) { return is_hidden_power(m) ? hoenn::Move::HiddenPower : m; }
 
-Status shown(Status s) { return birch::bookkeeping::status(s.bits, s.self_inflicted()); }
+hoenn::Status shown(hoenn::Status s) { return birch::bookkeeping::status(s.bits, s.self_inflicted()); }
 
 // Every move bookkeeping has seen is one of the true moves, once each. With
 // `pp` (a field name), its PP is the true slot's: exactly in the omniscient
 // log, at least it in a player's view.
-void moves(const MoveSlot (&truth)[4], const MoveSlot (&seen)[4], const std::string& field, Counts& n,
+void moves(const hoenn::MoveSlot (&truth)[4], const hoenn::MoveSlot (&seen)[4], const std::string& field, Counts& n,
            const Where& where, const char* pp = nullptr) {
   for (size_t k = 0; k < 4; ++k) {
-    const Move m = seen[k].id;
+    const hoenn::Move m = seen[k].id;
     if (m == birch::Bookkeeping::UNKNOWN_MOVE) continue;
-    const MoveSlot* found = nullptr;
-    for (const MoveSlot& t : truth) {
+    const hoenn::MoveSlot* found = nullptr;
+    for (const hoenn::MoveSlot& t : truth) {
       if (untyped(t.id) == m) found = &t;
     }
     for (size_t j = 0; j < k; ++j) {
@@ -165,7 +163,7 @@ void moves(const MoveSlot (&truth)[4], const MoveSlot (&seen)[4], const std::str
   }
 }
 
-void compare_volatiles(const Volatiles& t, const Volatiles& b, uint8_t lock_on_target, Counts& n,
+void compare_volatiles(const hoenn::Volatiles& t, const hoenn::Volatiles& b, uint8_t lock_on_target, Counts& n,
                        const Where& where) {
 #define V(f) CHECK("volatiles." #f, t.f, b.f)
   CHECK("volatiles.disabled_move", untyped(t.disabled_move), b.disabled_move);
@@ -183,25 +181,25 @@ void compare_volatiles(const Volatiles& t, const Volatiles& b, uint8_t lock_on_t
 }
 
 // `start` is the battle before its first update.
-void compare_side(const Battle& truth, const Battle& start, const Durations& durations,
+void compare_side(const hoenn::Battle& truth, const hoenn::Battle& start, const hoenn::Durations& durations,
                   const birch::Bookkeeping& bk, size_t s, const Numbering& number, Counts& n, Where where) {
   where.side = int(s);
-  const Side& ts = truth.sides[s];
-  const Side& bs = bk.battle.sides[s];
+  const hoenn::Side& ts = truth.sides[s];
+  const hoenn::Side& bs = bk.battle.sides[s];
   const bool exact = number.exact(s);
 
   // The party, at the positions the stream gives it.
   bool seen[6] = {};
   for (uint8_t i = 0; i < 6; ++i) {
-    const Pokemon& t = ts.pokemon[i];
+    const hoenn::Pokemon& t = ts.pokemon[i];
     const uint8_t at = number(s, uint8_t(i + 1));
-    if (t.species == Species::None) {
-      CHECK("pokemon.species", Species::None, bs.pokemon[i].species);
+    if (t.species == hoenn::Species::None) {
+      CHECK("pokemon.species", hoenn::Species::None, bs.pokemon[i].species);
       continue;
     }
     if (at == 0) continue;
     seen[at - 1] = true;
-    const Pokemon& b = bs.pokemon[at - 1];
+    const hoenn::Pokemon& b = bs.pokemon[at - 1];
     if (b.species == birch::Bookkeeping::UNKNOWN) {
       // Numbered by first appearance but not seen by bookkeeping; by party
       // position, it may just not have appeared yet.
@@ -213,33 +211,33 @@ void compare_side(const Battle& truth, const Battle& start, const Durations& dur
     CHECK("pokemon.types[0]", t.types[0], b.types[0]);
     CHECK("pokemon.types[1]", t.types[1], b.types[1]);
     CHECK("pokemon.gender", t.personality.gender(), b.personality.gender());
-    CHECK("pokemon.hp", exact ? t.hp : protocol::hp_percent(t.hp, t.stats.hp), b.hp);
+    CHECK("pokemon.hp", exact ? t.hp : hoenn::protocol::hp_percent(t.hp, t.stats.hp), b.hp);
     CHECK("pokemon.stats.hp", exact ? t.stats.hp : 100, b.stats.hp);
     CHECK("pokemon.status", shown(t.status).bits, b.status.bits);
     moves(t.moves, b.moves, "pokemon.moves", n, where, "pokemon.pp");
     if (b.item != birch::Bookkeeping::UNKNOWN_ITEM) CHECK("pokemon.item", t.item, b.item);
 
-    const Pokemon& t0 = start.sides[s].pokemon[i];
+    const hoenn::Pokemon& t0 = start.sides[s].pokemon[i];
     const birch::KnownSet& k = bk.sets[s][at - 1];
     CHECK("sets.species", t0.species, k.species.raw);
     CHECK("sets.level", t0.level, k.level);
     CHECK("sets.gender", t0.personality.gender(), k.gender.raw);
-    MoveSlot seen_moves[4];
+    hoenn::MoveSlot seen_moves[4];
     for (size_t j = 0; j < 4; ++j) seen_moves[j].id = k.moves[j].raw;
     moves(t0.moves, seen_moves, "sets.moves", n, where);
     if (k.item.known()) CHECK("sets.item", t0.item, k.item.raw);
     if (k.ability.known()) CHECK("sets.ability", t0.ability, k.ability.raw);
   }
   for (uint8_t j = 0; j < 6; ++j) {
-    const Species b = bs.pokemon[j].species;
-    if (!seen[j] && b != birch::Bookkeeping::UNKNOWN && b != Species::None) {
+    const hoenn::Species b = bs.pokemon[j].species;
+    if (!seen[j] && b != birch::Bookkeeping::UNKNOWN && b != hoenn::Species::None) {
       fail(n, where, "pokemon.unseen", long(birch::Bookkeeping::UNKNOWN), long(b));
     }
   }
   // Numbered by appearance, only the active Pokémon's SLOT is public: the
   // log names Pokémon, not SLOTs, so the bench's order can't be followed.
   for (uint8_t k = 0; k < (exact ? 6 : 1); ++k) {
-    if (ts.pokemon[ts.order[k] - 1].species == Species::None) continue;
+    if (ts.pokemon[ts.order[k] - 1].species == hoenn::Species::None) continue;
     const uint8_t want = number(s, ts.order[k]);
     if (want == 0) {
       if (bs.pokemon[bs.order[k] - 1].species != birch::Bookkeeping::UNKNOWN) {
@@ -251,14 +249,14 @@ void compare_side(const Battle& truth, const Battle& start, const Durations& dur
   }
 
   // The active Pokémon.
-  const ActivePokemon& ta = ts.active;
-  const ActivePokemon& ba = bs.active;
+  const hoenn::ActivePokemon& ta = ts.active;
+  const hoenn::ActivePokemon& ba = bs.active;
   CHECK("active.species", ta.species, ba.species);
-  if (ta.species != Species::None) {
+  if (ta.species != hoenn::Species::None) {
     CHECK("active.types[0]", ta.types[0], ba.types[0]);
     CHECK("active.types[1]", ta.types[1], ba.types[1]);
-    const Boosts& x = ta.boosts;
-    const Boosts& y = ba.boosts;
+    const hoenn::Boosts& x = ta.boosts;
+    const hoenn::Boosts& y = ba.boosts;
     CHECK("active.boosts.atk", x.atk, y.atk);
     CHECK("active.boosts.def", x.def, y.def);
     CHECK("active.boosts.spe", x.spe, y.spe);
@@ -267,7 +265,7 @@ void compare_side(const Battle& truth, const Battle& start, const Durations& dur
     CHECK("active.boosts.acc", x.acc, y.acc);
     CHECK("active.boosts.eva", x.eva, y.eva);
     moves(ta.moves, ba.moves, "active.moves", n, where, "active.pp");
-    if (ba.ability != birch::Bookkeeping::UNKNOWN_ABILITY && ba.ability != Ability::None) {
+    if (ba.ability != birch::Bookkeeping::UNKNOWN_ABILITY && ba.ability != hoenn::Ability::None) {
       CHECK("active.ability", ta.ability, ba.ability);
     }
     const size_t foe = 1 - s;
@@ -275,8 +273,8 @@ void compare_side(const Battle& truth, const Battle& start, const Durations& dur
   }
 
   // The side's conditions; the future attacker is on the other side.
-  const SideConditions& x = ts.conditions;
-  const SideConditions& y = bs.conditions;
+  const hoenn::SideConditions& x = ts.conditions;
+  const hoenn::SideConditions& y = bs.conditions;
   CHECK("conditions.spikes", x.spikes, y.spikes);
   TIMER("conditions.reflect", x.reflect, y.reflect);
   TIMER("conditions.light_screen", x.light_screen, y.light_screen);
@@ -289,11 +287,11 @@ void compare_side(const Battle& truth, const Battle& start, const Durations& dur
   TIMER("future_sight_move", ts.future_sight_move, bs.future_sight_move);
   CHECK("recycle_item", ts.recycle_item, bs.recycle_item);
 
-  const Durations::Side& td = durations.get(Player(s));
-  const Durations::Side& bd = bk.durations.get(Player(s));
+  const hoenn::Durations::Side& td = durations.get(hoenn::Player(s));
+  const hoenn::Durations::Side& bd = bk.durations.get(hoenn::Player(s));
   // Sleep by SLOT: each side's own order, matched by Pokémon.
   for (uint8_t k = 0; k < 6; ++k) {
-    if (ts.pokemon[ts.order[k] - 1].species == Species::None) continue;
+    if (ts.pokemon[ts.order[k] - 1].species == hoenn::Species::None) continue;
     const uint8_t at = number(s, ts.order[k]);
     if (at == 0) continue;
     uint8_t j = 0;
@@ -310,7 +308,7 @@ void compare_side(const Battle& truth, const Battle& start, const Durations& dur
   TIMER("durations.attacking", td.attacking, bd.attacking);
 }
 
-void compare(const Battle& truth, const Battle& start, const Durations& durations, const Result& result,
+void compare(const hoenn::Battle& truth, const hoenn::Battle& start, const hoenn::Durations& durations, const hoenn::Result& result,
              const birch::Bookkeeping& bk, const Numbering& number, Counts& n, const Where& where) {
   CHECK("turn", truth.turn, bk.battle.turn);
   TIMER("field.weather", truth.field.weather, bk.battle.field.weather);
@@ -322,29 +320,29 @@ void compare(const Battle& truth, const Battle& start, const Durations& duration
   for (size_t s = 0; s < 2; ++s) compare_side(truth, start, durations, bk, s, number, n, where);
 }
 
-void play(const Team& t1, const Team& t2, uint64_t seed, uint64_t game, std::mt19937_64& rng, Counts& n) {
-  Battle battle = *helpers::init_battle(seed, t1, t2);
-  const Battle start = battle;
-  std::vector<uint8_t> buffer(protocol::MAX_LOG_SIZE), copy;
-  protocol::Writer writer{buffer.data(), buffer.size(), 0};
-  Recorded o{protocol::fixed_log(writer), {}, {}};
+void play(const hoenn::Team& t1, const hoenn::Team& t2, uint64_t seed, uint64_t game, std::mt19937_64& rng, Counts& n) {
+  hoenn::Battle battle = *hoenn::helpers::init_battle(seed, t1, t2);
+  const hoenn::Battle start = battle;
+  std::vector<uint8_t> buffer(hoenn::protocol::MAX_LOG_SIZE), copy;
+  hoenn::protocol::Writer writer{buffer.data(), buffer.size(), 0};
+  Recorded o{hoenn::protocol::fixed_log(writer), {}, {}};
   const std::array<uint8_t, 2> teamsize{uint8_t(t1.size()), uint8_t(t2.size())};
   birch::Bookkeeping bk[3] = {birch::Bookkeeping(teamsize), birch::Bookkeeping(teamsize),
                               birch::Bookkeeping(teamsize)};
   std::vector<std::vector<birch::Obs>> history[3];
-  protocol::View views[2] = {{Player::P1}, {Player::P2}};
+  hoenn::protocol::View views[2] = {{hoenn::Player::P1}, {hoenn::Player::P2}};
 
-  Choice c1 = Choice::pass(), c2 = Choice::pass();
-  std::array<Choice, MAX_CHOICES> o1{}, o2{};
+  hoenn::Choice c1 = hoenn::Choice::pass(), c2 = hoenn::Choice::pass();
+  std::array<hoenn::Choice, hoenn::MAX_CHOICES> o1{}, o2{};
   for (uint64_t u = 0;; ++u) {
     writer.reset();
-    const Result result = update(battle, c1, c2, o);
+    const hoenn::Result result = update(battle, c1, c2, o);
     const std::span<const uint8_t> bytes(buffer.data(), writer.pos);
     n.updates++;
     static const char* dump = getenv("DUMP");
     if (dump && std::strtoull(dump, nullptr, 10) == game) {
-      static const format::Names names;
-      format::Formatter f(names, true);
+      static const hoenn::format::Names names;
+      hoenn::format::Formatter f(names, true);
       std::printf("-- update %llu\n", (unsigned long long)u);
       for (const std::string& line : f.format(bytes)) std::printf("%s\n", line.c_str());
     }
@@ -358,7 +356,7 @@ void play(const Team& t1, const Team& t2, uint64_t seed, uint64_t game, std::mt1
       const Numbering number{stream, views};
       compare(battle, start, o.chance.durations, result, bk[stream], number, n, where);
       for (size_t s = 0; s < 2; ++s) {
-        const Team& team = s == 0 ? t1 : t2;
+        const hoenn::Team& team = s == 0 ? t1 : t2;
         const birch::Match match = birch::match(team, bk[stream].sets[s], teamsize[s]);
         CHECK("determinizer.distance", 0, match.distance);
         for (uint8_t i = 0; i < team.size(); ++i) {
@@ -370,8 +368,8 @@ void play(const Team& t1, const Team& t2, uint64_t seed, uint64_t game, std::mt1
       }
     }
     if (result.over()) break;
-    const uint8_t n1 = choices(battle, Player::P1, result.p1(), o1);
-    const uint8_t n2 = choices(battle, Player::P2, result.p2(), o2);
+    const uint8_t n1 = hoenn::choices(battle, hoenn::Player::P1, result.p1(), o1);
+    const uint8_t n2 = choices(battle, hoenn::Player::P2, result.p2(), o2);
     c1 = o1[std::uniform_int_distribution<uint8_t>(0, n1 - 1)(rng)];
     c2 = o2[std::uniform_int_distribution<uint8_t>(0, n2 - 1)(rng)];
   }
@@ -387,8 +385,8 @@ int main(int argc, char** argv) {
   std::mt19937_64 rng(seed);
   Counts n;
   for (uint64_t g = 0; g < games; g++) {
-    const Team t1 = random_team(rng);
-    const Team t2 = random_team(rng);
+    const hoenn::Team t1 = hoenn::random_team(rng);
+    const hoenn::Team t2 = hoenn::random_team(rng);
     play(t1, t2, rng(), g, rng, n);
   }
   std::printf("%llu games, %llu updates (three streams each)\n", (unsigned long long)n.games,

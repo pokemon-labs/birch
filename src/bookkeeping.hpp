@@ -84,7 +84,6 @@
 
 #pragma once
 
-
 #include <array>
 #include <cassert>
 #include <cstdint>
@@ -527,8 +526,8 @@ constexpr void Bookkeeping::trick_item(hoenn::ID giver, hoenn::Item item) {
   if (tricked_[uint8_t(giver.player())] == UNKNOWN_ITEM) set(giver).item = item;
 }
 
-
 constexpr void Bookkeeping::apply(const Obs& latest, const History& history) {
+  namespace pr = hoenn::protocol;
 
   using hoenn::Choice;
   using hoenn::Result;
@@ -536,35 +535,35 @@ constexpr void Bookkeeping::apply(const Obs& latest, const History& history) {
 
   // What the message before this one did, which this one decides. The update
   // never ends on either. An amendment decides nothing but [miss].
-  if (const Obs* b = previous(history); b && m.type != ArgType::LastStill && m.type != ArgType::LastNoTarget) {
+  if (const Obs* b = bookkeeping::previous(history); b && m.type != hoenn::protocol::ArgType::LastStill && m.type != hoenn::protocol::ArgType::LastNoTarget) {
     // The Sleep Talk turns: |cant|slp ends the attempt unless the move is
     // Sleep Talk or Snore, whose attempt goes on with its user's next
     // canceler message or move line; that adds one, a plain |cant| zeroes.
-    if (b->type == ArgType::Cant && pr::Cant(b->u8(1)) == pr::Cant::Sleep) {
-      const ID who = b->id(0);
+    if (b->type == hoenn::protocol::ArgType::Cant && pr::Cant(b->u8(1)) == pr::Cant::Sleep) {
+      const hoenn::ID who = b->id(0);
       bool talks = false;
-      if (m.type == ArgType::Move || m.type == ArgType::Cant) talks = m.id(0) == who;
-      if (m.type == ArgType::Activate) {
+      if (m.type == hoenn::protocol::ArgType::Move || m.type == hoenn::protocol::ArgType::Cant) talks = m.id(0) == who;
+      if (m.type == hoenn::protocol::ArgType::Activate) {
         const pr::Activate a = pr::Activate(m.u8(1));
         talks = m.id(0) == who && (a == pr::Activate::Confusion || a == pr::Activate::Attract);
       }
-      if (m.type == ArgType::End) talks = m.id(0) == who && pr::End(m.u8(1)) == pr::End::Confusion;
+      if (m.type == hoenn::protocol::ArgType::End) talks = m.id(0) == who && pr::End(m.u8(1)) == pr::End::Confusion;
       hoenn::Volatiles& v = volatiles(who);
       v.status_counter = talks ? uint8_t(v.status_counter + 1) : 0;
     }
     // A Thrash starts with a hit: not on a miss, an immunity, Protect or a
     // failure.
-    if (b->type == ArgType::Move && thrashes(b->move(1)) && pr::MoveFrom(b->u8(4)) != pr::MoveFrom::LockedMove) {
-      bool stopped = m.type == ArgType::LastMiss || m.type == ArgType::Miss || m.type == ArgType::Immune ||
-                     m.type == ArgType::Fail;
-      if (m.type == ArgType::Activate) stopped |= pr::Activate(m.u8(1)) == pr::Activate::Protect;
+    if (b->type == hoenn::protocol::ArgType::Move && bookkeeping::thrashes(b->move(1)) && pr::MoveFrom(b->u8(4)) != pr::MoveFrom::LockedMove) {
+      bool stopped = m.type == hoenn::protocol::ArgType::LastMiss || m.type == hoenn::protocol::ArgType::Miss || m.type == hoenn::protocol::ArgType::Immune ||
+                     m.type == hoenn::protocol::ArgType::Fail;
+      if (m.type == hoenn::protocol::ArgType::Activate) stopped |= pr::Activate(m.u8(1)) == pr::Activate::Protect;
       if (!stopped) durations.get(b->id(0).player()).attacking = 1;
     }
     // Wish, unless snatched or failed.
-    if (b->type == ArgType::Move && b->move(1) == hoenn::Move::Wish) {
-      const ID user = b->id(0);
-      const bool snatched = m.type == ArgType::Activate && pr::Activate(m.u8(1)) == pr::Activate::Snatch;
-      const bool failed = m.type == ArgType::Fail && m.id(0) == user;
+    if (b->type == hoenn::protocol::ArgType::Move && b->move(1) == hoenn::Move::Wish) {
+      const hoenn::ID user = b->id(0);
+      const bool snatched = m.type == hoenn::protocol::ArgType::Activate && pr::Activate(m.u8(1)) == pr::Activate::Snatch;
+      const bool failed = m.type == hoenn::protocol::ArgType::Fail && m.id(0) == user;
       hoenn::SideConditions& c = side(user).conditions;
       if (!snatched && !failed && c.wish == 0) {
         c.wish = 2;
@@ -575,17 +574,17 @@ constexpr void Bookkeeping::apply(const Obs& latest, const History& history) {
 
   const auto tick = [&] {
     bool thrash[2];
-    for (const Player q : {Player::P1, Player::P2}) {
-      thrash[uint8_t(q)] = durations.get(q).attacking != 0 && !uproar(history, q);
+    for (const hoenn::Player q : {hoenn::Player::P1, hoenn::Player::P2}) {
+      thrash[uint8_t(q)] = durations.get(q).attacking != 0 && !bookkeeping::uproar(history, q);
     }
     end_of_turn(thrash);
   };
-  if (residual(m) && !residuals_ran(history)) tick();
+  if (bookkeeping::residual(m) && !bookkeeping::residuals_ran(history)) tick();
 
   switch (m.type) {
-  case ArgType::Switch:
-  case ArgType::Drag: {
-    const ID who = m.id(0);
+  case hoenn::protocol::ArgType::Switch:
+  case hoenn::protocol::ArgType::Drag: {
+    const hoenn::ID who = m.id(0);
     hoenn::Pokemon& n = mon(who);
     const hoenn::Species species = hoenn::Species(m.u16(1));
     const bool rest = n.status.self_inflicted() && hoenn::Status{m.u8(9)}.asleep();
@@ -594,16 +593,16 @@ constexpr void Bookkeeping::apply(const Obs& latest, const History& history) {
     n.types[0] = hoenn::get(species).types[0];
     n.types[1] = hoenn::get(species).types[1];
     n.personality = {m.u8(3)};
-    n.status = status(m.u8(9), rest);
+    n.status = bookkeeping::status(m.u8(9), rest);
     KnownSet& k = set(who);
     k.species = species;
     k.level = n.level;
     k.gender = n.personality.gender();
-    set_hp(n, m, 5);
-    switch_in(who, m.type == ArgType::Switch && pr::SwitchFrom(m.u8(10)) == pr::SwitchFrom::BatonPass);
+    bookkeeping::set_hp(n, m, 5);
+    switch_in(who, m.type == hoenn::protocol::ArgType::Switch && pr::SwitchFrom(m.u8(10)) == pr::SwitchFrom::BatonPass);
     if (battle.turn != 0) {
       // A replacement or a Baton Pass recipient chooses nothing more.
-      if (who.player() == Player::P1) {
+      if (who.player() == hoenn::Player::P1) {
         result = Result::init(Result::None, Choice::Pass, result.p2());
       } else {
         result = Result::init(Result::None, result.p1(), Choice::Pass);
@@ -611,9 +610,9 @@ constexpr void Bookkeeping::apply(const Obs& latest, const History& history) {
     }
     break;
   }
-  case ArgType::Damage: {
-    const ID who = m.id(0);
-    set_hp(mon(who), m, 1);
+  case hoenn::protocol::ArgType::Damage: {
+    const hoenn::ID who = m.id(0);
+    bookkeeping::set_hp(mon(who), m, 1);
     const pr::Damage cause = pr::Damage(m.u8(6));
     if (cause == pr::Damage::Poison && mon(who).status.badly_poisoned()) {
       hoenn::Volatiles& v = volatiles(who);
@@ -627,24 +626,24 @@ constexpr void Bookkeeping::apply(const Obs& latest, const History& history) {
     if (cause == pr::Damage::Ability) reveal_ability(m.id(8), hoenn::Ability(m.u8(7)));
     break;
   }
-  case ArgType::Heal: {
-    set_hp(mon(m.id(0)), m, 1);
+  case hoenn::protocol::ArgType::Heal: {
+    bookkeeping::set_hp(mon(m.id(0)), m, 1);
     const pr::Heal cause = pr::Heal(m.u8(6));
     if (cause == pr::Heal::Item) reveal_item(m.id(0), hoenn::Item(m.u8(7)));
     if (cause == pr::Heal::Ability) reveal_ability(m.id(0), hoenn::Ability(m.u8(7)));
     break;
   }
-  case ArgType::SetHP: set_hp(mon(m.id(0)), m, 1); break;
-  case ArgType::Move: {
-    const ID user = m.id(0);
+  case hoenn::protocol::ArgType::SetHP: bookkeeping::set_hp(mon(m.id(0)), m, 1); break;
+  case hoenn::protocol::ArgType::Move: {
+    const hoenn::ID user = m.id(0);
     const hoenn::Move move = m.move(1);
     const pr::MoveFrom from = pr::MoveFrom(m.u8(4));
     hoenn::Volatiles& v = volatiles(user);
     if (move == hoenn::Move::BatonPass) {
-      result = user.player() == Player::P1 ? Result::init(Result::None, Choice::Switch, Choice::Pass)
+      result = user.player() == hoenn::Player::P1 ? Result::init(Result::None, Choice::Switch, Choice::Pass)
                                            : Result::init(Result::None, Choice::Pass, Choice::Switch);
     }
-    if (protects(move) && v.stall == 0) v.protect_uses = 0;
+    if (bookkeeping::protects(move) && v.stall == 0) v.protect_uses = 0;
     // The user's own move: not one another move called, unless Sleep
     // Talk (from its own moves) or Pursuit (itself); and not a forced
     // turn, whose first was seen unless a call started it.
@@ -663,7 +662,7 @@ constexpr void Bookkeeping::apply(const Obs& latest, const History& history) {
     }
     break;
   }
-  case ArgType::Cant: {
+  case hoenn::protocol::ArgType::Cant: {
     const pr::Cant reason = pr::Cant(m.u8(1));
     if (reason == pr::Cant::Sleep) {
       uint8_t& count = sleep(m.id(0));
@@ -677,39 +676,39 @@ constexpr void Bookkeeping::apply(const Obs& latest, const History& history) {
     if (reason == pr::Cant::Damp) reveal_ability(m.id(0), hoenn::Ability::Damp);
     break;
   }
-  case ArgType::Immune: {
+  case hoenn::protocol::ArgType::Immune: {
     const pr::Immune why = pr::Immune(m.u8(1));
     if (why == pr::Immune::Ability || why == pr::Immune::Confusion) reveal_ability(m.id(0), hoenn::Ability(m.u8(2)));
     break;
   }
-  case ArgType::Fail:
+  case hoenn::protocol::ArgType::Fail:
     if (pr::Fail(m.u8(1)) == pr::Fail::Unboost || pr::Fail(m.u8(1)) == pr::Fail::Ability) {
       reveal_ability(m.id(0), hoenn::Ability(m.u8(2)));
     }
-    if (const Obs* u = last_move(history, m.id(0))) {
+    if (const Obs* u = bookkeeping::last_move(history, m.id(0))) {
       if (u->move(1) == hoenn::Move::BatonPass) result = Result::start();
-      if (protects(u->move(1))) volatiles(m.id(0)).protect_uses = 0;
+      if (bookkeeping::protects(u->move(1))) volatiles(m.id(0)).protect_uses = 0;
     }
     break;
-  case ArgType::Faint: {
-    const ID who = m.id(0);
+  case hoenn::protocol::ArgType::Faint: {
+    const hoenn::ID who = m.id(0);
     faint(who);
     const Choice::Type p1 =
-        who.player() == Player::P1 || result.p1() == Choice::Switch ? Choice::Switch : Choice::Pass;
+        who.player() == hoenn::Player::P1 || result.p1() == Choice::Switch ? Choice::Switch : Choice::Pass;
     const Choice::Type p2 =
-        who.player() == Player::P2 || result.p2() == Choice::Switch ? Choice::Switch : Choice::Pass;
+        who.player() == hoenn::Player::P2 || result.p2() == Choice::Switch ? Choice::Switch : Choice::Pass;
     result = Result::init(Result::None, p1, p2);
     break;
   }
-  case ArgType::Turn:
-    if (battle.turn != 0 && !residuals_ran(history)) tick();
+  case hoenn::protocol::ArgType::Turn:
+    if (battle.turn != 0 && !bookkeeping::residuals_ran(history)) tick();
     // Yawn's sleep comes before Thrash's step in the residuals, which ends
     // the lock, but the step may have been taken already; a Lum or Chesto
     // Berry's cure in between keeps it. Only that sleep leaves a count of 2
     // on a sleeper here.
-    for (const Player q : {Player::P1, Player::P2}) {
+    for (const hoenn::Player q : {hoenn::Player::P1, hoenn::Player::P2}) {
       uint8_t& c = durations.get(q).attacking;
-      if (c == 2 && battle.side(q).get(1).status.asleep() && !uproar(history, q)) c = 0;
+      if (c == 2 && battle.side(q).get(1).status.asleep() && !bookkeeping::uproar(history, q)) c = 0;
     }
     for (hoenn::Side& s : battle.sides) {
       if (s.active.volatiles.first_turn != 0) s.active.volatiles.first_turn--;
@@ -717,61 +716,61 @@ constexpr void Bookkeeping::apply(const Obs& latest, const History& history) {
     battle.turn = m.u16(0);
     result = Result::start();
     break;
-  case ArgType::Win:
-    result = Result::init(Player(m.u8(0) & 1) == Player::P1 ? Result::Win : Result::Lose, Choice::Pass,
+  case hoenn::protocol::ArgType::Win:
+    result = Result::init(hoenn::Player(m.u8(0) & 1) == hoenn::Player::P1 ? Result::Win : Result::Lose, Choice::Pass,
                           Choice::Pass);
     break;
-  case ArgType::Tie: result = Result::init(Result::Tie, Choice::Pass, Choice::Pass); break;
-  case ArgType::Status: {
-    const ID who = m.id(0);
+  case hoenn::protocol::ArgType::Tie: result = Result::init(Result::Tie, Choice::Pass, Choice::Pass); break;
+  case hoenn::protocol::ArgType::Status: {
+    const hoenn::ID who = m.id(0);
     const bool asleep = hoenn::Status{m.u8(1)}.asleep();
     const bool rest = pr::StatusFrom(m.u8(2)) == pr::StatusFrom::Move && m.move(3) == hoenn::Move::Rest;
-    mon(who).status = status(m.u8(1), rest);
+    mon(who).status = bookkeeping::status(m.u8(1), rest);
     volatiles(who).status_counter = 0;
     if (asleep) sleep(who) = 1;
     // Static's, Synchronize's and the like's holder is the [of].
     if (pr::StatusFrom(m.u8(2)) == pr::StatusFrom::Ability) reveal_ability(m.id(4), hoenn::Ability(m.u8(3)));
     break;
   }
-  case ArgType::CureStatus:
+  case hoenn::protocol::ArgType::CureStatus:
     if (pr::Cure(m.u8(2)) == pr::Cure::NaturalCure) reveal_ability(m.id(0), hoenn::Ability::NaturalCure);
     mon(m.id(0)).status = hoenn::Status::none();
     sleep(m.id(0)) = 0;
     if (m.u8(3) == 0) volatiles(m.id(0)).status_counter = 0;
     break;
-  case ArgType::CureTeam:
+  case hoenn::protocol::ArgType::CureTeam:
     for (hoenn::Pokemon& n : side(m.id(0)).pokemon) n.status = hoenn::Status::none();
     volatiles(m.id(0)).status_counter = 0;
     for (uint8_t& c : durations.get(m.id(0).player()).sleep) c = 0;
     break;
-  case ArgType::Boost: {
-    const ID who = m.id(0);
+  case hoenn::protocol::ArgType::Boost: {
+    const hoenn::ID who = m.id(0);
     const uint8_t stat = m.u8(1);
-    int8_t& b = stage(active(who).boosts, stat & 7);
+    int8_t& b = bookkeeping::stage(active(who).boosts, stat & 7);
     b = int8_t(stat & pr::BOOST_DOWN ? b - m.u8(2) : b + m.u8(2));
     assert(b >= -6 && b <= 6);
     if (stat & pr::BOOST_ITEM) reveal_item(who, hoenn::Item(m.u8(3)));
     // Defense Curl and Minimize set their flag with the raise, which
     // prints even at +6; a snatched one sets the snatcher's.
-    if (const Obs* u = last_move(history, who)) {
+    if (const Obs* u = bookkeeping::last_move(history, who)) {
       if (u->move(1) == hoenn::Move::DefenseCurl) volatiles(who).defense_curl = true;
       if (u->move(1) == hoenn::Move::Minimize) volatiles(who).minimized = true;
     }
     break;
   }
-  case ArgType::SetBoost: active(m.id(0)).boosts.atk = 6; break;
-  case ArgType::CopyBoost: active(m.id(0)).boosts = active(m.id(1)).boosts; break;
-  case ArgType::ClearAllBoost:
+  case hoenn::protocol::ArgType::SetBoost: active(m.id(0)).boosts.atk = 6; break;
+  case hoenn::protocol::ArgType::CopyBoost: active(m.id(0)).boosts = active(m.id(1)).boosts; break;
+  case hoenn::protocol::ArgType::ClearAllBoost:
     for (hoenn::Side& s : battle.sides) s.active.boosts = hoenn::Boosts{};
     break;
-  case ArgType::ClearNegativeBoost: {
+  case hoenn::protocol::ArgType::ClearNegativeBoost: {
     hoenn::Boosts& b = active(m.id(0)).boosts;
     for (uint8_t i = 0; i < 7; ++i) {
-      if (stage(b, i) < 0) stage(b, i) = 0;
+      if (bookkeeping::stage(b, i) < 0) bookkeeping::stage(b, i) = 0;
     }
     break;
   }
-  case ArgType::Transform: {
+  case hoenn::protocol::ArgType::Transform: {
     hoenn::ActivePokemon& a = active(m.id(0));
     const hoenn::ActivePokemon& t = active(m.id(1));
     a.species = t.species;
@@ -788,9 +787,9 @@ constexpr void Bookkeeping::apply(const Obs& latest, const History& history) {
     a.volatiles.transformed = true;
     break;
   }
-  case ArgType::Activate: {
+  case hoenn::protocol::ArgType::Activate: {
     using A = pr::Activate;
-    const ID who = m.id(0);
+    const hoenn::ID who = m.id(0);
     switch (A(m.u8(1))) {
     case A::Confusion: {
       uint8_t& c = durations.get(who.player()).confusion;
@@ -799,7 +798,7 @@ constexpr void Bookkeeping::apply(const Obs& latest, const History& history) {
     }
     case A::Bound:
       durations.get(who.player()).binding = 1;
-      volatiles(who).wrapped_move = activate_move(m);
+      volatiles(who).wrapped_move = bookkeeping::activate_move(m);
       break;
     case A::Trapped: volatiles(who).escape_prevention = true; break;
     case A::SuctionCups: reveal_ability(who, hoenn::Ability::SuctionCups); break;
@@ -807,7 +806,7 @@ constexpr void Bookkeeping::apply(const Obs& latest, const History& history) {
     case A::FocusBand: reveal_item(who, hoenn::Item::FocusBand); break;
     case A::Trick: {
       // Both hands empty until the -item lines fill them.
-      for (const ID id : {who, m.id(m.size() - 1)}) {
+      for (const hoenn::ID id : {who, m.id(m.size() - 1)}) {
         tricked_[uint8_t(id.player())] = mon(id).item;
         mon(id).item = hoenn::Item::None;
       }
@@ -825,11 +824,11 @@ constexpr void Bookkeeping::apply(const Obs& latest, const History& history) {
     }
     case A::Mimic: {
       // Mimic's slot takes the move; Sketch's too, for good.
-      const Obs* u = last_move(history, who);
+      const Obs* u = bookkeeping::last_move(history, who);
       assert(u && (u->move(1) == hoenn::Move::Mimic || u->move(1) == hoenn::Move::Sketch));
       const hoenn::Move used = u->move(1);
       hoenn::ActivePokemon& a = active(who);
-      hoenn::Move move = activate_move(m);
+      hoenn::Move move = bookkeeping::activate_move(m);
       if (hoenn::is_hidden_power(move)) move = hoenn::Move::HiddenPower;
       const uint8_t base = hoenn::get(move).pp;
       for (uint8_t k = 0; k < 4; ++k) {
@@ -845,17 +844,17 @@ constexpr void Bookkeeping::apply(const Obs& latest, const History& history) {
       break;
     }
     case A::Leppa: {
-      const hoenn::Move move = activate_move(m);
+      const hoenn::Move move = bookkeeping::activate_move(m);
       reveal(who, move);
       const uint8_t max = hoenn::max_pp(hoenn::is_hidden_power(move) ? hoenn::Move::HiddenPower : move);
       set_pp(who, move, max < 10 ? max : 10);
       break;
     }
     case A::Spite:
-      reveal(who, activate_move(m));
-      use_pp(who, activate_move(m), m.u8(4));
+      reveal(who, bookkeeping::activate_move(m));
+      use_pp(who, bookkeeping::activate_move(m), m.u8(4));
       break;
-    case A::Grudge: set_pp(who, activate_move(m), 0); break;
+    case A::Grudge: set_pp(who, bookkeeping::activate_move(m), 0); break;
     case A::Snatch:
       // Pressure on the snatched move's user takes a PP from Snatch.
       if (active(m.id(m.size() - 1)).ability == hoenn::Ability::Pressure) use_pp(who, hoenn::Move::Snatch, 1);
@@ -869,9 +868,9 @@ constexpr void Bookkeeping::apply(const Obs& latest, const History& history) {
     }
     break;
   }
-  case ArgType::Start: {
+  case hoenn::protocol::ArgType::Start: {
     using S = pr::Start;
-    const ID who = m.id(0);
+    const hoenn::ID who = m.id(0);
     const S effect = S(m.u8(1));
     hoenn::Volatiles& v = volatiles(who);
     hoenn::Durations::Side& d = durations.get(who.player());
@@ -919,7 +918,7 @@ constexpr void Bookkeeping::apply(const Obs& latest, const History& history) {
     case S::Disable:
       reveal(who, m.move(2));
       v.disabled_move = hoenn::is_hidden_power(m.move(2)) ? hoenn::Move::HiddenPower : m.move(2);
-      d.disable = acted(history, who.player()) ? 1 : 2;
+      d.disable = bookkeeping::acted(history, who.player()) ? 1 : 2;
       break;
     case S::TypeChange:
     case S::ColorChange:
@@ -932,9 +931,9 @@ constexpr void Bookkeeping::apply(const Obs& latest, const History& history) {
     }
     break;
   }
-  case ArgType::End: {
+  case hoenn::protocol::ArgType::End: {
     using E = pr::End;
-    const ID who = m.id(0);
+    const hoenn::ID who = m.id(0);
     const E effect = E(m.u8(1));
     if (effect == E::FutureMove) {
       hoenn::Side& s = side(who);
@@ -980,7 +979,7 @@ constexpr void Bookkeeping::apply(const Obs& latest, const History& history) {
     }
     break;
   }
-  case ArgType::SingleTurn: {
+  case hoenn::protocol::ArgType::SingleTurn: {
     const pr::SingleTurn effect = pr::SingleTurn(m.u8(1));
     if (effect == pr::SingleTurn::FocusPunch) reveal(m.id(0), hoenn::Move::FocusPunch);
     if (effect == pr::SingleTurn::Protect || effect == pr::SingleTurn::Endure) {
@@ -990,9 +989,9 @@ constexpr void Bookkeeping::apply(const Obs& latest, const History& history) {
     }
     break;
   }
-  case ArgType::SideStart: {
+  case hoenn::protocol::ArgType::SideStart: {
     using C = pr::SideCondition;
-    hoenn::SideConditions& c = battle.side(Player(m.u8(0) & 1)).conditions;
+    hoenn::SideConditions& c = battle.side(hoenn::Player(m.u8(0) & 1)).conditions;
     switch (C(m.u8(1))) {
     case C::Reflect: c.reflect = 5; break;
     case C::LightScreen: c.light_screen = 5; break;
@@ -1003,9 +1002,9 @@ constexpr void Bookkeeping::apply(const Obs& latest, const History& history) {
     }
     break;
   }
-  case ArgType::SideEnd: {
+  case hoenn::protocol::ArgType::SideEnd: {
     using C = pr::SideCondition;
-    hoenn::SideConditions& c = battle.side(Player(m.u8(0) & 1)).conditions;
+    hoenn::SideConditions& c = battle.side(hoenn::Player(m.u8(0) & 1)).conditions;
     switch (C(m.u8(1))) {
     case C::Reflect: c.reflect = 0; break;
     case C::LightScreen: c.light_screen = 0; break;
@@ -1016,7 +1015,7 @@ constexpr void Bookkeeping::apply(const Obs& latest, const History& history) {
     }
     break;
   }
-  case ArgType::Weather: {
+  case hoenn::protocol::ArgType::Weather: {
     const pr::WeatherFrom from = pr::WeatherFrom(m.u8(1));
     if (from == pr::WeatherFrom::Upkeep) break;
     hoenn::Field& f = battle.field;
@@ -1026,8 +1025,8 @@ constexpr void Bookkeeping::apply(const Obs& latest, const History& history) {
     if (f.permanent) reveal_ability(m.id(3), hoenn::Ability(m.u8(2)));
     break;
   }
-  case ArgType::Item: {
-    const ID who = m.id(0);
+  case hoenn::protocol::ArgType::Item: {
+    const hoenn::ID who = m.id(0);
     const hoenn::Item item = hoenn::Item(m.u8(1));
     switch (pr::ItemFrom(m.u8(2))) {
     case pr::ItemFrom::Thief:
@@ -1042,15 +1041,15 @@ constexpr void Bookkeeping::apply(const Obs& latest, const History& history) {
     // A White Herb that changed hands can be used up before its -item line
     // (setItem runs its onStart).
     const Obs* e = history.find_back([](const Obs& o) {
-      return o.type == ArgType::Move || o.type == ArgType::Activate || o.type == ArgType::Item ||
-             o.type == ArgType::EndItem;
+      return o.type == hoenn::protocol::ArgType::Move || o.type == hoenn::protocol::ArgType::Activate || o.type == hoenn::protocol::ArgType::Item ||
+             o.type == hoenn::protocol::ArgType::EndItem;
     });
-    const bool used = e && e->type == ArgType::EndItem && e->id(0) == who && hoenn::Item(e->u8(1)) == item;
+    const bool used = e && e->type == hoenn::protocol::ArgType::EndItem && e->id(0) == who && hoenn::Item(e->u8(1)) == item;
     mon(who).item = used ? hoenn::Item::None : item;
     break;
   }
-  case ArgType::EndItem: {
-    const ID who = m.id(0);
+  case hoenn::protocol::ArgType::EndItem: {
+    const hoenn::ID who = m.id(0);
     const hoenn::Item item = hoenn::Item(m.u8(1));
     const pr::EndItemFrom from = pr::EndItemFrom(m.u8(2));
     if (from == pr::EndItemFrom::None || from == pr::EndItemFrom::Eat) side(who).recycle_item = item;
@@ -1068,8 +1067,8 @@ constexpr void Bookkeeping::apply(const Obs& latest, const History& history) {
     }
     break;
   }
-  case ArgType::Ability: {
-    const ID who = m.id(0);
+  case hoenn::protocol::ArgType::Ability: {
+    const hoenn::ID who = m.id(0);
     const hoenn::Ability ability = hoenn::Ability(m.u8(1));
     const pr::AbilityFrom from = pr::AbilityFrom(m.u8(2));
     if (from == pr::AbilityFrom::Trace || from == pr::AbilityFrom::RolePlay) {
@@ -1082,7 +1081,7 @@ constexpr void Bookkeeping::apply(const Obs& latest, const History& history) {
     }
     break;
   }
-  case ArgType::FormeChange:
+  case hoenn::protocol::ArgType::FormeChange:
     active(m.id(0)).types[0] = hoenn::Type(m.u8(1));
     active(m.id(0)).types[1] = hoenn::Type(m.u8(1));
     reveal_ability(m.id(0), hoenn::Ability::Forecast);

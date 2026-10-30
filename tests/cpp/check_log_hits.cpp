@@ -53,17 +53,13 @@
 #include "model/stats_fine.hpp"
 #include "hits.hpp"
 
-
-
 namespace {
-
-
 
 // P1's view of an update: each |split|pN triplet becomes the exact line for
 // p1 and the public line for p2 (Showdown's extractChannelMessages). A split
 // with an empty public line (Pressure's) shows p2 nothing.
-Lines p1_view(const Lines& lines) {
-  Lines out;
+hoenn::harness::Lines p1_view(const hoenn::harness::Lines& lines) {
+  hoenn::harness::Lines out;
   for (size_t i = 0; i < lines.size(); i++) {
     const std::string& l = lines[i];
     if (!l.starts_with("|split|")) {
@@ -90,10 +86,10 @@ inline constexpr const char* KIND_NAMES[KINDS] = {"hit", "into a Substitute", "c
                                                   "confusion self-hit", "future attack's use"};
 
 struct Parsed {
-  Player attacker;
+  hoenn::Player attacker;
   uint8_t index;
   Kind kind;
-  Move move;
+  hoenn::Move move;
   bool crit;
   bool ko;      // the damaged Pokémon fainted (shown as 0 fnt)
   bool guarded; // Endure or Focus Band activated just before it
@@ -106,7 +102,7 @@ struct Unrolled {
   uint64_t unknown = 0; // a bare -damage the parser can't place
 };
 
-Player side_of(std::string_view ident) { return ident[1] == '1' ? Player::P1 : Player::P2; }
+hoenn::Player side_of(std::string_view ident) { return ident[1] == '1' ? hoenn::Player::P1 : hoenn::Player::P2; }
 
 // The ident field of a line: "|-damage|p2a: X|..." gives "p2a: X".
 std::string_view field(std::string_view l, size_t n) {
@@ -118,8 +114,8 @@ std::string_view field(std::string_view l, size_t n) {
 
 // Whether `move` deals damage through a roll. Fixed damage and OHKO moves
 // don't; everything else with power does (power callbacks included).
-bool rolls(Move move) {
-  const MoveData& data = get(move);
+bool rolls(hoenn::Move move) {
+  const hoenn::MoveData& data = get(move);
   if (data.bp == 0) return false;
   switch (data.effect) {
   case hoenn::Effect::Bide:
@@ -145,27 +141,27 @@ struct Parser {
   Unrolled unrolled;
   std::vector<std::string> anomalies;
 
-  void parse(const Lines& view) {
+  void parse(const hoenn::harness::Lines& view) {
     hits.clear();
     anomalies.clear();
     bool acting = false;
-    Player actor = Player::P1;
-    Move move = Move::None;
+    hoenn::Player actor = hoenn::Player::P1;
+    hoenn::Move move = hoenn::Move::None;
     bool rolled = false, missed = false;
     uint8_t next[2] = {};
     bool crit[2] = {}, landing[2] = {}, guard = false;
 
-    auto add = [&](Player p, uint8_t i, Kind k, bool ko) {
-      hits.push_back({p, i, k, k == Self ? Move::None : move, crit[uint8_t(p)], ko, guard});
+    auto add = [&](hoenn::Player p, uint8_t i, Kind k, bool ko) {
+      hits.push_back({p, i, k, k == Self ? hoenn::Move::None : move, crit[uint8_t(p)], ko, guard});
       crit[uint8_t(p)] = false;
       guard = false;
     };
     // A hit on p's Substitute: a future attack landing, or the move's.
-    auto substitute = [&](Player p) {
+    auto substitute = [&](hoenn::Player p) {
       if (landing[uint8_t(p)]) {
         landing[uint8_t(p)] = false;
         unrolled.landing++;
-      } else if (acting && rolled && p == foe(actor)) {
+      } else if (acting && rolled && p == hoenn::foe(actor)) {
         add(actor, next[uint8_t(actor)]++, Sub, false);
       }
     };
@@ -175,8 +171,8 @@ struct Parser {
       if (l.starts_with("|move|")) {
         acting = true;
         actor = side_of(field(l, 1));
-        move = move_named(field(l, 2));
-        rolled = move != Move::None && rolls(move);
+        move = hoenn::harness::move_named(field(l, 2));
+        rolled = move != hoenn::Move::None && rolls(move);
         // Not the line's [miss]: Showdown's attrLastMove appends it to the
         // last |move| line of the battle, so a future attack missing at its
         // landing marks the turn's last move (sim/battle.ts:3118).
@@ -188,16 +184,16 @@ struct Parser {
                  l.starts_with("|cant|") || l.starts_with("|turn|")) {
         acting = false;
       } else if (l.starts_with("|-crit|")) {
-        crit[uint8_t(foe(side_of(field(l, 1))))] = true;
+        crit[uint8_t(hoenn::foe(side_of(field(l, 1))))] = true;
       } else if (l.starts_with("|-activate|")) {
-        const Player p = side_of(field(l, 1));
+        const hoenn::Player p = side_of(field(l, 1));
         const std::string_view what = field(l, 2);
         if (what == "move: Endure" || what == "item: Focus Band") guard = true;
         // Protect stops the move like a miss: High Jump Kick crashes.
-        if (what == "Protect" && acting && p == foe(actor)) missed = true;
+        if (what == "Protect" && acting && p == hoenn::foe(actor)) missed = true;
         if (what == "Substitute") substitute(p);
       } else if (l.starts_with("|-end|")) {
-        const Player p = side_of(field(l, 1));
+        const hoenn::Player p = side_of(field(l, 1));
         const std::string_view what = field(l, 2);
         // A Substitute broken by a hit, unless its -activate came first.
         // The hit that breaks a Substitute shows only this line.
@@ -211,7 +207,7 @@ struct Parser {
         if (what == "move: Bide" && l.find("[silent]") == l.npos) {
           acting = true;
           actor = p;
-          move = Move::Bide;
+          move = hoenn::Move::Bide;
           rolled = false;
           missed = false;
         }
@@ -221,7 +217,7 @@ struct Parser {
           add(side_of(field(l, 1)), 0, Deferred, false);
         }
       } else if (l.starts_with("|-damage|")) {
-        const Player p = side_of(field(l, 1));
+        const hoenn::Player p = side_of(field(l, 1));
         const bool ko = field(l, 2).ends_with("fnt");
         if (l.find("[from] confusion") != l.npos) {
           add(p, 0, Self, ko);
@@ -232,7 +228,7 @@ struct Parser {
           unrolled.landing++;
         } else if (acting && !rolled) {
           unrolled.fixed++;
-        } else if (acting && p == foe(actor) && !missed) {
+        } else if (acting && p == hoenn::foe(actor) && !missed) {
           add(actor, next[uint8_t(actor)]++, Hit, ko);
         } else if (acting && p == actor && missed) {
           add(actor, 1, Crash, ko);
@@ -247,7 +243,7 @@ struct Parser {
 
 // Per place: attacker, kind, table power (or not), and what P1 sees of the
 // damage. The count, KOs and Endure / Focus Band.
-using Place = std::tuple<Player, Kind, bool>;
+using Place = std::tuple<hoenn::Player, Kind, bool>;
 struct Seen {
   uint64_t count = 0, crits = 0, kos = 0, guarded = 0, later = 0;
 };
@@ -258,47 +254,47 @@ struct Counts {
   std::map<std::string, uint64_t> failure_kinds;
 };
 
-bool rolled(const HitDraws& h) { return h.damage != 0 || h.lethal == Optional::True; }
+bool rolled(const hoenn::HitDraws& h) { return h.damage != 0 || h.lethal == hoenn::Optional::True; }
 
 void report_failure(Counts& n, const std::string& kind, const std::string& detail,
-                    const Lines& view, const Actions& actions, uint64_t game, uint16_t turn) {
+                    const hoenn::harness::Lines& view, const hoenn::Actions& actions, uint64_t game, uint16_t turn) {
   n.failures++;
   if (n.failure_kinds[kind]++ >= 3) return; // the first few of each kind
   std::printf("FAIL game %llu turn %u: %s: %s\n", (unsigned long long)game, turn, kind.c_str(),
               detail.c_str());
   for (uint8_t p = 0; p < 2; p++) {
-    const Action& a = actions.get(Player(p));
+    const hoenn::Action& a = actions.get(hoenn::Player(p));
     std::printf("  p%u rolls:", p + 1);
-    for (uint8_t i = 0; i < MAX_HITS; i++) {
-      if (a.hits[i].lethal == Optional::True) std::printf(" [%u] lethal", i);
+    for (uint8_t i = 0; i < hoenn::MAX_HITS; i++) {
+      if (a.hits[i].lethal == hoenn::Optional::True) std::printf(" [%u] lethal", i);
       if (a.hits[i].damage != 0) {
         std::printf(" [%u] %u%s", i, a.hits[i].damage,
-                    a.hits[i].crit == Optional::True ? " crit" : "");
+                    a.hits[i].crit == hoenn::Optional::True ? " crit" : "");
       }
     }
-    if (a.confusion == Optional::True) std::printf(" (hit itself)");
+    if (a.confusion == hoenn::Optional::True) std::printf(" (hit itself)");
     std::printf("\n");
   }
   for (const std::string& l : view) std::printf("  %s\n", l.c_str());
 }
 
-void check(const Parser& parser, const Lines& view, const Actions& actions, uint64_t game,
+void check(const Parser& parser, const hoenn::harness::Lines& view, const hoenn::Actions& actions, uint64_t game,
            uint16_t turn, Counts& n) {
   for (const std::string& a : parser.anomalies) {
     report_failure(n, "anomaly", a, view, actions, game, turn);
   }
-  bool found[2][MAX_HITS] = {};
+  bool found[2][hoenn::MAX_HITS] = {};
   for (const Parsed& h : parser.hits) {
-    const Action& a = actions.get(h.attacker);
+    const hoenn::Action& a = actions.get(h.attacker);
     char where[64];
     std::snprintf(where, sizeof where, "p%u hit %u (%s, %s)", uint8_t(h.attacker) + 1, h.index,
-                  KIND_NAMES[h.kind], display::MOVE_NAMES[size_t(h.move)].data());
-    if (h.index < MAX_HITS && !rolled(a.hits[h.index]) && (h.ko || h.guarded || h.kind == Sub)) {
+                  KIND_NAMES[h.kind], hoenn::display::MOVE_NAMES[size_t(h.move)].data());
+    if (h.index < hoenn::MAX_HITS && !rolled(a.hits[h.index]) && (h.ko || h.guarded || h.kind == Sub)) {
       n.undrawn++;
       found[uint8_t(h.attacker)][h.index] = true;
       continue;
     }
-    if (h.index >= MAX_HITS || !rolled(a.hits[h.index])) {
+    if (h.index >= hoenn::MAX_HITS || !rolled(a.hits[h.index])) {
       report_failure(n, "parsed a hit Chance didn't roll", where, view, actions, game, turn);
       continue;
     }
@@ -308,11 +304,11 @@ void check(const Parser& parser, const Lines& view, const Actions& actions, uint
     }
     found[uint8_t(h.attacker)][h.index] = true;
     // The crash's crit isn't shown, and a future attack doesn't crit.
-    if (h.kind != Crash && a.hits[h.index].lethal != Optional::True &&
-        h.crit != (a.hits[h.index].crit == Optional::True)) {
+    if (h.kind != Crash && a.hits[h.index].lethal != hoenn::Optional::True &&
+        h.crit != (a.hits[h.index].crit == hoenn::Optional::True)) {
       report_failure(n, "crit mismatch", where, view, actions, game, turn);
     }
-    if ((h.kind == Self) != (a.confusion == Optional::True && h.index == 0)) {
+    if ((h.kind == Self) != (a.confusion == hoenn::Optional::True && h.index == 0)) {
       report_failure(n, "confusion self-hit mismatch", where, view, actions, game, turn);
     }
     Seen& s = n.places[{h.attacker, h.kind, birch::table_power(h.move)}];
@@ -323,8 +319,8 @@ void check(const Parser& parser, const Lines& view, const Actions& actions, uint
     s.later += h.kind <= Sub && h.index > 0;
   }
   for (uint8_t p = 0; p < 2; p++) {
-    for (uint8_t i = 0; i < MAX_HITS; i++) {
-      if (!rolled(actions.get(Player(p)).hits[i])) continue;
+    for (uint8_t i = 0; i < hoenn::MAX_HITS; i++) {
+      if (!rolled(actions.get(hoenn::Player(p)).hits[i])) continue;
       n.rolls++;
       if (!found[p][i]) {
         char where[32];
@@ -335,21 +331,21 @@ void check(const Parser& parser, const Lines& view, const Actions& actions, uint
   }
 }
 
-void play(const Team& t1, const Team& t2, uint64_t seed, uint64_t game, std::mt19937_64& rng,
+void play(const hoenn::harness::Team& t1, const hoenn::harness::Team& t2, uint64_t seed, uint64_t game, std::mt19937_64& rng,
           Parser& parser, Counts& n) {
-  Game g(t1, t2, seed);
-  Lines lines;
-  Result result = g.step(Choice::pass(), Choice::pass(), lines);
-  std::array<Choice, MAX_CHOICES> c1{}, c2{};
+  hoenn::harness::Game g(t1, t2, seed);
+  hoenn::harness::Lines lines;
+  hoenn::Result result = g.step(hoenn::Choice::pass(), hoenn::Choice::pass(), lines);
+  std::array<hoenn::Choice, hoenn::MAX_CHOICES> c1{}, c2{};
   while (!result.over()) {
-    const Battle& battle = g.battle;
-    const uint8_t n1 = choices(battle, Player::P1, result.p1(), c1);
-    const uint8_t n2 = choices(battle, Player::P2, result.p2(), c2);
-    const Choice x = c1[std::uniform_int_distribution<uint8_t>(0, n1 - 1)(rng)];
-    const Choice y = c2[std::uniform_int_distribution<uint8_t>(0, n2 - 1)(rng)];
+    const hoenn::Battle& battle = g.battle;
+    const uint8_t n1 = hoenn::choices(battle, hoenn::Player::P1, result.p1(), c1);
+    const uint8_t n2 = choices(battle, hoenn::Player::P2, result.p2(), c2);
+    const hoenn::Choice x = c1[std::uniform_int_distribution<uint8_t>(0, n1 - 1)(rng)];
+    const hoenn::Choice y = c2[std::uniform_int_distribution<uint8_t>(0, n2 - 1)(rng)];
     const uint16_t turn = battle.turn;
     result = g.step(x, y, lines);
-    const Lines view = p1_view(lines);
+    const hoenn::harness::Lines view = p1_view(lines);
     parser.parse(view);
     check(parser, view, g.o.chance.actions, game, turn, n);
     n.updates++;
@@ -357,8 +353,8 @@ void play(const Team& t1, const Team& t2, uint64_t seed, uint64_t game, std::mt1
 }
 
 // What P1 sees of a place, and what it bounds (the foe is P2).
-const char* evidence(Player attacker, Kind k) {
-  const bool us = attacker == Player::P1;
+const char* evidence(hoenn::Player attacker, Kind k) {
+  const bool us = attacker == hoenn::Player::P1;
   switch (k) {
   case Hit: return us ? "% of foe HP: foe HP, Def/SpD" : "exact damage: foe Atk/SpA";
   case Sub: return us ? "break or not: foe HP, Def/SpD (bound)" : "break or not (ours is known): foe Atk/SpA (bound)";
@@ -381,13 +377,13 @@ int main(int argc, char** argv) {
     if (e.path().extension() == ".txt") files.push_back(e.path().string());
   }
   std::sort(files.begin(), files.end());
-  std::vector<Team> teams;
+  std::vector<hoenn::harness::Team> teams;
   for (const std::string& file : files) {
     std::ifstream in(file);
     std::stringstream ss;
     ss << in.rdbuf();
-    RNG parse_rng{0};
-    for (const auto& t : showdown::parse_teams(ss.str(), parse_rng)) {
+    hoenn::RNG parse_rng{0};
+    for (const auto& t : hoenn::showdown::parse_teams(ss.str(), parse_rng)) {
       if (t.value) teams.push_back(t.value->pokemon);
     }
   }
@@ -400,8 +396,8 @@ int main(int argc, char** argv) {
   Parser parser;
   Counts n;
   for (uint64_t i = 0; i < games; i++) {
-    const Team& t1 = teams[rng() % teams.size()];
-    const Team& t2 = teams[rng() % teams.size()];
+    const hoenn::harness::Team& t1 = teams[rng() % teams.size()];
+    const hoenn::harness::Team& t2 = teams[rng() % teams.size()];
     play(t1, t2, rng() >> 1, i, rng, parser, n);
   }
 

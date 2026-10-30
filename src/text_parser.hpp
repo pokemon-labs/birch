@@ -68,8 +68,7 @@
 
 namespace birch {
 
-
-using protocol::ArgType;
+using hoenn::protocol::ArgType;
 
 struct ParseError : std::runtime_error {
   using std::runtime_error::runtime_error;
@@ -78,7 +77,7 @@ struct ParseError : std::runtime_error {
 class TextParser {
  public:
   // `names` must give each Pokémon of a side a distinct nickname.
-  explicit TextParser(const format::Names& names) : names_(names) { tables(); }
+  explicit TextParser(const hoenn::format::Names& names) : names_(names) { tables(); }
 
   // One update's lines -> its bytes, ending with None.
   std::vector<uint8_t> parse(const std::vector<std::string>& lines) {
@@ -94,7 +93,7 @@ class TextParser {
     }
     out_.clear();
     move_at_ = NONE;
-    last_move_ = Move::None;
+    last_move_ = hoenn::Move::None;
     future_ = false;
     still_ = miss_ = notarget_ = 0;
     for (size_t i = 0; i < ls.size(); i++) {
@@ -121,25 +120,25 @@ class TextParser {
     }
   };
 
-  const format::Names& names_;
+  const hoenn::format::Names& names_;
   std::vector<uint8_t> out_;
 
   // The last |move| or -anim line: where its bytes end, and the amendments
   // its text shows that are still to be placed.
   size_t move_at_ = NONE;
   uint8_t still_ = 0, miss_ = 0, notarget_ = 0;
-  Move last_move_ = Move::None;
+  hoenn::Move last_move_ = hoenn::Move::None;
   std::string last_source_;
   bool future_ = false; // the last line was a future attack's -end
 
   // Per side: the active party position, its types, and per position the
   // last max HP and status shown.
   uint8_t active_[2] = {};
-  Type types_[2][2] = {};
+  hoenn::Type types_[2][2] = {};
   uint16_t max_hp_[2][6] = {};
   uint8_t status_[2][6] = {};
   // A Ghost's Curse's user, until the damage it takes next.
-  ID curser_ = protocol::NO_ID;
+  hoenn::ID curser_ = hoenn::protocol::NO_ID;
 
   std::map<std::string, uint16_t, std::less<>> species_, moves_, move_ids_, abilities_, items_,
       types_by_name_;
@@ -158,8 +157,8 @@ class TextParser {
     b(bytes[1]);
   }
   void t(ArgType a) { b(uint8_t(a)); }
-  void id(ID x) { b(x.bits); }
-  void move(Move m) { u16(uint16_t(m)); }
+  void id(hoenn::ID x) { b(x.bits); }
+  void move(hoenn::Move m) { u16(uint16_t(m)); }
 
   // Places the amendments left on the last move line right after it.
   void flush() {
@@ -212,15 +211,15 @@ class TextParser {
     return it->second;
   }
 
-  Move move_named(std::string_view s) const { return Move(find(moves_, s)); }
-  Ability ability_named(std::string_view s) const { return Ability(find(abilities_, s)); }
+  hoenn::Move move_named(std::string_view s) const { return hoenn::Move(find(moves_, s)); }
+  hoenn::Ability ability_named(std::string_view s) const { return hoenn::Ability(find(abilities_, s)); }
   // An empty name is Other: the formatter prints Mail and Other alike.
   uint8_t item_named(std::string_view s) const {
-    return s.empty() ? uint8_t(Item::Other) : uint8_t(find(items_, s));
+    return s.empty() ? uint8_t(hoenn::Item::Other) : uint8_t(find(items_, s));
   }
 
   struct Ident {
-    ID id;
+    hoenn::ID id;
     bool bench;
   };
 
@@ -230,29 +229,29 @@ class TextParser {
     need(s.size() > 4 && s[0] == 'p' && (s[1] == '1' || s[1] == '2') &&
              (colon == 2 || colon == 3),
          "bad ident \"" + std::string(s) + "\"");
-    const Player p = s[1] == '1' ? Player::P1 : Player::P2;
+    const hoenn::Player p = s[1] == '1' ? hoenn::Player::P1 : hoenn::Player::P2;
     const std::string_view nick = s.substr(colon + 2);
     for (uint8_t i = 0; i < 6; i++) {
-      if (names_.nickname[uint8_t(p)][i] == nick) return {ID::init(p, uint8_t(i + 1)), colon == 2};
+      if (names_.nickname[uint8_t(p)][i] == nick) return {hoenn::ID::init(p, uint8_t(i + 1)), colon == 2};
     }
     need(false, "unknown nickname \"" + std::string(nick) + "\"");
-    return {protocol::NO_ID, false};
+    return {hoenn::protocol::NO_ID, false};
   }
-  ID of(std::string_view s) const { return ident(after(s, "[of] ")).id; }
+  hoenn::ID of(std::string_view s) const { return ident(after(s, "[of] ")).id; }
 
   uint8_t status_bits(std::string_view s) const {
-    if (s == "slp") return Status::slp(1).bits;
-    if (s == "tox") return Status::TOX;
-    if (s == "psn") return Status::PSN;
-    if (s == "brn") return Status::BRN;
-    if (s == "frz") return Status::FRZ;
-    if (s == "par") return Status::PAR;
+    if (s == "slp") return hoenn::Status::slp(1).bits;
+    if (s == "tox") return hoenn::Status::TOX;
+    if (s == "psn") return hoenn::Status::PSN;
+    if (s == "brn") return hoenn::Status::BRN;
+    if (s == "frz") return hoenn::Status::FRZ;
+    if (s == "par") return hoenn::Status::PAR;
     need(s.empty(), "unknown status \"" + std::string(s) + "\"");
     return 0;
   }
 
   // "HP/MAX[ STATUS]" or "0 fnt", for the Pokémon `x`: writes HP, max, status.
-  void hp(ID x, std::string_view s, bool cleared = false) {
+  void hp(hoenn::ID x, std::string_view s, bool cleared = false) {
     uint16_t& max = max_hp_[uint8_t(x.player())][x.position() - 1];
     uint8_t& st = status_[uint8_t(x.player())][x.position() - 1];
     if (s == "0 fnt") {
@@ -281,14 +280,14 @@ class TextParser {
     return uint16_t(n);
   }
 
-  Player side_of(std::string_view s) const { return s.starts_with("p1") ? Player::P1 : Player::P2; }
+  hoenn::Player side_of(std::string_view s) const { return s.starts_with("p1") ? hoenn::Player::P1 : hoenn::Player::P2; }
 
   // --- The fixed forms, from the formatter itself.
 
   // The formatter's line for `bytes` (one message), from its `bars`-th '|' on.
   std::string formatted(std::vector<uint8_t> bytes, int bars) const {
     bytes.push_back(uint8_t(ArgType::None));
-    std::vector<std::string> out = format::Formatter(names_).format(bytes);
+    std::vector<std::string> out = hoenn::format::Formatter(names_).format(bytes);
     const std::string& s = out.size() == 3 ? out[1] : out[0];
     size_t at = 0;
     for (int i = 0; i < bars; i++) at = s.find('|', at) + 1;
@@ -298,14 +297,14 @@ class TextParser {
   template <typename E>
   void fixed(std::map<std::string, uint8_t, std::less<>>& m, ArgType a, std::initializer_list<E> es,
              std::vector<uint8_t> extra = {}, int bars = 3) {
-    const uint8_t x = ID::init(Player::P1, 1).bits;
+    const uint8_t x = hoenn::ID::init(hoenn::Player::P1, 1).bits;
     for (const E e : es) {
       std::vector<uint8_t> bytes = {uint8_t(a), x};
       if (a == ArgType::SideStart || a == ArgType::SideEnd) bytes.pop_back(), bytes.push_back(0);
       if (a == ArgType::Damage || a == ArgType::Heal) {
         bytes.insert(bytes.end(), {1, 0, 1, 0, 0});
       }
-      if (a == ArgType::CureStatus) bytes.push_back(Status::PAR);
+      if (a == ArgType::CureStatus) bytes.push_back(hoenn::Status::PAR);
       bytes.push_back(uint8_t(e));
       bytes.insert(bytes.end(), extra.begin(), extra.end());
       const auto [it, fresh] = m.emplace(formatted(bytes, bars), uint8_t(e));
@@ -315,65 +314,65 @@ class TextParser {
   }
 
   void tables() {
-    for (uint16_t i = 1; i < hoenn::SPECIES; i++) species_.emplace(display::SPECIES_NAMES[i], i);
+    for (uint16_t i = 1; i < hoenn::SPECIES; i++) species_.emplace(hoenn::display::SPECIES_NAMES[i], i);
     // The first of a name: "Hidden Power" is the untyped one.
     for (uint16_t i = 1; i < hoenn::MOVES; i++) {
-      moves_.emplace(display::MOVE_NAMES[i], i);
+      moves_.emplace(hoenn::display::MOVE_NAMES[i], i);
       std::string idn;
-      for (const char c : display::MOVE_NAMES[i]) {
+      for (const char c : hoenn::display::MOVE_NAMES[i]) {
         if (std::isalnum(static_cast<unsigned char>(c))) idn += char(std::tolower(static_cast<unsigned char>(c)));
       }
       move_ids_.emplace(idn, i);
     }
-    for (uint16_t i = 1; i < hoenn::ABILITIES; i++) abilities_.emplace(display::ABILITY_NAMES[i], i);
+    for (uint16_t i = 1; i < hoenn::ABILITIES; i++) abilities_.emplace(hoenn::display::ABILITY_NAMES[i], i);
     for (uint16_t i = 1; i < hoenn::ITEMS; i++) {
-      if (!display::ITEM_NAMES[i].empty()) items_.emplace(display::ITEM_NAMES[i], i);
+      if (!hoenn::display::ITEM_NAMES[i].empty()) items_.emplace(hoenn::display::ITEM_NAMES[i], i);
     }
-    static constexpr const char* TYPE_NAMES[TYPES] = {
+    static constexpr const char* TYPE_NAMES[hoenn::TYPES] = {
         "Normal", "Fighting", "Flying", "Poison", "Ground",   "Rock",    "Bug",  "Ghost",  "Steel",
         "???",    "Fire",     "Water",  "Grass",  "Electric", "Psychic", "Ice",  "Dragon", "Dark"};
-    for (uint8_t i = 0; i < TYPES; i++) types_by_name_.emplace(TYPE_NAMES[i], i);
+    for (uint8_t i = 0; i < hoenn::TYPES; i++) types_by_name_.emplace(TYPE_NAMES[i], i);
 
-    using A = protocol::Activate;
+    using A = hoenn::protocol::Activate;
     fixed(activate_, ArgType::Activate,
           {A::Protect, A::Safeguard, A::Mist, A::SuctionCups, A::Ingrain, A::HealBell,
            A::SubstituteDamage, A::Confusion, A::Trapped, A::FocusBand, A::DestinyBond, A::Endure,
            A::Pursuit, A::Bide});
-    using S = protocol::Start;
+    using S = hoenn::protocol::Start;
     fixed(start_, ArgType::Start,
           {S::Confusion, S::ConfusionFatigue, S::Substitute, S::LeechSeed, S::Nightmare, S::Encore,
            S::Taunt, S::Torment, S::Foresight, S::Imprison, S::Ingrain, S::MudSport, S::WaterSport,
            S::Charge, S::Uproar, S::UproarUpkeep, S::Bide, S::FlashFire, S::FocusEnergy,
            S::FutureSight, S::DoomDesire, S::PerishSilent, S::Attract});
-    using E = protocol::End;
+    using E = hoenn::protocol::End;
     fixed(end_, ArgType::End,
           {E::Confusion, E::Substitute, E::LeechSeedRapidSpin, E::Nightmare, E::Encore, E::Disable,
            E::Taunt, E::Torment, E::Yawn, E::Attract, E::AttractOblivious, E::AttractMentalHerb,
            E::Uproar, E::Bide, E::BideSilent, E::Stockpile, E::Charge, E::FlashFire});
-    using T = protocol::SingleTurn;
+    using T = hoenn::protocol::SingleTurn;
     fixed(single_turn_, ArgType::SingleTurn,
           {T::Protect, T::Endure, T::FocusPunch, T::Snatch, T::MagicCoat});
-    using M = protocol::SingleMove;
+    using M = hoenn::protocol::SingleMove;
     fixed(single_move_, ArgType::SingleMove, {M::DestinyBond, M::Grudge, M::Rage});
-    using C = protocol::Cant;
+    using C = hoenn::protocol::Cant;
     fixed(cant_, ArgType::Cant,
           {C::Sleep, C::Freeze, C::Paralysis, C::Flinch, C::Recharge, C::Attract, C::Truant,
            C::FocusPunch});
-    using F = protocol::Fail;
+    using F = hoenn::protocol::Fail;
     fixed(fail_, ArgType::Fail,
           {F::Heal, F::Sleep, F::Poison, F::Burn, F::Freeze, F::Paralysis, F::Toxic, F::Substitute,
            F::SubstituteWeak, F::Uproar, F::UproarMsg});
-    using SC = protocol::SideCondition;
+    using SC = hoenn::protocol::SideCondition;
     fixed(side_, ArgType::SideStart,
           {SC::Reflect, SC::LightScreen, SC::Mist, SC::Safeguard, SC::Spikes});
-    using D = protocol::Damage;
+    using D = hoenn::protocol::Damage;
     fixed(damage_, ArgType::Damage,
           {D::Poison, D::Burn, D::Confusion, D::Recoil, D::Spikes, D::Sandstorm, D::Hail, D::Curse,
            D::Nightmare},
           {}, 4);
-    using H = protocol::Heal;
+    using H = hoenn::protocol::Heal;
     fixed(heal_, ArgType::Heal, {H::Silent, H::Ingrain}, {}, 4);
-    using CU = protocol::Cure;
+    using CU = hoenn::protocol::Cure;
     fixed(cure_, ArgType::CureStatus, {CU::Msg, CU::Silent, CU::NaturalCure}, {0}, 4);
   }
 
@@ -387,7 +386,7 @@ class TextParser {
     const bool future = future_;
     future_ = tag == "-end" && p.size() == 4 &&
               (p[3] == "move: Future Sight" || p[3] == "move: Doom Desire");
-    const bool perish = !future && last_move_ == Move::PerishSong && p.size() > 2 &&
+    const bool perish = !future && last_move_ == hoenn::Move::PerishSong && p.size() > 2 &&
                       p[2] == last_source_;
     if (tag == "-miss" && (future || (!perish && (miss_ || move_at_ == NONE)))) {
       // With no move line, the [miss] went nowhere (a future attack's).
@@ -410,14 +409,14 @@ class TextParser {
 
   // A [still] or [notarget] move line's target: the user if the move aims
   // at it, else the foe's active Pokémon.
-  ID target_of(ID source, Move m) const {
-    const Player p = source.player();
-    ActivePokemon a{};
+  hoenn::ID target_of(hoenn::ID source, hoenn::Move m) const {
+    const hoenn::Player p = source.player();
+    hoenn::ActivePokemon a{};
     a.types[0] = types_[uint8_t(p)][0];
     a.types[1] = types_[uint8_t(p)][1];
     if (hoenn::detail::aims_at_user(a, m)) return source;
-    const Player f = foe(p);
-    return ID::init(f, active_[uint8_t(f)]);
+    const hoenn::Player f = foe(p);
+    return hoenn::ID::init(f, active_[uint8_t(f)]);
   }
 
   // --- Lines.
@@ -429,17 +428,17 @@ class TextParser {
     if (tag == "move" || tag == "-anim") {
       flush();
       const bool is_move = tag == "move";
-      const ID source = ident(p[2]).id;
-      const Move m = move_named(p[3]);
+      const hoenn::ID source = ident(p[2]).id;
+      const hoenn::Move m = move_named(p[3]);
       size_t i = 5;
-      protocol::MoveFrom from = protocol::MoveFrom::None;
-      Move by = Move::None;
+      hoenn::protocol::MoveFrom from = hoenn::protocol::MoveFrom::None;
+      hoenn::Move by = hoenn::Move::None;
       if (is_move && i < p.size() && p[i].starts_with("[from] ")) {
         const std::string_view f = after(p[i], "[from] ");
         if (f == "lockedmove") {
-          from = protocol::MoveFrom::LockedMove;
+          from = hoenn::protocol::MoveFrom::LockedMove;
         } else {
-          from = protocol::MoveFrom::From;
+          from = hoenn::protocol::MoveFrom::From;
           by = move_named(f);
         }
         i++;
@@ -451,14 +450,14 @@ class TextParser {
         else if (p[i] == "[notarget]") notarget++;
         else need(false, "unknown move attribute");
       }
-      const ID target = p[4].empty() || p[4] == "null" ? target_of(source, m) : ident(p[4]).id;
+      const hoenn::ID target = p[4].empty() || p[4] == "null" ? target_of(source, m) : ident(p[4]).id;
       t(is_move ? ArgType::Move : ArgType::Anim);
       id(source);
       move(m);
       id(target);
       if (is_move) {
         b(uint8_t(from));
-        if (from == protocol::MoveFrom::From) move(by);
+        if (from == hoenn::protocol::MoveFrom::From) move(by);
       }
       move_at_ = out_.size();
       last_move_ = m;
@@ -469,16 +468,16 @@ class TextParser {
       return;
     }
     if (tag == "switch" || tag == "drag") {
-      const ID x = ident(p[2]).id;
+      const hoenn::ID x = ident(p[2]).id;
       // DETAILS: species[, Llevel][, M|F][, shiny]
       const Parts d = split_details(p[3]);
-      const Species s = Species(find(species_, d[0]));
+      const hoenn::Species s = hoenn::Species(find(species_, d[0]));
       uint8_t level = 100;
-      Gender g = Gender::None;
+      hoenn::Gender g = hoenn::Gender::None;
       for (size_t i = 1; i < d.size(); i++) {
         if (d[i].starts_with("L")) level = uint8_t(number(d[i].substr(1)));
-        else if (d[i] == "M") g = Gender::Male;
-        else if (d[i] == "F") g = Gender::Female;
+        else if (d[i] == "M") g = hoenn::Gender::Male;
+        else if (d[i] == "F") g = hoenn::Gender::Female;
       }
       t(tag == "switch" ? ArgType::Switch : ArgType::Drag);
       id(x);
@@ -486,8 +485,8 @@ class TextParser {
       b(uint8_t(g));
       b(level);
       hp(x, p[4]);
-      b(uint8_t(p.size() > 5 && p[5] == "[from] Baton Pass" ? protocol::SwitchFrom::BatonPass
-                                                            : protocol::SwitchFrom::None));
+      b(uint8_t(p.size() > 5 && p[5] == "[from] Baton Pass" ? hoenn::protocol::SwitchFrom::BatonPass
+                                                            : hoenn::protocol::SwitchFrom::None));
       const uint8_t side = uint8_t(x.player());
       active_[side] = x.position();
       types_[side][0] = get(s).types[0];
@@ -497,7 +496,7 @@ class TextParser {
     if (tag == "-damage") return damage(p);
     if (tag == "-heal") return heal(p);
     if (tag == "-sethp") {
-      const ID x = ident(p[2]).id;
+      const hoenn::ID x = ident(p[2]).id;
       t(ArgType::SetHP);
       id(x);
       hp(x, p[3]);
@@ -518,17 +517,17 @@ class TextParser {
     }
     if (tag == "tie") return t(ArgType::Tie);
     if (tag == "-status") {
-      const ID x = ident(p[2]).id;
+      const hoenn::ID x = ident(p[2]).id;
       t(ArgType::Status);
       id(x);
       b(status_[uint8_t(x.player())][x.position() - 1] = status_bits(p[3]));
       if (p.size() == 4) {
-        b(uint8_t(protocol::StatusFrom::None));
+        b(uint8_t(hoenn::protocol::StatusFrom::None));
       } else if (p[4].starts_with("[from] move: ")) {
-        b(uint8_t(protocol::StatusFrom::Move));
+        b(uint8_t(hoenn::protocol::StatusFrom::Move));
         move(move_named(after(p[4], "[from] move: ")));
       } else {
-        b(uint8_t(protocol::StatusFrom::Ability));
+        b(uint8_t(hoenn::protocol::StatusFrom::Ability));
         b(uint8_t(ability_named(after(p[4], "[from] ability: "))));
         id(of(p[5]));
       }
@@ -545,7 +544,7 @@ class TextParser {
         b(it->second);
         b(x.bench);
       } else {
-        b(uint8_t(protocol::Cure::Move));
+        b(uint8_t(hoenn::protocol::Cure::Move));
         b(x.bench);
         move(move_named(after(p[4], "[from] move: ")));
       }
@@ -562,9 +561,9 @@ class TextParser {
       uint8_t stat = 0;
       while (stat < 7 && STATS[stat] != p[3]) stat++;
       need(stat < 7, "unknown stat");
-      if (tag == "-unboost") stat |= protocol::BOOST_DOWN;
+      if (tag == "-unboost") stat |= hoenn::protocol::BOOST_DOWN;
       const bool item = p.size() > 5;
-      if (item) stat |= protocol::BOOST_ITEM;
+      if (item) stat |= hoenn::protocol::BOOST_ITEM;
       t(ArgType::Boost);
       id(ident(p[2]).id);
       b(stat);
@@ -583,7 +582,7 @@ class TextParser {
     if (tag == "-nothing") return t(ArgType::Nothing);
     if (tag == "-transform") {
       two(ArgType::Transform, p);
-      const ID x = ident(p[2]).id, target = ident(p[3]).id;
+      const hoenn::ID x = ident(p[2]).id, target = ident(p[3]).id;
       types_[uint8_t(x.player())][0] = types_[uint8_t(target.player())][0];
       types_[uint8_t(x.player())][1] = types_[uint8_t(target.player())][1];
       return;
@@ -602,7 +601,7 @@ class TextParser {
     if (tag == "-miss") {
       const Ident source = ident(p[2]);
       t(ArgType::Miss);
-      id(source.bench ? protocol::benched(source.id) : source.id);
+      id(source.bench ? hoenn::protocol::benched(source.id) : source.id);
       id(ident(p[3]).id);
       return;
     }
@@ -614,10 +613,10 @@ class TextParser {
     if (tag == "-end") return end(p);
     if (tag == "-formechange") {
       one(ArgType::FormeChange, p);
-      const Type ty = p[3] == "Castform-Sunny"   ? Type::Fire
-                      : p[3] == "Castform-Rainy" ? Type::Water
-                      : p[3] == "Castform-Snowy" ? Type::Ice
-                                                 : Type::Normal;
+      const hoenn::Type ty = p[3] == "Castform-Sunny"   ? hoenn::Type::Fire
+                      : p[3] == "Castform-Rainy" ? hoenn::Type::Water
+                      : p[3] == "Castform-Snowy" ? hoenn::Type::Ice
+                                                 : hoenn::Type::Normal;
       b(uint8_t(ty));
       return;
     }
@@ -633,15 +632,15 @@ class TextParser {
     }
     if (tag == "-fieldactivate") {
       t(ArgType::FieldActivate);
-      b(uint8_t(p[2] == "move: Perish Song" ? protocol::FieldActivate::PerishSong
-                                            : protocol::FieldActivate::PayDay));
+      b(uint8_t(p[2] == "move: Perish Song" ? hoenn::protocol::FieldActivate::PerishSong
+                                            : hoenn::protocol::FieldActivate::PayDay));
       return;
     }
     if (tag == "-sidestart" || tag == "-sideend") {
       t(tag == "-sidestart" ? ArgType::SideStart : ArgType::SideEnd);
       b(uint8_t(side_of(p[2])));
       if (p.size() > 4 && p[4] == "[from] move: Rapid Spin") {
-        b(uint8_t(protocol::SideCondition::SpikesRapidSpin));
+        b(uint8_t(hoenn::protocol::SideCondition::SpikesRapidSpin));
         id(of(p[5]));
       } else {
         b(uint8_t(find(side_, join(p, 3))));
@@ -657,11 +656,11 @@ class TextParser {
       t(ArgType::Weather);
       b(w);
       if (p.size() == 3) {
-        b(uint8_t(protocol::WeatherFrom::None));
+        b(uint8_t(hoenn::protocol::WeatherFrom::None));
       } else if (p[3] == "[upkeep]") {
-        b(uint8_t(protocol::WeatherFrom::Upkeep));
+        b(uint8_t(hoenn::protocol::WeatherFrom::Upkeep));
       } else {
-        b(uint8_t(protocol::WeatherFrom::Ability));
+        b(uint8_t(hoenn::protocol::WeatherFrom::Ability));
         b(uint8_t(ability_named(after(p[3], "[from] ability: "))));
         id(of(p[4]));
       }
@@ -670,7 +669,7 @@ class TextParser {
     if (tag == "-item") {
       one(ArgType::Item, p);
       b(item_named(p[3]));
-      using F = protocol::ItemFrom;
+      using F = hoenn::protocol::ItemFrom;
       const std::string_view f = p[4];
       if (f == "[from] move: Thief" || f == "[from] move: Covet") {
         b(uint8_t(f == "[from] move: Thief" ? F::Thief : F::Covet));
@@ -683,7 +682,7 @@ class TextParser {
     if (tag == "-enditem") {
       one(ArgType::EndItem, p);
       b(item_named(p[3]));
-      using F = protocol::EndItemFrom;
+      using F = hoenn::protocol::EndItemFrom;
       if (p.size() == 4) {
         b(uint8_t(F::None));
       } else if (p[4] == "[eat]") {
@@ -702,7 +701,7 @@ class TextParser {
     if (tag == "-ability") {
       one(ArgType::Ability, p);
       b(uint8_t(ability_named(p[3])));
-      using F = protocol::AbilityFrom;
+      using F = hoenn::protocol::AbilityFrom;
       if (p[4] == "boost") {
         b(uint8_t(F::Boost));
       } else if (p[4] == "[silent]") {
@@ -739,7 +738,7 @@ class TextParser {
   }
 
   void damage(const Parts& p) {
-    const ID x = ident(p[2]).id;
+    const hoenn::ID x = ident(p[2]).id;
     t(ArgType::Damage);
     id(x);
     // The engine faints a Pokémon before writing the damage that KOs it
@@ -752,9 +751,9 @@ class TextParser {
                          from == "[from] Hail" || from == "[from] Curse" ||
                          from == "[from] Nightmare" || from.starts_with("[from] move: ") ||
                          from.starts_with("[from] ability: ") || (from.empty() && x == curser_);
-    curser_ = protocol::NO_ID;
+    curser_ = hoenn::protocol::NO_ID;
     hp(x, p[3], cleared);
-    using D = protocol::Damage;
+    using D = hoenn::protocol::Damage;
     if (p.size() == 4) return b(uint8_t(D::None));
     const std::string rest = join(p, 4);
     if (const auto it = damage_.find(rest); it != damage_.end()) return b(it->second);
@@ -772,15 +771,15 @@ class TextParser {
   }
 
   void heal(const Parts& p) {
-    const ID x = ident(p[2]).id;
+    const hoenn::ID x = ident(p[2]).id;
     t(ArgType::Heal);
     id(x);
     hp(x, p[3]);
-    using H = protocol::Heal;
+    using H = hoenn::protocol::Heal;
     if (p.size() == 4) return b(uint8_t(H::None));
     const std::string rest = join(p, 4);
     if (const auto it = heal_.find(rest); it != heal_.end()) return b(it->second);
-    const ID of_id = p.size() > 5 && p[5].starts_with("[of] ") ? of(p[5]) : protocol::NO_ID;
+    const hoenn::ID of_id = p.size() > 5 && p[5].starts_with("[of] ") ? of(p[5]) : hoenn::protocol::NO_ID;
     if (p[4] == "[from] drain") {
       b(uint8_t(H::Drain));
       id(of_id);
@@ -804,10 +803,10 @@ class TextParser {
   }
 
   void cant(const Parts& p) {
-    const ID x = ident(p[2]).id;
+    const hoenn::ID x = ident(p[2]).id;
     t(ArgType::Cant);
     id(x);
-    using C = protocol::Cant;
+    using C = hoenn::protocol::Cant;
     const std::string rest = join(p, 3);
     if (const auto it = cant_.find(rest); it != cant_.end()) return b(it->second);
     const std::string_view r = p[3];
@@ -833,10 +832,10 @@ class TextParser {
   }
 
   void fail(const Parts& p) {
-    const ID x = ident(p[2]).id;
+    const hoenn::ID x = ident(p[2]).id;
     t(ArgType::Fail);
     id(x);
-    using F = protocol::Fail;
+    using F = hoenn::protocol::Fail;
     if (p.size() == 3) return b(uint8_t(F::None));
     const std::string rest = join(p, 3);
     if (const auto it = fail_.find(rest); it != fail_.end()) return b(it->second);
@@ -853,7 +852,7 @@ class TextParser {
 
   void immune(const Parts& p) {
     one(ArgType::Immune, p);
-    using I = protocol::Immune;
+    using I = hoenn::protocol::Immune;
     if (p.size() == 3) return b(uint8_t(I::None));
     if (p[3] == "[ohko]") return b(uint8_t(I::OHKO));
     if (p[3] == "confusion") {
@@ -867,7 +866,7 @@ class TextParser {
 
   void activate(const Parts& p) {
     one(ArgType::Activate, p);
-    using A = protocol::Activate;
+    using A = hoenn::protocol::Activate;
     const std::string rest = join(p, 3);
     if (const auto it = activate_.find(rest); it != activate_.end()) return b(it->second);
     const std::string_view e = p[3];
@@ -915,9 +914,9 @@ class TextParser {
   }
 
   void start(const Parts& p) {
-    const ID x = ident(p[2]).id;
+    const hoenn::ID x = ident(p[2]).id;
     one(ArgType::Start, p);
-    using S = protocol::Start;
+    using S = hoenn::protocol::Start;
     const std::string rest = join(p, 3);
     if (const auto it = start_.find(rest); it != start_.end()) return b(it->second);
     const std::string_view e = p[3];
@@ -933,7 +932,7 @@ class TextParser {
       move(move_named(p[4]));
     } else if (e == "typechange") {
       const bool color = p.size() > 5;
-      const Type ty = Type(find(types_by_name_, p[4]));
+      const hoenn::Type ty = hoenn::Type(find(types_by_name_, p[4]));
       b(uint8_t(color ? S::ColorChange : S::TypeChange));
       b(uint8_t(ty));
       types_[uint8_t(x.player())][0] = types_[uint8_t(x.player())][1] = ty;
@@ -948,7 +947,7 @@ class TextParser {
 
   void end(const Parts& p) {
     one(ArgType::End, p);
-    using E = protocol::End;
+    using E = hoenn::protocol::End;
     const std::string rest = join(p, 3);
     if (const auto it = end_.find(rest); it != end_.end()) return b(it->second);
     // Its [of] is the Pokémon itself, so the fixed form only matches one.

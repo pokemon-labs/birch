@@ -26,8 +26,6 @@
 
 namespace birch {
 
-
-
 enum Column : uint8_t {
   KIND,     // ArgType
   SUB,      // the message's reason or effect enum
@@ -65,23 +63,23 @@ struct Reader {
   }
 };
 
-inline int16_t ident(uint8_t bits, Player viewer) {
-  const ID id{bits};
+inline int16_t ident(uint8_t bits, hoenn::Player viewer) {
+  const hoenn::ID id{bits};
   const uint8_t side = id.player() == viewer ? 0 : 1;
   return int16_t(1 + ((side << 3) | id.position()));
 }
 
-inline int16_t side_of(uint8_t player, Player viewer) {
-  return int16_t(1 + ((Player(player) == viewer ? 0 : 1) << 3));
+inline int16_t side_of(uint8_t player, hoenn::Player viewer) {
+  return int16_t(1 + ((hoenn::Player(player) == viewer ? 0 : 1) << 3));
 }
 
 } // namespace detail
 
 // Appends one Token per message of `bytes` (one update's log, up to and
 // including its None) to `out`, as `viewer` sees them.
-inline void tokenize(std::span<const uint8_t> bytes, Player viewer, std::vector<Token>& out) {
-  using protocol::ArgType;
-  namespace pr = protocol;
+inline void tokenize(std::span<const uint8_t> bytes, hoenn::Player viewer, std::vector<Token>& out) {
+  using hoenn::protocol::ArgType;
+  namespace pr = hoenn::protocol;
   size_t i = 0;
   while (i < bytes.size()) {
     const ArgType type = ArgType(bytes[i]);
@@ -305,7 +303,7 @@ inline void tokenize(std::span<const uint8_t> bytes, Player viewer, std::vector<
     assert(r.p == &bytes[i + 1 + size]);
     // The text names every Hidden Power "Hidden Power": its type isn't shown.
     for (const Column col : {MOVE, MOVE2}) {
-      if (is_hidden_power(Move(c[col]))) c[col] = int16_t(Move::HiddenPower);
+      if (hoenn::is_hidden_power(hoenn::Move(c[col]))) c[col] = int16_t(hoenn::Move::HiddenPower);
     }
     out.push_back(t);
     i += 1 + size;
@@ -351,7 +349,7 @@ inline void encode(const RequestData& q, int16_t* out) {
     *o++ = int16_t(p.stats.spe);
     *o++ = int16_t(p.stats.spa);
     *o++ = int16_t(p.stats.spd);
-    for (Move m : p.moves) *o++ = int16_t(m);
+    for (hoenn::Move m : p.moves) *o++ = int16_t(m);
     for (uint8_t w : p.power) *o++ = w;
     *o++ = int16_t(p.base_ability);
     *o++ = int16_t(p.item);

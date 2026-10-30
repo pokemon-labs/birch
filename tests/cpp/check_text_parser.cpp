@@ -39,12 +39,11 @@
 #include "text_parser.hpp"
 #include "view.hpp"
 
-
-using protocol::ArgType;
+using hoenn::protocol::ArgType;
 
 namespace {
 
-using Logged = Options<protocol::FixedLog, NullChance, NullCalc>;
+using Logged = hoenn::Options<hoenn::protocol::FixedLog, hoenn::NullChance, hoenn::NullCalc>;
 
 struct Counts {
   std::map<std::string, uint64_t> failures;
@@ -55,7 +54,7 @@ struct Counts {
 // The bytes of the message at `m`, its ArgType byte included.
 size_t size(const uint8_t* m) {
   const ArgType type = ArgType(m[0]);
-  return type == ArgType::None ? 1 : 1 + protocol::message_size(type, m + 1);
+  return type == ArgType::None ? 1 : 1 + hoenn::protocol::message_size(type, m + 1);
 }
 
 uint16_t u16(const uint8_t* p) {
@@ -90,7 +89,7 @@ std::string hex(const uint8_t* m, size_t n) {
 }
 
 // A message's kind: its formatted tag, or the amendment's name.
-std::string kind(const uint8_t* m, const format::Names& names) {
+std::string kind(const uint8_t* m, const hoenn::format::Names& names) {
   switch (ArgType(m[0])) {
   case ArgType::None: return "end";
   case ArgType::LastStill: return "[still]";
@@ -100,7 +99,7 @@ std::string kind(const uint8_t* m, const format::Names& names) {
   }
   std::vector<uint8_t> one(m, m + size(m));
   one.push_back(uint8_t(ArgType::None));
-  const std::vector<std::string> out = format::Formatter(names).format(one);
+  const std::vector<std::string> out = hoenn::format::Formatter(names).format(one);
   if (out.empty()) return "type " + std::to_string(m[0]);
   const std::string& s = out.size() == 3 ? out[1] : out[0];
   return s.substr(0, s.find('|', 1));
@@ -111,14 +110,14 @@ std::string kind(const uint8_t* m, const format::Names& names) {
 bool explained(const uint8_t* a, const uint8_t* b, size_t n) {
   for (size_t k = 0; k < n; k++) {
     if (a[k] == b[k]) continue;
-    if (Status{a[k]}.asleep() && b[k] == Status::slp(1).bits && status_at(a, k)) continue;
+    if (hoenn::Status{a[k]}.asleep() && b[k] == hoenn::Status::slp(1).bits && status_at(a, k)) continue;
     bool hp = false;
     for (const size_t at : {k, k - 1}) {
       if (k == 0 && at == k - 1) continue;
       if (at + 2 > n) continue;
       const uint16_t x = u16(a + at), y = u16(b + at);
-      hp |= x >= uint16_t(Move::HiddenPowerFighting) && x <= uint16_t(Move::HiddenPowerDark) &&
-            y == uint16_t(Move::HiddenPower);
+      hp |= x >= uint16_t(hoenn::Move::HiddenPowerFighting) && x <= uint16_t(hoenn::Move::HiddenPowerDark) &&
+            y == uint16_t(hoenn::Move::HiddenPower);
     }
     if (!hp) return false;
   }
@@ -147,8 +146,8 @@ std::pair<size_t, size_t> first_difference(std::span<const uint8_t> a,
 
 // One stream's round trip: `bytes` -> `formatter`'s text -> `parser`, which
 // must give `bytes` back. Failures are counted under `stream`.
-void round_trip(const char* stream, std::span<const uint8_t> bytes, format::Formatter& formatter,
-                const format::Names& names, birch::TextParser& parser, uint64_t game,
+void round_trip(const char* stream, std::span<const uint8_t> bytes, hoenn::format::Formatter& formatter,
+                const hoenn::format::Names& names, birch::TextParser& parser, uint64_t game,
                 uint16_t turn, Counts& n) {
   const std::vector<std::string> lines = formatter.format(bytes);
   const std::vector<uint8_t> parsed = parser.parse(lines);
@@ -175,7 +174,7 @@ void round_trip(const char* stream, std::span<const uint8_t> bytes, format::Form
 
 // `viewed` is `names` as `view` numbers the other side, as hoenn's
 // check_view: its nth Pokémon to appear is n, and one not yet seen has no name.
-void view_names(const format::Names& names, const protocol::View& view, format::Names& viewed) {
+void view_names(const hoenn::format::Names& names, const hoenn::protocol::View& view, hoenn::format::Names& viewed) {
   viewed = names;
   const size_t other = size_t(foe(view.player));
   for (size_t i = 0; i < 6; i++) viewed.nickname[other][i].clear();
@@ -187,39 +186,39 @@ void view_names(const format::Names& names, const protocol::View& view, format::
   }
 }
 
-void play(const Team& t1, const Team& t2, uint64_t seed, uint64_t game, std::mt19937_64& rng,
+void play(const hoenn::Team& t1, const hoenn::Team& t2, uint64_t seed, uint64_t game, std::mt19937_64& rng,
           Counts& n) {
-  Battle battle = *helpers::init_battle(seed, t1, t2);
-  std::vector<uint8_t> buffer(protocol::MAX_LOG_SIZE), copy;
-  protocol::Writer writer{buffer.data(), buffer.size(), 0};
-  Logged o{protocol::fixed_log(writer), {}, {}};
-  format::Names names;
-  const Team* teams[2] = {&t1, &t2};
+  hoenn::Battle battle = *hoenn::helpers::init_battle(seed, t1, t2);
+  std::vector<uint8_t> buffer(hoenn::protocol::MAX_LOG_SIZE), copy;
+  hoenn::protocol::Writer writer{buffer.data(), buffer.size(), 0};
+  Logged o{hoenn::protocol::fixed_log(writer), {}, {}};
+  hoenn::format::Names names;
+  const hoenn::Team* teams[2] = {&t1, &t2};
   for (size_t s = 0; s < 2; s++) {
     std::map<std::string, int> seen;
     for (size_t i = 0; i < teams[s]->size(); i++) {
-      std::string nick(display::SPECIES_NAMES[uint16_t((*teams[s])[i].species)]);
+      std::string nick(hoenn::display::SPECIES_NAMES[uint16_t((*teams[s])[i].species)]);
       const int k = ++seen[nick];
       if (k > 1) nick += " " + std::to_string(k);
       names.nickname[s][i] = nick;
     }
   }
-  format::Formatter omniscient(names);
+  hoenn::format::Formatter omniscient(names);
   birch::TextParser parser(names);
   // Each player's stream: the view, its names (updated in place, as the
   // parser and formatter hold them by reference), its formatter and parser.
-  protocol::View views[2] = {{Player::P1}, {Player::P2}};
-  format::Names viewed[2] = {names, names};
-  format::Formatter formatters[2] = {format::Formatter(viewed[0], false, format::Stream::View),
-                                     format::Formatter(viewed[1], false, format::Stream::View)};
+  hoenn::protocol::View views[2] = {{hoenn::Player::P1}, {hoenn::Player::P2}};
+  hoenn::format::Names viewed[2] = {names, names};
+  hoenn::format::Formatter formatters[2] = {hoenn::format::Formatter(viewed[0], false, hoenn::format::Stream::View),
+                                     hoenn::format::Formatter(viewed[1], false, hoenn::format::Stream::View)};
   birch::TextParser parsers[2] = {birch::TextParser(viewed[0]), birch::TextParser(viewed[1])};
 
-  Choice c1 = Choice::pass(), c2 = Choice::pass();
-  std::array<Choice, MAX_CHOICES> o1{}, o2{};
+  hoenn::Choice c1 = hoenn::Choice::pass(), c2 = hoenn::Choice::pass();
+  std::array<hoenn::Choice, hoenn::MAX_CHOICES> o1{}, o2{};
   while (true) {
     writer.reset();
     const uint16_t turn = battle.turn;
-    const Result result = update(battle, c1, c2, o);
+    const hoenn::Result result = update(battle, c1, c2, o);
     const std::span<const uint8_t> bytes(buffer.data(), writer.pos);
     round_trip("omniscient", bytes, omniscient, names, parser, game, turn, n);
     for (size_t p = 0; p < 2; p++) {
@@ -229,8 +228,8 @@ void play(const Team& t1, const Team& t2, uint64_t seed, uint64_t game, std::mt1
       round_trip(p == 0 ? "p1" : "p2", copy, formatters[p], viewed[p], parsers[p], game, turn, n);
     }
     if (result.over()) break;
-    const uint8_t n1 = choices(battle, Player::P1, result.p1(), o1);
-    const uint8_t n2 = choices(battle, Player::P2, result.p2(), o2);
+    const uint8_t n1 = hoenn::choices(battle, hoenn::Player::P1, result.p1(), o1);
+    const uint8_t n2 = choices(battle, hoenn::Player::P2, result.p2(), o2);
     c1 = o1[std::uniform_int_distribution<uint8_t>(0, n1 - 1)(rng)];
     c2 = o2[std::uniform_int_distribution<uint8_t>(0, n2 - 1)(rng)];
   }
@@ -246,8 +245,8 @@ int main(int argc, char** argv) {
   std::mt19937_64 rng(seed);
   Counts n;
   for (uint64_t g = 0; g < games; g++) {
-    const Team t1 = random_team(rng);
-    const Team t2 = random_team(rng);
+    const hoenn::Team t1 = hoenn::random_team(rng);
+    const hoenn::Team t2 = hoenn::random_team(rng);
     play(t1, t2, rng(), g, rng, n);
   }
   std::printf("%llu games, %llu updates (three streams each), %llu bytes\n", (unsigned long long)n.games,

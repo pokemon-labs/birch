@@ -10,8 +10,6 @@
 #include <sstream>
 #include <string>
 
-
-
 int main(int argc, char** argv) {
   if (argc < 2) {
     std::fprintf(stderr, "usage: check_validator cases.txt\n");
@@ -26,13 +24,13 @@ int main(int argc, char** argv) {
     std::istringstream in(head);
     std::string kind;
     in >> kind;
-    std::vector<PokemonSet> team;
+    std::vector<birch::PokemonSet> team;
     int n = 1;
     if (kind == "team") in >> n;
     for (int k = 0; k < n; ++k) {
       int v[23];
       for (int& x : v) in >> x;
-      PokemonSet s;
+      birch::PokemonSet s;
       s.species = hoenn::Species(v[0]);
       s.ability = hoenn::Ability(v[1]);
       s.item = hoenn::Item(v[2]);
@@ -51,7 +49,7 @@ int main(int argc, char** argv) {
       ++threw;
       continue;
     }
-    const char* got = kind == "team" ? validate_team<Format::OU>(team) : validate_set<Format::OU>(team[0]);
+    const char* got = kind == "team" ? validate_team<birch::Format::OU>(team) : birch::validate_set<birch::Format::OU>(team[0]);
     (kind == "team" ? teams : sets)++;
     legal += !verdict;
     if ((got != nullptr) != (verdict != 0)) {

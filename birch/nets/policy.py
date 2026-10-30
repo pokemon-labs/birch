@@ -87,7 +87,7 @@ def buckets(cnt: np.ndarray, edges, min_rows: int) -> list:
 
 def check():
     """pad_chunks keeps each chunk's last max_lines lines, right-padded."""
-    from move_net import COLUMNS
+    from birch.nets.move_net import COLUMNS
     tok = torch.arange(20, dtype=torch.int16)[:, None].expand(-1, COLUMNS).contiguous()
     out = pad_chunks(tok, torch.tensor([0, 3, 3, 20]), 5)
     assert out.shape == (3, 5, COLUMNS)

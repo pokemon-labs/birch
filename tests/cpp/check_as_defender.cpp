@@ -41,8 +41,6 @@
 #include "model/stats_fine.hpp"
 #include "showdown.hpp"
 
-
-
 using birch::FineStats;
 using birch::StatId;
 using birch::StatKey;
@@ -59,27 +57,27 @@ struct Final {
 
 struct Counts {
   uint64_t hits = 0, later = 0, kos = 0, resets = 0, failures = 0, guarded = 0;
-  uint64_t fates[FATES] = {};
+  uint64_t fates[hoenn::harness::FATES] = {};
   std::vector<Final> finals[2]; // Def, SpD
 };
 
-birch::World world(const helpers::Pokemon& p) { return {p.nature, p.ability, p.item}; }
+birch::World world(const hoenn::helpers::Pokemon& p) { return {p.nature, p.ability, p.item}; }
 
-std::array<uint8_t, 6> true_t(const helpers::Pokemon& p) {
+std::array<uint8_t, 6> true_t(const hoenn::helpers::Pokemon& p) {
   return {uint8_t(p.ivs.hp + p.evs.hp / 4),   uint8_t(p.ivs.atk + p.evs.atk / 4),
           uint8_t(p.ivs.def + p.evs.def / 4), uint8_t(p.ivs.spe + p.evs.spe / 4),
           uint8_t(p.ivs.spa + p.evs.spa / 4), uint8_t(p.ivs.spd + p.evs.spd / 4)};
 }
 
-void fail(Counts& n, uint64_t game, uint16_t turn, Species sp, const char* what) {
+void fail(Counts& n, uint64_t game, uint16_t turn, hoenn::Species sp, const char* what) {
   std::printf("FAIL game %llu turn %u: %s: %s\n", (unsigned long long)game, turn,
-              display::SPECIES_NAMES[size_t(sp)].data(), what);
+              hoenn::display::SPECIES_NAMES[size_t(sp)].data(), what);
   n.failures++;
 }
 
-void check(const FineStats& f, const helpers::Pokemon& truth, StatId s, int hp_now, uint64_t game, uint16_t turn,
+void check(const FineStats& f, const hoenn::helpers::Pokemon& truth, StatId s, int hp_now, uint64_t game, uint16_t turn,
            Counts& n) {
-  const Species sp = truth.species;
+  const hoenn::Species sp = truth.species;
   const auto k = f.keys(world(truth));
   const auto t = true_t(truth);
   const uint8_t th = t[0], ts = t[size_t(s)];
@@ -108,7 +106,7 @@ void check(const FineStats& f, const helpers::Pokemon& truth, StatId s, int hp_n
 
 // The values of `s` the true ability and item's keys allow, over the nature
 // effects (HP has one).
-std::set<uint16_t> stat_values(const FineStats& f, const helpers::Pokemon& p, StatId s) {
+std::set<uint16_t> stat_values(const FineStats& f, const hoenn::helpers::Pokemon& p, StatId s) {
   std::set<uint16_t> values;
   StatKey k = birch::key(s, world(p), p.species);
   for (const birch::Effect e : {birch::Effect::Minus, birch::Effect::Neutral, birch::Effect::Plus}) {
@@ -119,7 +117,7 @@ std::set<uint16_t> stat_values(const FineStats& f, const helpers::Pokemon& p, St
   return values;
 }
 
-double pairs(const FineStats& f, const helpers::Pokemon& p, StatId s) {
+double pairs(const FineStats& f, const hoenn::helpers::Pokemon& p, StatId s) {
   const auto k = f.keys(world(p));
   const TSet x = f.set(k[size_t(s)]);
   const birch::Grid g = f.grid(k[size_t(s)]);
@@ -128,50 +126,50 @@ double pairs(const FineStats& f, const helpers::Pokemon& p, StatId s) {
   return out / (95.0 * 95.0);
 }
 
-double log2_count(const FineStats& f, const helpers::Pokemon& p) {
+double log2_count(const FineStats& f, const hoenn::helpers::Pokemon& p) {
   const double c = double(f.count(world(p)));
   return c > 0 ? std::log2(c) : -1;
 }
 
-void play(const Team& t1, const Team& t2, uint64_t seed, uint64_t game, std::mt19937_64& rng, Counts& n) {
-  Game g(t1, t2, seed);
-  std::map<Species, FineStats> stats, oracle;
-  std::map<Species, const helpers::Pokemon*> truth;
-  std::map<Species, std::array<uint32_t, 2>> fed; // hits on Def, SpD
-  std::map<Species, int> last_hp;                 // after our last fed hit; -1 none
-  for (const helpers::Pokemon& p : t2) {
+void play(const hoenn::harness::Team& t1, const hoenn::harness::Team& t2, uint64_t seed, uint64_t game, std::mt19937_64& rng, Counts& n) {
+  hoenn::harness::Game g(t1, t2, seed);
+  std::map<hoenn::Species, FineStats> stats, oracle;
+  std::map<hoenn::Species, const hoenn::helpers::Pokemon*> truth;
+  std::map<hoenn::Species, std::array<uint32_t, 2>> fed; // hits on Def, SpD
+  std::map<hoenn::Species, int> last_hp;                 // after our last fed hit; -1 none
+  for (const hoenn::helpers::Pokemon& p : t2) {
     stats.emplace(p.species, FineStats(p.species, p.level, birch::Format::OU));
     oracle.emplace(p.species, FineStats(p.species, p.level, birch::Format::OU));
     truth[p.species] = &p;
     last_hp[p.species] = -1;
   }
 
-  Lines lines;
-  Result result = g.step(Choice::pass(), Choice::pass(), lines);
-  std::array<Choice, MAX_CHOICES> c1{}, c2{};
+  hoenn::harness::Lines lines;
+  hoenn::Result result = g.step(hoenn::Choice::pass(), hoenn::Choice::pass(), lines);
+  std::array<hoenn::Choice, hoenn::MAX_CHOICES> c1{}, c2{};
   while (!result.over()) {
-    const Battle& battle = g.battle;
-    const uint8_t n1 = choices(battle, Player::P1, result.p1(), c1);
-    const uint8_t n2 = choices(battle, Player::P2, result.p2(), c2);
-    const Choice x = c1[std::uniform_int_distribution<uint8_t>(0, n1 - 1)(rng)];
-    const Choice y = c2[std::uniform_int_distribution<uint8_t>(0, n2 - 1)(rng)];
+    const hoenn::Battle& battle = g.battle;
+    const uint8_t n1 = hoenn::choices(battle, hoenn::Player::P1, result.p1(), c1);
+    const uint8_t n2 = choices(battle, hoenn::Player::P2, result.p2(), c2);
+    const hoenn::Choice x = c1[std::uniform_int_distribution<uint8_t>(0, n1 - 1)(rng)];
+    const hoenn::Choice y = c2[std::uniform_int_distribution<uint8_t>(0, n2 - 1)(rng)];
     result = g.step(x, y, lines);
 
-    const Move_ m = rolled(g, Player::P1, lines);
-    if (m.hits.empty() && m.fate == Fed) continue; // no roll
+    const hoenn::harness::Move_ m = rolled(g, hoenn::Player::P1, lines);
+    if (m.hits.empty() && m.fate == hoenn::harness::Fed) continue; // no roll
     n.fates[m.fate]++;
-    if (m.fate != Fed) continue;
+    if (m.fate != hoenn::harness::Fed) continue;
     if (m.guarded) {
       n.guarded++;
       continue;
     }
-    const Hit hit = Hit::of(m.move);
-    const bool physical = detail::typeless(hit) || hit.type < Type::Mystery;
+    const hoenn::Hit hit = hoenn::Hit::of(m.move);
+    const bool physical = hoenn::detail::typeless(hit) || hit.type < hoenn::Type::Mystery;
     const StatId s = physical ? StatId::Def : StatId::SpD;
-    for (const Rolled& r : m.hits) {
-      const Battle& b = *r.battle;
-      const Species sp = b.side(Player::P2).get(1).species;
-      const helpers::Pokemon& tr = *truth.at(sp);
+    for (const hoenn::harness::Rolled& r : m.hits) {
+      const hoenn::Battle& b = *r.battle;
+      const hoenn::Species sp = b.side(hoenn::Player::P2).get(1).species;
+      const hoenn::helpers::Pokemon& tr = *truth.at(sp);
       FineStats& f = stats.at(sp);
       FineStats& o = oracle.at(sp);
       if (last_hp.at(sp) != r.hp_before) {
@@ -179,13 +177,13 @@ void play(const Team& t1, const Team& t2, uint64_t seed, uint64_t game, std::mt1
         o.forget_hp();
         n.resets++;
       }
-      const bool item_known = b.side(Player::P2).get(1).item != tr.item;
-      const bool ability_known = b.side(Player::P2).active.ability != tr.ability;
+      const bool item_known = b.side(hoenn::Player::P2).get(1).item != tr.item;
+      const bool ability_known = b.side(hoenn::Player::P2).active.ability != tr.ability;
       // A lethal hit records no roll.
       const uint8_t lo = r.roll ? uint8_t(r.roll - 85) : 0, hi = r.roll ? lo : 15;
-      f.as_defender(b, Player::P1, m.move, r.crit, r.percent_before, r.percent_after, item_known, 0, 15,
+      f.as_defender(b, hoenn::Player::P1, m.move, r.crit, r.percent_before, r.percent_after, item_known, 0, 15,
                     ability_known);
-      o.as_defender(b, Player::P1, m.move, r.crit, r.percent_before, r.percent_after, item_known, lo, hi,
+      o.as_defender(b, hoenn::Player::P1, m.move, r.crit, r.percent_before, r.percent_after, item_known, lo, hi,
                     ability_known);
       last_hp.at(sp) = r.hp_after;
       n.hits++;
@@ -199,7 +197,7 @@ void play(const Team& t1, const Team& t2, uint64_t seed, uint64_t game, std::mt1
   }
 
   for (const auto& [sp, counts] : fed) {
-    const helpers::Pokemon& tr = *truth.at(sp);
+    const hoenn::helpers::Pokemon& tr = *truth.at(sp);
     const FineStats& f = stats.at(sp);
     const FineStats& o = oracle.at(sp);
     const FineStats untouched(sp, tr.level, birch::Format::OU);
@@ -227,13 +225,13 @@ int main(int argc, char** argv) {
     if (e.path().extension() == ".txt") files.push_back(e.path().string());
   }
   std::sort(files.begin(), files.end());
-  std::vector<Team> teams;
+  std::vector<hoenn::harness::Team> teams;
   for (const std::string& file : files) {
     std::ifstream in(file);
     std::stringstream ss;
     ss << in.rdbuf();
-    RNG parse_rng{0};
-    for (const auto& t : showdown::parse_teams(ss.str(), parse_rng)) {
+    hoenn::RNG parse_rng{0};
+    for (const auto& t : hoenn::showdown::parse_teams(ss.str(), parse_rng)) {
       if (t.value) teams.push_back(t.value->pokemon);
     }
   }
@@ -245,8 +243,8 @@ int main(int argc, char** argv) {
   std::mt19937_64 rng(seed);
   Counts n;
   for (uint64_t i = 0; i < games; i++) {
-    const Team& t1 = teams[rng() % teams.size()];
-    const Team& t2 = teams[rng() % teams.size()];
+    const hoenn::harness::Team& t1 = teams[rng() % teams.size()];
+    const hoenn::harness::Team& t2 = teams[rng() % teams.size()];
     play(t1, t2, rng() >> 1, i, rng, n);
   }
   std::printf("%llu games, %llu hits fed (%llu later hits of a multi-hit move, %llu KOs), %llu chain restarts, "
@@ -256,11 +254,11 @@ int main(int argc, char** argv) {
   uint64_t rolled = 0;
   for (const uint64_t f : n.fates) rolled += f;
   std::printf("\nour %llu hits that took a roll:\n", (unsigned long long)rolled);
-  for (size_t f = 0; f < FATES; f++) {
-    std::printf("  %5.1f%%  %s\n", 100.0 * double(n.fates[f]) / double(rolled), FATE_NAMES[f]);
+  for (size_t f = 0; f < hoenn::harness::FATES; f++) {
+    std::printf("  %5.1f%%  %s\n", 100.0 * double(n.fates[f]) / double(rolled), hoenn::harness::FATE_NAMES[f]);
   }
   std::printf("  of those fed, %.1f%% skipped for Endure or Focus Band\n",
-              100.0 * double(n.guarded) / double(n.fates[Fed]));
+              100.0 * double(n.guarded) / double(n.fates[hoenn::harness::Fed]));
   for (size_t i = 0; i < 2; i++) {
     const std::vector<Final>& f = n.finals[i];
     if (f.empty()) continue;

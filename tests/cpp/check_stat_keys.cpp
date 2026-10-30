@@ -24,19 +24,16 @@
 #include "mechanics.hpp"
 #include "helpers.hpp"
 
-
-
-
 namespace {
 
 std::mt19937_64 rng;
 
 template <typename T> T pick(int n, int lo = 0) { return T(lo + int(rng() % uint64_t(n - lo))); }
 
-void switch_in(Side& side) {
-  const Pokemon& p = side.get(1);
-  ActivePokemon& a = side.active;
-  a = ActivePokemon{};
+void switch_in(hoenn::Side& side) {
+  const hoenn::Pokemon& p = side.get(1);
+  hoenn::ActivePokemon& a = side.active;
+  a = hoenn::ActivePokemon{};
   a.stats = p.stats;
   a.species = p.species;
   a.types[0] = p.types[0];
@@ -45,35 +42,35 @@ void switch_in(Side& side) {
   for (int i = 0; i < 4; i++) a.moves[i] = p.moves[i];
 }
 
-Status random_status() {
+hoenn::Status random_status() {
   switch (rng() % 6) {
-  case 0: return Status::brn();
-  case 1: return Status::par();
-  case 2: return Status::psn();
-  case 3: return Status::slp(2);
-  default: return Status::none();
+  case 0: return hoenn::Status::brn();
+  case 1: return hoenn::Status::par();
+  case 2: return hoenn::Status::psn();
+  case 3: return hoenn::Status::slp(2);
+  default: return hoenn::Status::none();
   }
 }
 
 // A random battle state at turn 1 with both actives in, or none.
-std::optional<Battle> random_battle() {
-  helpers::Pokemon p[2];
-  for (helpers::Pokemon& x : p) {
-    x.species = pick<Species>(SPECIES, 1);
-    x.moves[0] = Move::Tackle;
+std::optional<hoenn::Battle> random_battle() {
+  hoenn::helpers::Pokemon p[2];
+  for (hoenn::helpers::Pokemon& x : p) {
+    x.species = pick<hoenn::Species>(hoenn::SPECIES, 1);
+    x.moves[0] = hoenn::Move::Tackle;
     x.ability = get(x.species).abilities[0];
     x.level = rng() % 4 ? 100 : uint8_t(1 + rng() % 100);
-    x.nature = pick<Nature>(NATURES);
+    x.nature = pick<hoenn::Nature>(hoenn::NATURES);
     for (uint16_t* s : {&x.ivs.hp, &x.ivs.atk, &x.ivs.def, &x.ivs.spe, &x.ivs.spa, &x.ivs.spd}) *s = uint16_t(rng() % 32);
   }
-  std::optional<Battle> b = helpers::init_battle(rng(), std::span(&p[0], 1), std::span(&p[1], 1));
+  std::optional<hoenn::Battle> b = hoenn::helpers::init_battle(rng(), std::span(&p[0], 1), std::span(&p[1], 1));
   if (!b) return b;
   b->turn = 1;
-  for (Side& s : b->sides) {
+  for (hoenn::Side& s : b->sides) {
     switch_in(s);
-    Pokemon& m = s.get(1);
-    m.ability = s.active.ability = pick<Ability>(ABILITIES);
-    m.item = pick<Item>(ITEMS);
+    hoenn::Pokemon& m = s.get(1);
+    m.ability = s.active.ability = pick<hoenn::Ability>(hoenn::ABILITIES);
+    m.item = pick<hoenn::Item>(hoenn::ITEMS);
     m.status = random_status();
     if (rng() % 2) m.hp = uint16_t(1 + rng() % m.stats.hp);
     s.active.boosts.atk = int8_t(int(rng() % 13) - 6);
@@ -87,18 +84,18 @@ std::optional<Battle> random_battle() {
     s.active.volatiles.mud_sport = rng() % 8 == 0;
     s.active.volatiles.water_sport = rng() % 8 == 0;
   }
-  b->field.weather = pick<Weather>(5);
-  b->field.weather_turns = b->field.weather == Weather::None ? 0 : 5;
+  b->field.weather = pick<hoenn::Weather>(5);
+  b->field.weather_turns = b->field.weather == hoenn::Weather::None ? 0 : 5;
   if (!b->valid()) return std::nullopt;
   return b;
 }
 
 // A damaging move with its table power and type, no crit.
-Hit random_hit() {
+hoenn::Hit random_hit() {
   for (;;) {
-    const Move m = pick<Move>(CARTRIDGE_MOVES, 1);
-    if (get(m).bp <= 1 || m == Move::BeatUp) continue;
-    return Hit::of(m);
+    const hoenn::Move m = pick<hoenn::Move>(hoenn::CARTRIDGE_MOVES, 1);
+    if (get(m).bp <= 1 || m == hoenn::Move::BeatUp) continue;
+    return hoenn::Hit::of(m);
   }
 }
 
@@ -114,10 +111,10 @@ void report(const std::string& what, const std::string& example) {
   if (r.count++ == 0) r.example = example;
 }
 
-std::string name(Ability a) { return a == Ability::None ? "None" : std::string(display::ABILITY_NAMES[uint8_t(a)]); }
-std::string name(Item i) { return i == Item::None ? "None" : std::string(display::ITEM_NAMES[uint8_t(i)]); }
-std::string name(Species s) { return std::string(display::SPECIES_NAMES[uint16_t(s)]); }
-const char* stat_name(StatId s) {
+std::string name(hoenn::Ability a) { return a == hoenn::Ability::None ? "None" : std::string(hoenn::display::ABILITY_NAMES[uint8_t(a)]); }
+std::string name(hoenn::Item i) { return i == hoenn::Item::None ? "None" : std::string(hoenn::display::ITEM_NAMES[uint8_t(i)]); }
+std::string name(hoenn::Species s) { return std::string(hoenn::display::SPECIES_NAMES[uint16_t(s)]); }
+const char* stat_name(birch::StatId s) {
   static const char* n[] = {"HP", "Atk", "Def", "Spe", "SpA", "SpD"};
   return n[uint8_t(s)];
 }
@@ -125,36 +122,36 @@ const char* stat_name(StatId s) {
 // The hit the move makes in battle b: Weather Ball's type and power follow
 // the effective weather, which an ability can change (hoenn's
 // tests/cpp/check_damage.cpp, resolve).
-Hit resolve(const Battle& b, Hit h) {
+hoenn::Hit resolve(const hoenn::Battle& b, hoenn::Hit h) {
   if (get(h.move).effect != hoenn::Effect::WeatherBall) return h;
-  switch (detail::effective_weather(b)) {
-  case Weather::Rain: h.type = Type::Water; break;
-  case Weather::Sun: h.type = Type::Fire; break;
-  case Weather::Sandstorm: h.type = Type::Rock; break;
-  case Weather::Hail: h.type = Type::Ice; break;
-  case Weather::None: return h;
+  switch (hoenn::detail::effective_weather(b)) {
+  case hoenn::Weather::Rain: h.type = hoenn::Type::Water; break;
+  case hoenn::Weather::Sun: h.type = hoenn::Type::Fire; break;
+  case hoenn::Weather::Sandstorm: h.type = hoenn::Type::Rock; break;
+  case hoenn::Weather::Hail: h.type = hoenn::Type::Ice; break;
+  case hoenn::Weather::None: return h;
   }
   h.power = uint16_t(h.power * 2);
   return h;
 }
 
 // The hit's damage, or UINT32_MAX when it doesn't land.
-uint32_t hit_damage(const Battle& b, Hit h) {
+uint32_t hit_damage(const hoenn::Battle& b, hoenn::Hit h) {
   h = resolve(b, h);
-  if (matchup(b, Player::P1, h) & MoveResult::NO_EFFECT) return UINT32_MAX;
-  return damage(b, Player::P1, h);
+  if (hoenn::matchup(b, hoenn::Player::P1, h) & hoenn::MoveResult::NO_EFFECT) return UINT32_MAX;
+  return damage(b, hoenn::Player::P1, h);
 }
 
-void set_ability(Battle& b, Player p, Ability a) { b.side(p).active.ability = b.side(p).get(1).ability = a; }
+void set_ability(hoenn::Battle& b, hoenn::Player p, hoenn::Ability a) { b.side(p).active.ability = b.side(p).get(1).ability = a; }
 
 // Every ability and item on side p against its class for stat s, with
 // value(b) what the stat's evidence reads.
-template <typename F> void sweep(const Battle& base, Player p, StatId s, const char* role, F value) {
-  const Species sp = base.side(p).get(1).species;
-  for (uint8_t i = 0; i < ABILITIES; ++i) {
-    const Ability a = Ability(i), c = ability_class(s, a);
+template <typename F> void sweep(const hoenn::Battle& base, hoenn::Player p, birch::StatId s, const char* role, F value) {
+  const hoenn::Species sp = base.side(p).get(1).species;
+  for (uint8_t i = 0; i < hoenn::ABILITIES; ++i) {
+    const hoenn::Ability a = hoenn::Ability(i), c = ability_class(s, a);
     if (a == c) continue;
-    Battle x = base, y = base;
+    hoenn::Battle x = base, y = base;
     set_ability(x, p, a);
     set_ability(y, p, c);
     const uint32_t vx = value(x), vy = value(y);
@@ -164,10 +161,10 @@ template <typename F> void sweep(const Battle& base, Player p, StatId s, const c
       report(std::string(role) + " " + stat_name(s) + " ability " + name(a),
              name(sp) + ": " + std::to_string(vx) + " vs " + std::to_string(vy) + " as " + name(c));
   }
-  for (uint8_t i = 0; i < ITEMS; ++i) {
-    const Item it = Item(i), c = item_class(s, it, sp);
+  for (uint8_t i = 0; i < hoenn::ITEMS; ++i) {
+    const hoenn::Item it = hoenn::Item(i), c = item_class(s, it, sp);
     if (it == c) continue;
-    Battle x = base, y = base;
+    hoenn::Battle x = base, y = base;
     x.side(p).get(1).item = it;
     y.side(p).get(1).item = c;
     const uint32_t vx = value(x), vy = value(y);
@@ -186,27 +183,27 @@ int main(int argc, char** argv) {
   rng.seed(argc > 2 ? std::strtoull(argv[2], nullptr, 10) : 1);
   long built = 0;
   while (built < states) {
-    const std::optional<Battle> b = random_battle();
+    const std::optional<hoenn::Battle> b = random_battle();
     if (!b) continue;
     ++built;
     // Weather Ball half the time, since the weather is where abilities reach
     // across stats.
-    Hit h = rng() % 2 ? random_hit() : Hit::of(Move::WeatherBall);
+    hoenn::Hit h = rng() % 2 ? random_hit() : hoenn::Hit::of(hoenn::Move::WeatherBall);
     h.crit = rng() % 4 == 0;
-    const bool physical = resolve(*b, h).type < Type::Mystery;
+    const bool physical = resolve(*b, h).type < hoenn::Type::Mystery;
     // A variant whose hit reads the other stat (Weather Ball once the weather
     // changes) is that stat's evidence, not this one's.
-    const auto dmg = [&](const Battle& x) {
-      return (resolve(x, h).type < Type::Mystery) == physical ? hit_damage(x, h) : UINT32_MAX;
+    const auto dmg = [&](const hoenn::Battle& x) {
+      return (resolve(x, h).type < hoenn::Type::Mystery) == physical ? hit_damage(x, h) : UINT32_MAX;
     };
-    sweep(*b, Player::P1, physical ? StatId::Atk : StatId::SpA, "attacker", dmg);
-    sweep(*b, Player::P2, physical ? StatId::Def : StatId::SpD, "defender", dmg);
+    sweep(*b, hoenn::Player::P1, physical ? birch::StatId::Atk : birch::StatId::SpA, "attacker", dmg);
+    sweep(*b, hoenn::Player::P2, physical ? birch::StatId::Def : birch::StatId::SpD, "defender", dmg);
     // The order reads both Speeds, and one side's ability can change the
     // other's (Cloud Nine against Swift Swim).
-    const auto order = [](const Battle& x) {
-      return detail::speed(x, Player::P1) << 16 | detail::speed(x, Player::P2);
+    const auto order = [](const hoenn::Battle& x) {
+      return hoenn::detail::speed(x, hoenn::Player::P1) << 16 | hoenn::detail::speed(x, hoenn::Player::P2);
     };
-    sweep(*b, Player::P1, StatId::Spe, "speed", order);
+    sweep(*b, hoenn::Player::P1, birch::StatId::Spe, "speed", order);
   }
   std::printf("%ld states, %llu comparisons\n", built, (unsigned long long)compared);
   for (const auto& [what, r] : reports)

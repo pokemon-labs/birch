@@ -55,22 +55,20 @@
 
 namespace birch {
 
-
-
 // Every team in `files`, pooled, as every hoenn tool takes them (hoenn's
 // docs/TESTING.md, "Team input"); `errors` counts the teams that don't parse,
 // which are skipped. `names` gets each kept team's name (the `===` line).
-inline std::vector<Team> load_teams(const std::vector<std::string>& files, size_t& errors,
+inline std::vector<hoenn::Team> load_teams(const std::vector<std::string>& files, size_t& errors,
                                     std::vector<std::string>* names = nullptr) {
-  std::vector<Team> teams;
-  RNG rng{0};
+  std::vector<hoenn::Team> teams;
+  hoenn::RNG rng{0};
   errors = 0;
   for (const std::string& file : files) {
     std::ifstream in(file);
     if (!in) throw std::runtime_error("can't read " + file);
     std::stringstream ss;
     ss << in.rdbuf();
-    for (const auto& team : showdown::parse_teams(ss.str(), rng)) {
+    for (const auto& team : hoenn::showdown::parse_teams(ss.str(), rng)) {
       if (team.value) {
         teams.push_back(team.value->pokemon);
         if (names) names->push_back(team.value->name);
@@ -85,9 +83,9 @@ inline std::vector<Team> load_teams(const std::vector<std::string>& files, size_
 struct Decision {
   uint32_t battle;
   uint32_t game; // the battle's game count when it was asked
-  Player player;
+  hoenn::Player player;
   uint8_t n;     // choices, at least 2
-  std::array<Choice, MAX_CHOICES> options;
+  std::array<hoenn::Choice, hoenn::MAX_CHOICES> options;
 };
 
 // A game's teams: pool indices and the probability each was drawn with (-1
@@ -100,7 +98,7 @@ struct Teams {
 struct End {
   uint32_t battle;
   uint32_t game;
-  Result::Type type; // P1's view: Win, Lose or Tie
+  hoenn::Result::Type type; // P1's view: Win, Lose or Tie
   Teams teams;
   bool capped = false; // a Tie by max_turns
 };
@@ -108,7 +106,7 @@ struct End {
 // A scheduled game: pool teams, or its own (`play`).
 struct Queued {
   Teams teams;
-  std::shared_ptr<const std::array<Team, 2>> own;
+  std::shared_ptr<const std::array<hoenn::Team, 2>> own;
 };
 
 struct Shard {
@@ -128,7 +126,7 @@ struct Shard {
 class SelfPlay {
  public:
   // An empty `teams` plays truly random teams; `max_turns` 0 is hoenn's limit.
-  SelfPlay(size_t battles, uint64_t seed, size_t shards, int threads, std::vector<Team> teams,
+  SelfPlay(size_t battles, uint64_t seed, size_t shards, int threads, std::vector<hoenn::Team> teams,
            uint16_t max_turns, bool state = false)
       : battles_(new BattleData[battles]), size_(battles), games_(battles, 0), teams_of_(battles),
         shards_(std::min(shards, battles)), threads_(threads), teams_(std::move(teams)),
@@ -168,9 +166,9 @@ class SelfPlay {
   }
   // Appends teams to the pool, with weight 0; returns the first's index.
   // Call between steps.
-  size_t add_teams(std::vector<Team> teams) {
+  size_t add_teams(std::vector<hoenn::Team> teams) {
     const size_t first = teams_.size();
-    for (Team& t : teams) teams_.push_back(std::move(t));
+    for (hoenn::Team& t : teams) teams_.push_back(std::move(t));
     const double last = cdf_.empty() ? 0 : cdf_.back();
     prob_.resize(teams_.size(), 0);
     cdf_.resize(teams_.size(), last);
@@ -191,12 +189,12 @@ class SelfPlay {
   // Queues games with their own teams (each 1-6 Pokémon), outside the pool;
   // game i's End reports {tags[i], tags[i]} as its teams, probability 0. Call
   // between steps.
-  void play(std::vector<std::array<Team, 2>> games, std::span<const int32_t> tags) {
+  void play(std::vector<std::array<hoenn::Team, 2>> games, std::span<const int32_t> tags) {
     if (tags.size() != games.size()) throw std::invalid_argument("one tag per game");
     for (size_t i = 0; i < games.size(); i++) {
       Teams t;
       t.index = {tags[i], tags[i]};
-      shortest_queue().push_back({t, std::make_shared<const std::array<Team, 2>>(std::move(games[i]))});
+      shortest_queue().push_back({t, std::make_shared<const std::array<hoenn::Team, 2>>(std::move(games[i]))});
     }
   }
   void set_idle(bool on) { idle_when_empty_ = on; }
@@ -279,7 +277,7 @@ class SelfPlay {
   std::vector<Teams> teams_of_; // each battle's current game's
   std::vector<Shard> shards_;
   int threads_;
-  std::vector<Team> teams_;
+  std::vector<hoenn::Team> teams_;
   uint16_t max_turns_;
   bool state_;
   std::vector<double> prob_, cdf_;
@@ -313,9 +311,9 @@ class SelfPlay {
       const Queued q = std::move(sh.queue.front());
       sh.queue.pop_front();
       t = q.teams;
-      const Team& t1 = q.own ? (*q.own)[0] : teams_[t.index[0]];
-      const Team& t2 = q.own ? (*q.own)[1] : teams_[t.index[1]];
-      battles_[b].reset(*helpers::init_battle(sh.rng(), t1, t2));
+      const hoenn::Team& t1 = q.own ? (*q.own)[0] : teams_[t.index[0]];
+      const hoenn::Team& t2 = q.own ? (*q.own)[1] : teams_[t.index[1]];
+      battles_[b].reset(*hoenn::helpers::init_battle(sh.rng(), t1, t2));
       return;
     }
     if (idle_when_empty_) {
@@ -324,9 +322,9 @@ class SelfPlay {
     }
     if (teams_.empty()) {
       t = Teams{};
-      const Team t1 = random_team(sh.rng);
-      const Team t2 = random_team(sh.rng);
-      battles_[b].reset(*helpers::init_battle(sh.rng(), t1, t2));
+      const hoenn::Team t1 = hoenn::random_team(sh.rng);
+      const hoenn::Team t2 = hoenn::random_team(sh.rng);
+      battles_[b].reset(*hoenn::helpers::init_battle(sh.rng(), t1, t2));
       return;
     }
     for (size_t s = 0; s < 2; s++) {
@@ -334,17 +332,17 @@ class SelfPlay {
       t.index[s] = int32_t(i);
       t.prob[s] = prob_[i];
     }
-    battles_[b].reset(*helpers::init_battle(sh.rng(), teams_[t.index[0]], teams_[t.index[1]]));
+    battles_[b].reset(*hoenn::helpers::init_battle(sh.rng(), teams_[t.index[0]], teams_[t.index[1]]));
   }
 
-  void end(Shard& sh, size_t b, Result::Type type, bool capped = false) {
+  void end(Shard& sh, size_t b, hoenn::Result::Type type, bool capped = false) {
     sh.ends.push_back({uint32_t(b), games_[b], type, teams_of_[b], capped});
     sh.games++;
     games_[b]++;
     start(sh, b);
   }
 
-  void answer(Shard& sh, size_t b, Player p, Choice c) {
+  void answer(Shard& sh, size_t b, hoenn::Player p, hoenn::Choice c) {
     BattleData& d = battles_[b];
     switch (d.choose(p, c)) {
     case BattleData::Error: sh.errors++; break;
@@ -352,7 +350,7 @@ class SelfPlay {
     case BattleData::Advanced:
       if (max_turns_ && d.battle.turn > max_turns_) {
         sh.capped++;
-        end(sh, b, Result::Tie, true);
+        end(sh, b, hoenn::Result::Tie, true);
       }
       break;
     case BattleData::Ended:
@@ -377,7 +375,7 @@ class SelfPlay {
       BattleData& d = battles_[b];
       for (bool again = true; again && !idle_[b];) { // a forced answer can end the game
         again = false;
-        for (Player p : {Player::P1, Player::P2}) {
+        for (hoenn::Player p : {hoenn::Player::P1, hoenn::Player::P2}) {
           const size_t i = size_t(p);
           if (d.asked[i] || !d.needs_choice(p)) continue;
           Decision x{uint32_t(b), games_[b], p, 0, {}};

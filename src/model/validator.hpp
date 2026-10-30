@@ -46,25 +46,22 @@ struct PokemonSet {
 
 namespace validator_detail {
 
-
-
-
-inline const SpeciesInfo& sp(int16_t i) { return SPECIES_TABLE[i]; }
+inline const vdata::SpeciesInfo& sp(int16_t i) { return vdata::SPECIES_TABLE[i]; }
 
 // Typed Hidden Powers are Hidden Power to the learnsets (their Showdown id).
-constexpr Move base_move(Move m) {
-  return uint16_t(m) >= uint16_t(Move::HiddenPowerFighting) ? Move::HiddenPower : m;
+constexpr hoenn::Move base_move(hoenn::Move m) {
+  return uint16_t(m) >= uint16_t(hoenn::Move::HiddenPowerFighting) ? hoenn::Move::HiddenPower : m;
 }
-constexpr bool is_typed_hp(Move m) { return base_move(m) != m; }
+constexpr bool is_typed_hp(hoenn::Move m) { return base_move(m) != m; }
 
-template <size_t N> constexpr bool listed(const Move (&list)[N], Move m) {
+template <size_t N> constexpr bool listed(const hoenn::Move (&list)[N], hoenn::Move m) {
   return std::find(std::begin(list), std::end(list), m) != std::end(list);
 }
 
 // A PokemonSource: "3E<species>" for an egg (species set when the learner has
 // a prevo, as Showdown names it), "3S<index> <species>" for an event.
 struct Src {
-  Source kind; // E or S
+  vdata::Source kind; // E or S
   uint8_t arg = 0;
   int16_t species = -1;
   friend bool operator==(const Src&, const Src&) = default;
@@ -80,19 +77,19 @@ struct Sources {
   int before = 0;
   int after = 0;
   Tri limited_state = Tri::Undefined;
-  std::vector<Move> limited; // limitedEggMoves
+  std::vector<hoenn::Move> limited; // limitedEggMoves
   bool has_possibly = false;
-  std::vector<std::pair<int, Move>> possibly; // possiblyLimitedEggMoves
+  std::vector<std::pair<int, hoenn::Move>> possibly; // possiblyLimitedEggMoves
   bool has_level_up = false;
-  std::vector<Move> level_up; // levelUpEggMoves
+  std::vector<hoenn::Move> level_up; // levelUpEggMoves
   bool has_pomeg_moves = false; // pomegEggMoves (Pomeg Glitch Clause only)
   Tri pomeg_event_state = Tri::Undefined;
   Src pomeg_event;
   bool has_domain = false;
   std::vector<int16_t> domain; // learnsetDomain's gen 3 entries (base species)
-  Move restricted = Move::None;
+  hoenn::Move restricted = hoenn::Move::None;
   int16_t baby_only = -1;
-  Move sketch_move = Move::None;
+  hoenn::Move sketch_move = hoenn::Move::None;
   int move_evo_carry = 0;
 
   bool empty() const { return !before && sources.empty(); }
@@ -100,7 +97,7 @@ struct Sources {
 
   // add(source, limitedEggMove): `limited` is the move (Tri::Set), null
   // (Tri::Null) or undefined.
-  void add(Src s, Tri limited_kind = Tri::Undefined, Move m = Move::None) {
+  void add(Src s, Tri limited_kind = Tri::Undefined, hoenn::Move m = hoenn::Move::None) {
     if (sources.empty() || !(sources.back() == s)) sources.push_back(s);
     if (limited_kind == Tri::Set && limited_state != Tri::Null) {
       limited_state = Tri::Set;
@@ -118,9 +115,9 @@ struct Sources {
 
   void intersect_with(Sources& o) {
     if (pomeg_event_state == Tri::Set && o.has_pomeg_moves) {
-      for (Src& s : o.sources) if (s.kind == Source::E) s = pomeg_event;
+      for (Src& s : o.sources) if (s.kind == vdata::Source::E) s = pomeg_event;
     } else if (o.pomeg_event_state == Tri::Set && pomeg_event_state != Tri::Null) {
-      for (Src& s : sources) if (s.kind == Source::E) s = o.pomeg_event;
+      for (Src& s : sources) if (s.kind == vdata::Source::E) s = o.pomeg_event;
       pomeg_event_state = Tri::Set;
       pomeg_event = o.pomeg_event;
     } else if (!o.has_pomeg_moves && !o.before) {
@@ -141,8 +138,8 @@ struct Sources {
       }
       sources = std::move(keep);
     }
-    if (o.restricted != Move::None && o.restricted != restricted) {
-      if (restricted != Move::None) {
+    if (o.restricted != hoenn::Move::None && o.restricted != restricted) {
+      if (restricted != hoenn::Move::None) {
         sources.clear();
         before = 0;
       } else {
@@ -173,7 +170,7 @@ struct Sources {
     }
     if (has_possibly && !before) {
       bool any_egg = false;
-      for (const Src& s : sources) any_egg |= s.kind == Source::E;
+      for (const Src& s : sources) any_egg |= s.kind == vdata::Source::E;
       if (any_egg) {
         const int min_egg_gen = 3;
         for (const auto& [gen, move] : possibly) {
@@ -193,66 +190,66 @@ struct Sources {
 };
 
 // The learnset entries of species `s` for `move` (Showdown's learnset[move]).
-inline std::span<const LearnEntry> learnset(int16_t s, Move move) {
-  const SpeciesInfo& i = sp(s);
-  const LearnEntry* b = LEARN + i.learn_begin;
-  const LearnEntry* e = LEARN + i.learn_end;
+inline std::span<const vdata::LearnEntry> learnset(int16_t s, hoenn::Move move) {
+  const vdata::SpeciesInfo& i = sp(s);
+  const vdata::LearnEntry* b = vdata::LEARN + i.learn_begin;
+  const vdata::LearnEntry* e = vdata::LEARN + i.learn_end;
   const auto [lo, hi] = std::equal_range(
-      b, e, LearnEntry{move, Source::N, 0},
-      [](const LearnEntry& x, const LearnEntry& y) { return uint16_t(x.move) < uint16_t(y.move); });
+      b, e, vdata::LearnEntry{move, vdata::Source::N, 0},
+      [](const vdata::LearnEntry& x, const vdata::LearnEntry& y) { return uint16_t(x.move) < uint16_t(y.move); });
   return {lo, hi};
 }
 inline std::span<const int16_t> chain(int16_t s) {
-  return {CHAINS + sp(s).chain_begin, CHAINS + sp(s).chain_end};
+  return {vdata::CHAINS + sp(s).chain_begin, vdata::CHAINS + sp(s).chain_end};
 }
-inline std::span<const EventInfo> events(int16_t s) {
-  return {EVENTS + sp(s).event_begin, EVENTS + sp(s).event_end};
+inline std::span<const vdata::EventInfo> events(int16_t s) {
+  return {vdata::EVENTS + sp(s).event_begin, vdata::EVENTS + sp(s).event_end};
 }
 
-inline bool mother_can_learn(int16_t s, Move move) {
+inline bool mother_can_learn(int16_t s, hoenn::Move move) {
   const int16_t m = sp(s).mother_moves;
   if (m < 0) return false;
-  for (const Move x : MOTHER_MOVES[m]) if (x == move) return true;
+  for (const hoenn::Move x : vdata::MOTHER_MOVES[m]) if (x == move) return true;
   return false;
 }
 
 // The set as validation sees and normalizes it.
 struct Work {
   int16_t species;
-  Item item;
-  Ability ability;
-  Nature nature;
-  std::vector<Move> moves;
-  Stats ivs, evs;
+  hoenn::Item item;
+  hoenn::Ability ability;
+  hoenn::Nature nature;
+  std::vector<hoenn::Move> moves;
+  hoenn::Stats ivs, evs;
   uint8_t level;
   char gender; // 'M', 'F', 'N' or 0
   bool shiny;
   int hp_type = -1; // a Type, or -1
 };
 
-inline uint16_t& stat(Stats& s, int i) {
+inline uint16_t& stat(hoenn::Stats& s, int i) {
   uint16_t* p[6] = {&s.hp, &s.atk, &s.def, &s.spe, &s.spa, &s.spd};
   return *p[i];
 }
-inline int stat(const Stats& s, int i) {
+inline int stat(const hoenn::Stats& s, int i) {
   const uint16_t p[6] = {s.hp, s.atk, s.def, s.spe, s.spa, s.spd};
   return p[i];
 }
-inline int hp_type_of(const Stats& ivs) { return int(get(hidden_power(ivs).move).type); }
+inline int hp_type_of(const hoenn::Stats& ivs) { return int(get(hoenn::hidden_power(ivs).move).type); }
 
 class Validator {
  public:
-  explicit Validator(const FormatRules& r) : r_(r) {}
+  explicit Validator(const vdata::FormatRules& r) : r_(r) {}
 
   // validateSet: the first problem, or nullptr.
   const char* validate_set(const PokemonSet& in) {
-    Work w{FROM_HOENN[uint16_t(in.species)], in.item, in.ability, in.nature, {}, in.ivs, in.evs,
+    Work w{vdata::FROM_HOENN[uint16_t(in.species)], in.item, in.ability, in.nature, {}, in.ivs, in.evs,
            in.level, 0, in.shiny};
-    if (in.species == Species::None || w.species < 0) return "no such species";
-    for (const Move m : in.moves) if (m != Move::None) w.moves.push_back(m);
+    if (in.species == hoenn::Species::None || w.species < 0) return "no such species";
+    for (const hoenn::Move m : in.moves) if (m != hoenn::Move::None) w.moves.push_back(m);
     if (!w.level) w.level = 100; // the default level
     if (w.level < r_.min_level || w.level > r_.max_level) return "level out of range";
-    const SpeciesInfo& species = sp(w.species);
+    const vdata::SpeciesInfo& species = sp(w.species);
 
     Sources set_sources; // allSources(species)
     set_sources.before = 3;
@@ -263,17 +260,17 @@ class Validator {
         for (size_t j = 0; j < i; ++j)
           if (base_move(w.moves[i]) == base_move(w.moves[j])) return "duplicate move";
     }
-    w.gender = in.gender == Gender::Male ? 'M' : in.gender == Gender::Female ? 'F' : 0;
+    w.gender = in.gender == hoenn::Gender::Male ? 'M' : in.gender == hoenn::Gender::Female ? 'F' : 0;
     if (species.gender) w.gender = species.gender;
 
     if (r_.banned_species[uint16_t(in.species)]) return "species banned";
     if (r_.banned_items[uint16_t(w.item)]) return "item banned or unobtainable";
 
     if (r_.obtainable_abilities) {
-      if (w.ability == Ability::None) return "needs an ability";
+      if (w.ability == hoenn::Ability::None) return "needs an ability";
       if (w.ability != species.abilities[0] && w.ability != species.abilities[1]) return "species can't have this ability";
     }
-    if (r_.banned_abilities[uint16_t(w.ability)] && w.ability != Ability::None) return "ability banned";
+    if (r_.banned_abilities[uint16_t(w.ability)] && w.ability != hoenn::Ability::None) return "ability banned";
 
     if (w.moves.empty()) return "no moves";
     if (w.moves.size() > r_.max_move_count) return "too many moves";
@@ -281,7 +278,7 @@ class Validator {
     if (r_.nonexistent_banned) {
       if (const char* p = validate_stats(w)) return p;
     }
-    for (const Move m : w.moves) if (r_.banned_moves[uint16_t(m)]) return "move banned";
+    for (const hoenn::Move m : w.moves) if (r_.banned_moves[uint16_t(m)]) return "move banned";
 
     // isUnderleveled: below the level some evolution in its line needs.
     int16_t underleveled = -1;
@@ -303,7 +300,7 @@ class Validator {
         for (int16_t e = w.species; sp(e).prevo >= 0; e = sp(e).prevo) {
           const auto ev = events(e);
           for (size_t i = 0; i < ev.size(); ++i) {
-            if (ev[i].level && w.level >= ev[i].level) set_sources.sources.push_back({Source::S, uint8_t(i), e});
+            if (ev[i].level && w.level >= ev[i].level) set_sources.sources.push_back({vdata::Source::S, uint8_t(i), e});
           }
           if (e == underleveled) break;
         }
@@ -311,14 +308,14 @@ class Validator {
       std::vector<Src> legal;
       for (const Src& s : set_sources.sources) {
         if (underleveled >= 0) {
-          if (s.kind != Source::S) continue;
+          if (s.kind != vdata::Source::S) continue;
           // Showdown takes the species from substr(3), which a two-digit
           // event index breaks: no species matches.
           if (s.arg >= 10) continue;
           const int16_t b = sp(s.species).base;
           if (b != species.base && b != sp(underleveled).base) continue;
         }
-        if (s.kind == Source::E && w.level < 5) continue;
+        if (s.kind == vdata::Source::E && w.level < 5) continue;
         if (!validate_source(w, s, set_sources, w.species)) continue;
         legal.push_back(s);
       }
@@ -330,7 +327,7 @@ class Validator {
       int16_t event_species;
       if (event_only_data(w.species, false, event_species)) {
         bool ok = false;
-        for (const EventInfo& e : events(event_species)) {
+        for (const vdata::EventInfo& e : events(event_species)) {
           if (valid_event(w, set_sources, e, event_species)) {
             ok = true;
             break;
@@ -345,16 +342,16 @@ class Validator {
       if (const char* p = complex_ban(r_.complex[i], w)) return p;
     }
     if (r_.ohko_clause) {
-      for (const Move m : w.moves) if (listed(OHKO_MOVES, base_move(m))) return "OHKO Clause";
+      for (const hoenn::Move m : w.moves) if (listed(vdata::OHKO_MOVES, base_move(m))) return "OHKO Clause";
     }
     if (r_.accuracy_trap_clause) {
       bool drop = false, trap = false;
-      for (const Move m : w.moves) {
-        drop |= listed(ACCURACY_DROP_MOVES, m);
-        trap |= m == Move::Block || m == Move::MeanLook || m == Move::SpiderWeb;
+      for (const hoenn::Move m : w.moves) {
+        drop |= listed(vdata::ACCURACY_DROP_MOVES, m);
+        trap |= m == hoenn::Move::Block || m == hoenn::Move::MeanLook || m == hoenn::Move::SpiderWeb;
       }
-      trap |= w.ability == Ability::ArenaTrap || w.ability == Ability::MagnetPull ||
-              w.ability == Ability::ShadowTag;
+      trap |= w.ability == hoenn::Ability::ArenaTrap || w.ability == hoenn::Ability::MagnetPull ||
+              w.ability == hoenn::Ability::ShadowTag;
       if (drop && trap) return "Accuracy Trap Clause";
     }
     last_ = w;
@@ -365,21 +362,21 @@ class Validator {
   const Work& last() const { return last_; }
 
  private:
-  const FormatRules& r_;
+  const vdata::FormatRules& r_;
   Work last_{};
 
-  static bool has_atom(const BanAtom& a, const Work& w) {
+  static bool has_atom(const vdata::BanAtom& a, const Work& w) {
     switch (a.kind) {
-    case Atom::Species: return sp(w.species).hoenn == Species(a.value);
-    case Atom::Item: return w.item == Item(a.value);
-    case Atom::Ability: return w.ability == Ability(a.value);
-    case Atom::Move:
-      for (const Move m : w.moves) if (base_move(m) == Move(a.value)) return true;
+    case vdata::Atom::Species: return sp(w.species).hoenn == hoenn::Species(a.value);
+    case vdata::Atom::Item: return w.item == hoenn::Item(a.value);
+    case vdata::Atom::Ability: return w.ability == hoenn::Ability(a.value);
+    case vdata::Atom::Move:
+      for (const hoenn::Move m : w.moves) if (base_move(m) == hoenn::Move(a.value)) return true;
       return false;
     }
     return false;
   }
-  static const char* complex_ban(const ComplexBan& b, const Work& w) {
+  static const char* complex_ban(const vdata::ComplexBan& b, const Work& w) {
     int count = 0;
     for (size_t i = 0; i < b.n; ++i) count += has_atom(b.atoms[i], w);
     if (b.limit && count > b.limit) return "over a combination limit";
@@ -391,7 +388,7 @@ class Validator {
   const char* validate_stats(Work& w) {
     // Not Showdown's: IVs over 31 aren't representable there.
     for (int i = 0; i < 6; ++i) if (stat(w.ivs, i) > 31) return "IV over 31";
-    for (const Move m : w.moves) {
+    for (const hoenn::Move m : w.moves) {
       if (!is_typed_hp(m)) continue;
       const int t = int(get(m).type);
       if (w.hp_type < 0) w.hp_type = t;
@@ -400,11 +397,11 @@ class Validator {
     bool maxed = true;
     for (int i = 0; i < 6; ++i) maxed &= stat(w.ivs, i) == 31;
     if (w.hp_type >= 0 && maxed && r_.obtainable_misc) {
-      for (int i = 0; i < 6; ++i) stat(w.ivs, i) = uint16_t(HP_IVS[w.hp_type][i]);
+      for (int i = 0; i < 6; ++i) stat(w.ivs, i) = uint16_t(vdata::HP_IVS[w.hp_type][i]);
     }
     if (w.hp_type < 0) {
-      for (const Move m : w.moves) {
-        if (base_move(m) == Move::HiddenPower) {
+      for (const hoenn::Move m : w.moves) {
+        if (base_move(m) == hoenn::Move::HiddenPower) {
           w.hp_type = hp_type_of(w.ivs);
           break;
         }
@@ -424,7 +421,7 @@ class Validator {
 
   // validateMoves.
   const char* validate_moves(Work& w, Sources& ss) {
-    for (const Move m : w.moves) {
+    for (const hoenn::Move m : w.moves) {
       if (const char* p = check_can_learn(m, w, ss)) return p;
     }
     if (!ss.empty() && ss.move_evo_carry > 3) {
@@ -433,19 +430,19 @@ class Validator {
       if (ss.empty()) return "too many moves from before its move evolution";
     }
     if (ss.baby_only >= 0 && !ss.sources.empty()) {
-      const SpeciesInfo& baby = sp(ss.baby_only);
+      const vdata::SpeciesInfo& baby = sp(ss.baby_only);
       const int16_t baby_evo = baby.evo;
       std::vector<Src> keep;
       for (const Src& s : ss.sources) {
-        if (s.kind == Source::S && s.species != ss.baby_only) continue;
-        if (s.kind == Source::E && baby_evo >= 0 && s.species == baby_evo) continue;
+        if (s.kind == vdata::Source::S && s.species != ss.baby_only) continue;
+        if (s.kind == vdata::Source::E && baby_evo >= 0 && s.species == baby_evo) continue;
         keep.push_back(s);
       }
       ss.sources = keep;
       if (ss.empty()) return "event or egg moves from an evolution clash with moves from its prevo";
     }
     if (ss.baby_only >= 0 && !ss.empty()) {
-      const SpeciesInfo& baby = sp(ss.baby_only);
+      const vdata::SpeciesInfo& baby = sp(ss.baby_only);
       if (baby.gen > 3) ss.sources.clear();
       if (ss.before < baby.gen) ss.before = 0;
       if (ss.empty()) return "moves from before its prevo's generation";
@@ -454,10 +451,10 @@ class Validator {
   }
 
   // checkCanLearn: nullptr if `move` fits `ss`, which it narrows.
-  const char* check_can_learn(Move move_in, Work& w, Sources& ss) {
-    const Move move = base_move(move_in);
+  const char* check_can_learn(hoenn::Move move_in, Work& w, Sources& ss) {
+    const hoenn::Move move = base_move(move_in);
     const int16_t original = w.species;
-    const SpeciesInfo& base = sp(original);
+    const vdata::SpeciesInfo& base = sp(original);
     const int level = w.level ? w.level : 100;
     std::vector<int16_t> can_learn_species;
     bool limit1 = true;
@@ -470,23 +467,23 @@ class Validator {
     if (full.empty()) return "can't learn any moves";
 
     for (const int16_t s : full) {
-      const SpeciesInfo& species = sp(s);
+      const vdata::SpeciesInfo& species = sp(s);
       const bool checking_prevo = species.base != base.base;
       if (checking_prevo && ms.empty()) {
         if (ss.baby_only < 0 || species.prevo < 0) baby_only = s;
       }
 
-      std::vector<LearnEntry> sources;
+      std::vector<vdata::LearnEntry> sources;
       const auto own = learnset(s, move);
-      if (move == Move::Sketch) {
+      if (move == hoenn::Move::Sketch) {
         sketch = true;
         sources.assign(own.begin(), own.end());
-      } else if (!learnset(s, Move::Sketch).empty()) {
-        if (listed(NO_SKETCH_MOVES, move)) {
+      } else if (!learnset(s, hoenn::Move::Sketch).empty()) {
+        if (listed(vdata::NO_SKETCH_MOVES, move)) {
           sources.assign(own.begin(), own.end());
         } else {
           if (own.empty() || ms.empty()) sketch = true;
-          const auto sk = learnset(s, Move::Sketch);
+          const auto sk = learnset(s, hoenn::Move::Sketch);
           sources.assign(sk.begin(), sk.end());
           sources.insert(sources.end(), own.begin(), own.end());
         }
@@ -494,33 +491,33 @@ class Validator {
         sources.assign(own.begin(), own.end());
       }
 
-      for (LearnEntry learned : sources) {
-        if (learned.kind == Source::N) continue; // a later gen's source
+      for (vdata::LearnEntry learned : sources) {
+        if (learned.kind == vdata::Source::N) continue; // a later gen's source
         // learnsetDomain (its exemption, gen 8+ eggs, never applies here).
         if (ss.has_domain && std::find(ss.domain.begin(), ss.domain.end(), species.base) == ss.domain.end()) {
           continue;
         }
         bool egg_any = false;
-        if (learned.kind == Source::L) {
+        if (learned.kind == vdata::Source::L) {
           if (level >= learned.arg) {
             // learned by now
           } else if (species.gender != 'N' && species.can_hatch) {
             if (species.gender == 'M' && !mother_can_learn(s, move)) continue;
             egg_any = true;
-            learned.kind = Source::E;
+            learned.kind = vdata::Source::E;
           } else {
             continue;
           }
         }
-        if (learned.kind == Source::L || learned.kind == Source::M || learned.kind == Source::T ||
-            learned.kind == Source::R) {
-          if (learned.kind != Source::R) {
+        if (learned.kind == vdata::Source::L || learned.kind == vdata::Source::M || learned.kind == vdata::Source::T ||
+            learned.kind == vdata::Source::R) {
+          if (learned.kind != vdata::Source::R) {
             if (!ms.move_evo_carry && baby_only < 0) return nullptr;
           }
-          if (learned.kind == Source::R) ms.restricted = move;
+          if (learned.kind == vdata::Source::R) ms.restricted = move;
           limit1 = false;
           ms.add_gen(3);
-        } else if (learned.kind == Source::E) {
+        } else if (learned.kind == vdata::Source::E) {
           Tri limited = Tri::Undefined;
           if (egg_any) {
             if (species.gender == 'F') {
@@ -533,9 +530,9 @@ class Validator {
           } else {
             limited = Tri::Set; // learnedGen < 6
           }
-          ms.add({Source::E, 0, species.prevo >= 0 ? s : int16_t(-1)}, limited, move);
-        } else if (learned.kind == Source::S) {
-          const Src src{Source::S, learned.arg, s};
+          ms.add({vdata::Source::E, 0, species.prevo >= 0 ? s : int16_t(-1)}, limited, move);
+        } else if (learned.kind == vdata::Source::S) {
+          const Src src{vdata::Source::S, learned.arg, s};
           ms.add(src);
           // Showdown reads the index with charAt(2): its first digit.
           const size_t digit = learned.arg < 10 ? learned.arg : learned.arg / 10;
@@ -554,7 +551,7 @@ class Validator {
     }
 
     if (limit1 && sketch) {
-      if (ss.sketch_move != Move::None) return "can only Sketch one move";
+      if (ss.sketch_move != hoenn::Move::None) return "can only Sketch one move";
       ss.sketch_move = move;
     }
 
@@ -579,7 +576,7 @@ class Validator {
 
     if (ms.empty()) return "can't learn a move";
     bool egg = false;
-    for (const Src& s : ms.sources) egg |= s.kind == Source::E;
+    for (const Src& s : ms.sources) egg |= s.kind == vdata::Source::E;
     if (egg && ms.limited_state == Tri::Null && ms.before) {
       ms.has_possibly = true;
       ms.possibly = {{ms.before, move}};
@@ -603,13 +600,13 @@ class Validator {
 
   // validateSource: true if valid.
   bool validate_source(Work& w, const Src& s, const Sources& ss, int16_t species) {
-    if (s.kind == Source::S) return valid_event(w, ss, events(s.species)[s.arg], s.species);
+    if (s.kind == vdata::Source::S) return valid_event(w, ss, events(s.species)[s.arg], s.species);
     std::vector<int16_t> blacklist;
     return find_egg_move_fathers(species, ss, 2, blacklist);
   }
 
   // validateEvent, fast return: true if valid.
-  bool valid_event(Work& w, const Sources& ss, const EventInfo& e, int16_t event_species) {
+  bool valid_event(Work& w, const Sources& ss, const vdata::EventInfo& e, int16_t event_species) {
     if (3 < e.generation) return false;
     if (e.level && w.level < e.level) return false;
     if (e.level == 100) {
@@ -620,9 +617,9 @@ class Validator {
       }
     }
     if ((e.shiny == 2 && !w.shiny) || (e.shiny == 0 && w.shiny)) return false;
-    const char eg = e.gender == Gender::Male ? 'M' : e.gender == Gender::Female ? 'F' : 0;
+    const char eg = e.gender == hoenn::Gender::Male ? 'M' : e.gender == hoenn::Gender::Female ? 'F' : 0;
     if (eg && w.gender && eg != w.gender) return false;
-    if (e.nature >= 0 && Nature(e.nature) != w.nature) return false;
+    if (e.nature >= 0 && hoenn::Nature(e.nature) != w.nature) return false;
     if (e.has_ivs) {
       for (int i = 0; i < 6; ++i) {
         if (e.ivs[i] >= 0 && stat(w.ivs, i) != e.ivs[i]) return false;
@@ -631,10 +628,10 @@ class Validator {
       int perfect = 0;
       for (int i = 0; i < 6; ++i) perfect += stat(w.ivs, i) >= 31;
       if (perfect < e.perfect_ivs) return false;
-      if (e.perfect_ivs >= 3 && w.hp_type == int(Type::Fighting)) return false;
+      if (e.perfect_ivs >= 3 && w.hp_type == int(hoenn::Type::Fighting)) return false;
       if (e.perfect_ivs >= 5 && w.hp_type >= 0) {
-        const Type t = Type(w.hp_type);
-        if (t != Type::Dark && t != Type::Dragon && t != Type::Electric && t != Type::Steel && t != Type::Ice) return false;
+        const hoenn::Type t = hoenn::Type(w.hp_type);
+        if (t != hoenn::Type::Dark && t != hoenn::Type::Dragon && t != hoenn::Type::Electric && t != hoenn::Type::Steel && t != hoenn::Type::Ice) return false;
       }
     }
     if (r_.obtainable_moves) {
@@ -642,15 +639,15 @@ class Validator {
       if (max && e.generation > max) return false;
     }
     if (r_.obtainable_abilities && e.n_abilities == 1 && !e.is_hidden) {
-      const SpeciesInfo& species = sp(w.species);
+      const vdata::SpeciesInfo& species = sp(w.species);
       if (w.species == event_species) {
         if (w.ability != e.ability) return false;
       } else {
-        const Ability a1 = sp(event_species).abilities[1];
-        if (a1 != Ability::None) {
+        const hoenn::Ability a1 = sp(event_species).abilities[1];
+        if (a1 != hoenn::Ability::None) {
           const int slot = e.ability == a1 ? 1 : 0;
-          const Ability required =
-              species.abilities[slot] != Ability::None ? species.abilities[slot] : species.abilities[0];
+          const hoenn::Ability required =
+              species.abilities[slot] != hoenn::Ability::None ? species.abilities[slot] : species.abilities[0];
           if (w.ability != required) return false;
         }
       }
@@ -659,34 +656,34 @@ class Validator {
     return true;
   }
 
-  static bool is(int16_t s, Species h) { return sp(s).hoenn == h; }
+  static bool is(int16_t s, hoenn::Species h) { return sp(s).hoenn == h; }
 
   // findEggMoveFathers: can some father pass down `ss`'s limited egg moves?
   bool find_egg_move_fathers(int16_t species, const Sources& ss, int recurse, std::vector<int16_t>& blacklist) {
     if (std::find(blacklist.begin(), blacklist.end(), species) == blacklist.end()) blacklist.push_back(species);
     if (ss.limited_state != Tri::Set) return true;
-    std::vector<Move> egg_moves = ss.limited; // minus Pomeg moves (none here)
+    std::vector<hoenn::Move> egg_moves = ss.limited; // minus Pomeg moves (none here)
     if (egg_moves.size() <= 1 && !ss.has_level_up) return true;
     uint16_t groups = sp(species).egg_groups;
-    if (is(species, Species::Nidoqueen) || is(species, Species::Nidorina)) {
-      groups = sp(FROM_HOENN[uint16_t(Species::NidoranF)]).egg_groups;
-    } else if (is(species, Species::Shedinja)) {
-      groups = sp(FROM_HOENN[uint16_t(Species::Nincada)]).egg_groups;
+    if (is(species, hoenn::Species::Nidoqueen) || is(species, hoenn::Species::Nidorina)) {
+      groups = sp(vdata::FROM_HOENN[uint16_t(hoenn::Species::NidoranF)]).egg_groups;
+    } else if (is(species, hoenn::Species::Shedinja)) {
+      groups = sp(vdata::FROM_HOENN[uint16_t(hoenn::Species::Nincada)]).egg_groups;
     }
-    if (groups == EGG_UNDISCOVERED && sp(species).evo >= 0) groups = sp(sp(species).evo).egg_groups;
-    if (groups == EGG_UNDISCOVERED || !groups) return false; // Showdown throws
-    if (groups & EGG_FIELD) return true; // Smeargle can be the father
+    if (groups == vdata::EGG_UNDISCOVERED && sp(species).evo >= 0) groups = sp(sp(species).evo).egg_groups;
+    if (groups == vdata::EGG_UNDISCOVERED || !groups) return false; // Showdown throws
+    if (groups & vdata::EGG_FIELD) return true; // Smeargle can be the father
 
-    for (int16_t f = 0; f < int16_t(N_FATHER_ORDER); ++f) {
-      const SpeciesInfo& father = sp(f);
+    for (int16_t f = 0; f < int16_t(vdata::N_FATHER_ORDER); ++f) {
+      const vdata::SpeciesInfo& father = sp(f);
       if (father.gender == 'N' || father.gender == 'F') continue;
       if (!father.has_learnset) continue;
       if (std::find(blacklist.begin(), blacklist.end(), f) != blacklist.end() &&
-          !is(f, Species::Dragonite) && !is(f, Species::Snorlax)) {
+          !is(f, hoenn::Species::Dragonite) && !is(f, hoenn::Species::Snorlax)) {
         continue;
       }
       if (father.evos) {
-        const SpeciesInfo& evolved = sp(father.evo);
+        const vdata::SpeciesInfo& evolved = sp(father.evo);
         if (evolved.gen <= 3 && evolved.gender != 'F') continue;
       }
       if (!(father.egg_groups & groups)) continue;
@@ -697,27 +694,27 @@ class Validator {
   }
 
   // fatherCanLearn.
-  bool father_can_learn(int16_t base_species, int16_t f, const std::vector<Move>& moves,
+  bool father_can_learn(int16_t base_species, int16_t f, const std::vector<hoenn::Move>& moves,
                         std::vector<int16_t>& blacklist, int recurse) {
-    const SpeciesInfo& father = sp(f);
+    const vdata::SpeciesInfo& father = sp(f);
     if (!father.has_learnset) return false;
     if (father.smeargle) return true;
-    const bool smeargle_father = father.egg_groups & EGG_FIELD;
+    const bool smeargle_father = father.egg_groups & vdata::EGG_FIELD;
     Sources all;
     all.before = 3;
-    for (const Move move : moves) {
+    for (const hoenn::Move move : moves) {
       Sources egg;
       for (const int16_t cur : chain(f)) {
         const int16_t egg_pokemon = sp(cur).prevo >= 0 ? cur : int16_t(-1);
-        for (const LearnEntry& src : learnset(cur, move)) {
-          if (src.kind == Source::N) continue;
-          const bool from_smeargle = src.kind == Source::E && smeargle_father;
-          if ((src.kind != Source::E && src.kind != Source::S) || from_smeargle) {
+        for (const vdata::LearnEntry& src : learnset(cur, move)) {
+          if (src.kind == vdata::Source::N) continue;
+          const bool from_smeargle = src.kind == vdata::Source::E && smeargle_father;
+          if ((src.kind != vdata::Source::E && src.kind != vdata::Source::S) || from_smeargle) {
             egg.add_gen(3);
             break;
           }
-          if (src.kind == Source::E) egg.add({Source::E, 0, egg_pokemon}, Tri::Set, move);
-          else egg.add({Source::S, src.arg, egg_pokemon});
+          if (src.kind == vdata::Source::E) egg.add({vdata::Source::E, 0, egg_pokemon}, Tri::Set, move);
+          else egg.add({vdata::Source::S, src.arg, egg_pokemon});
         }
         if (egg.before == 3) break;
       }
@@ -745,19 +742,19 @@ class Validator {
   }
 };
 
-constexpr bool boosts(Move m) {
-  using enum Move;
-  for (const Move x : {AcidArmor, Agility, Amnesia, Barrier, BellyDrum, BulkUp, CalmMind, CosmicPower,
+constexpr bool boosts(hoenn::Move m) {
+  using enum hoenn::Move;
+  for (const hoenn::Move x : {AcidArmor, Agility, Amnesia, Barrier, BellyDrum, BulkUp, CalmMind, CosmicPower,
                        Curse, DefenseCurl, DragonDance, Growth, Harden, Howl, IronDefense, Meditate,
                        Recycle, Sharpen, SwordsDance, TailGlow, Withdraw}) {
     if (m == x) return true;
   }
   return false;
 }
-constexpr bool boosts(Item i) {
-  using enum Item;
-  return i == ApicotBerry || i == GanlonBerry || i == LiechiBerry || i == PetayaBerry || i == SalacBerry ||
-         i == StarfBerry;
+constexpr bool boosts(hoenn::Item i) {
+  using enum hoenn::Item;
+  return i == hoenn::Item::ApicotBerry || i == hoenn::Item::GanlonBerry || i == hoenn::Item::LiechiBerry || i == hoenn::Item::PetayaBerry || i == hoenn::Item::SalacBerry ||
+         i == hoenn::Item::StarfBerry;
 }
 
 } // namespace validator_detail

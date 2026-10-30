@@ -55,19 +55,17 @@
 #include "model/item_obs.hpp"
 #include "model/move_obs.hpp"
 
-
-
 namespace {
 
-using Team = std::vector<helpers::Pokemon>;
+using Team = std::vector<hoenn::helpers::Pokemon>;
 using Bytes = std::vector<uint8_t>;
-using Tried = Options<protocol::FixedLog, Chance<>, Calc>;
-using Recorded = Options<protocol::FixedLog, Chance<>, NullCalc>;
+using Tried = hoenn::Options<hoenn::protocol::FixedLog, hoenn::Chance<>, hoenn::Calc>;
+using Recorded = hoenn::Options<hoenn::protocol::FixedLog, hoenn::Chance<>, hoenn::NullCalc>;
 
 enum class Field : uint8_t { Item, Ability, Move, FIELDS };
 constexpr const char* FIELD_NAMES[] = {"item", "ability", "move"};
 
-const char* species_name(Species s) { return display::SPECIES_NAMES[size_t(s)].data(); }
+const char* species_name(hoenn::Species s) { return hoenn::display::SPECIES_NAMES[size_t(s)].data(); }
 
 // One field of one set, A's value and B's.
 struct Swap {
@@ -78,27 +76,27 @@ struct Swap {
 
   std::string value(uint16_t v) const {
     switch (field) {
-    case Field::Item: return std::string(display::ITEM_NAMES[v]);
-    case Field::Ability: return std::string(display::ABILITY_NAMES[v]);
-    default: return std::string(display::MOVE_NAMES[v]);
+    case Field::Item: return std::string(hoenn::display::ITEM_NAMES[v]);
+    case Field::Ability: return std::string(hoenn::display::ABILITY_NAMES[v]);
+    default: return std::string(hoenn::display::MOVE_NAMES[v]);
     }
   }
-  void apply(helpers::Pokemon& p, uint16_t v) const {
+  void apply(hoenn::helpers::Pokemon& p, uint16_t v) const {
     switch (field) {
-    case Field::Item: p.item = Item(v); break;
-    case Field::Ability: p.ability = Ability(v); break;
-    default: p.moves[slot] = Move(v); break;
+    case Field::Item: p.item = hoenn::Item(v); break;
+    case Field::Ability: p.ability = hoenn::Ability(v); break;
+    default: p.moves[slot] = hoenn::Move(v); break;
     }
   }
   // Whether the field's observation still allows B. The constructor's
   // domain for now; the tracker's on A's log once it exists.
-  bool model_allows_b(Species species) const {
+  bool model_allows_b(hoenn::Species species) const {
     switch (field) {
-    case Field::Item: return birch::ItemObs(species, birch::Format::OU, birch::Assumptions::None)[Item(b)];
+    case Field::Item: return birch::ItemObs(species, birch::Format::OU, birch::Assumptions::None)[hoenn::Item(b)];
     case Field::Ability:
-      return birch::AbilityObs(species, birch::Format::OU, birch::Assumptions::None)[Ability(b)];
+      return birch::AbilityObs(species, birch::Format::OU, birch::Assumptions::None)[hoenn::Ability(b)];
     default:
-      return birch::MoveObs(species, birch::Format::OU, birch::Assumptions::None)[Move(b)] !=
+      return birch::MoveObs(species, birch::Format::OU, birch::Assumptions::None)[hoenn::Move(b)] !=
              birch::Knows::CantHave;
     }
   }
@@ -111,42 +109,42 @@ std::optional<Swap> draw_swap(const Team& t2, std::mt19937_64& rng) {
   Swap s{};
   s.field = Field(rng() % size_t(Field::FIELDS));
   s.member = uint8_t(rng() % t2.size());
-  const helpers::Pokemon& p = t2[s.member];
+  const hoenn::helpers::Pokemon& p = t2[s.member];
   std::vector<uint16_t> others;
   switch (s.field) {
   case Field::Item: {
     s.a = uint16_t(p.item);
     const birch::ItemObs obs(p.species, birch::Format::OU, birch::Assumptions::None);
-    for (size_t i = 0; i < ITEMS; ++i)
-      if (obs[Item(i)] && i != s.a) others.push_back(uint16_t(i));
+    for (size_t i = 0; i < hoenn::ITEMS; ++i)
+      if (obs[hoenn::Item(i)] && i != s.a) others.push_back(uint16_t(i));
     break;
   }
   case Field::Ability: {
     s.a = uint16_t(p.ability);
     const birch::AbilityObs obs(p.species, birch::Format::OU, birch::Assumptions::None);
-    for (size_t i = 0; i < ABILITIES; ++i)
-      if (obs[Ability(i)] && i != s.a) others.push_back(uint16_t(i));
+    for (size_t i = 0; i < hoenn::ABILITIES; ++i)
+      if (obs[hoenn::Ability(i)] && i != s.a) others.push_back(uint16_t(i));
     break;
   }
   default: {
     uint8_t n = 0;
-    while (n < 4 && p.moves[n] != Move::None) n++;
+    while (n < 4 && p.moves[n] != hoenn::Move::None) n++;
     if (n == 0) return std::nullopt;
     s.slot = uint8_t(rng() % n);
     s.a = uint16_t(p.moves[s.slot]);
     const birch::MoveObs obs(p.species, birch::Format::OU, birch::Assumptions::None);
-    for (size_t m = 1; m < MOVES; ++m) {
-      if (obs[Move(m)] == birch::Knows::CantHave) continue;
-      if (std::find(p.moves, p.moves + n, Move(m)) != p.moves + n) continue;
+    for (size_t m = 1; m < hoenn::MOVES; ++m) {
+      if (obs[hoenn::Move(m)] == birch::Knows::CantHave) continue;
+      if (std::find(p.moves, p.moves + n, hoenn::Move(m)) != p.moves + n) continue;
       others.push_back(uint16_t(m));
     }
   }
   }
   // Values hoenn won't build (a typed Hidden Power) aren't swaps.
   std::erase_if(others, [&](uint16_t v) {
-    helpers::Pokemon q = p;
+    hoenn::helpers::Pokemon q = p;
     s.apply(q, v);
-    return helpers::check_pokemon(q) != nullptr;
+    return hoenn::helpers::check_pokemon(q) != nullptr;
   });
   if (others.empty()) return std::nullopt;
   s.b = others[rng() % others.size()];
@@ -155,70 +153,70 @@ std::optional<Swap> draw_swap(const Team& t2, std::mt19937_64& rng) {
 }
 
 // The names as P1's view numbers P2's side (check_view's viewed_names).
-format::Names viewed_names(const format::Names& names, const protocol::View& view) {
-  format::Names out = names;
+hoenn::format::Names viewed_names(const hoenn::format::Names& names, const hoenn::protocol::View& view) {
+  hoenn::format::Names out = names;
   for (size_t i = 0; i < 6; i++) out.nickname[1][i] = "<unseen>";
   for (size_t i = 0; i < 6; i++)
     if (view.numbers[i] != 0) out.nickname[1][view.numbers[i] - 1] = names.nickname[1][i];
   return out;
 }
 
-std::vector<std::string> view_lines(const format::Names& names, const protocol::View& after, const Bytes& v) {
-  format::Formatter f(viewed_names(names, after), false, format::Stream::View);
+std::vector<std::string> view_lines(const hoenn::format::Names& names, const hoenn::protocol::View& after, const Bytes& v) {
+  hoenn::format::Formatter f(viewed_names(names, after), false, hoenn::format::Stream::View);
   return f.format(std::span<const uint8_t>(v.data(), v.size()));
 }
 
 // What P1 observes of one update.
 struct Seen {
   Bytes view;
-  protocol::View viewer; // after this update
-  Result result;
-  std::vector<Choice> choices; // P1's, after it; empty once over
+  hoenn::protocol::View viewer; // after this update
+  hoenn::Result result;
+  std::vector<hoenn::Choice> choices; // P1's, after it; empty once over
 
   bool operator==(const Seen& o) const {
     return view == o.view && result == o.result && choices == o.choices;
   }
 };
 
-std::vector<Choice> p1_choices(const Battle& b, Result r) {
+std::vector<hoenn::Choice> p1_choices(const hoenn::Battle& b, hoenn::Result r) {
   if (r.over()) return {};
-  std::array<Choice, MAX_CHOICES> c{};
-  const uint8_t n = choices(b, Player::P1, r.p1(), c);
+  std::array<hoenn::Choice, hoenn::MAX_CHOICES> c{};
+  const uint8_t n = hoenn::choices(b, hoenn::Player::P1, r.p1(), c);
   return {c.begin(), c.begin() + n};
 }
 
 // `bytes` (one update's log) through `viewer`, which advances.
-Bytes view_of(protocol::View& viewer, const uint8_t* bytes, size_t n) {
+Bytes view_of(hoenn::protocol::View& viewer, const uint8_t* bytes, size_t n) {
   Bytes v(bytes, bytes + n);
   v.resize(viewer.apply(v));
   return v;
 }
 
 struct Step {
-  Choice x, y;
-  RNG rng;         // A's, before the update
-  Actions actions; // A's chance branches
+  hoenn::Choice x, y;
+  hoenn::RNG rng;         // A's, before the update
+  hoenn::Actions actions; // A's chance branches
   Seen seen;
 };
 
 // A's rollout: random choices from `seed` until the end or `cap` updates.
-std::vector<Step> rollout(Battle battle, std::mt19937_64& rng, size_t cap) {
+std::vector<Step> rollout(hoenn::Battle battle, std::mt19937_64& rng, size_t cap) {
   std::vector<Step> steps;
-  Bytes buffer(protocol::MAX_LOG_SIZE);
-  protocol::View viewer{Player::P1};
-  Result r = Result::start();
-  std::array<Choice, MAX_CHOICES> c1{}, c2{};
+  Bytes buffer(hoenn::protocol::MAX_LOG_SIZE);
+  hoenn::protocol::View viewer{hoenn::Player::P1};
+  hoenn::Result r = hoenn::Result::start();
+  std::array<hoenn::Choice, hoenn::MAX_CHOICES> c1{}, c2{};
   for (size_t k = 0; k < cap && !r.over(); ++k) {
-    Choice x = Choice::pass(), y = Choice::pass();
+    hoenn::Choice x = hoenn::Choice::pass(), y = hoenn::Choice::pass();
     if (k > 0) {
-      const uint8_t n1 = choices(battle, Player::P1, r.p1(), c1);
-      const uint8_t n2 = choices(battle, Player::P2, r.p2(), c2);
+      const uint8_t n1 = choices(battle, hoenn::Player::P1, r.p1(), c1);
+      const uint8_t n2 = choices(battle, hoenn::Player::P2, r.p2(), c2);
       x = c1[rng() % n1];
       y = c2[rng() % n2];
     }
-    protocol::Writer writer{buffer.data(), buffer.size(), 0};
-    Recorded o{protocol::fixed_log(writer), {}, {}};
-    const RNG before = battle.rng;
+    hoenn::protocol::Writer writer{buffer.data(), buffer.size(), 0};
+    Recorded o{hoenn::protocol::fixed_log(writer), {}, {}};
+    const hoenn::RNG before = battle.rng;
     r = update(battle, x, y, o);
     Step s{x, y, before, o.chance.actions, {}};
     s.seen.view = view_of(viewer, buffer.data(), writer.pos);
@@ -252,19 +250,19 @@ std::string key_of(const std::string& line) {
 }
 
 // Follows A's steps in B; the first update no try matches, if any.
-std::optional<Divergence> follow(Battle battle, const std::vector<Step>& steps, const format::Names& names,
+std::optional<Divergence> follow(hoenn::Battle battle, const std::vector<Step>& steps, const hoenn::format::Names& names,
                                  uint64_t tries, std::mt19937_64& rng) {
-  Bytes buffer(protocol::MAX_LOG_SIZE);
-  protocol::View viewer{Player::P1};
-  Durations durations{};
-  Result r = Result::start();
-  std::array<Choice, MAX_CHOICES> c2{};
+  Bytes buffer(hoenn::protocol::MAX_LOG_SIZE);
+  hoenn::protocol::View viewer{hoenn::Player::P1};
+  hoenn::Durations durations{};
+  hoenn::Result r = hoenn::Result::start();
+  std::array<hoenn::Choice, hoenn::MAX_CHOICES> c2{};
   for (size_t k = 0; k < steps.size(); ++k) {
     const Step& step = steps[k];
     uint8_t n2 = 0;
     bool y_legal = true;
     if (k > 0) {
-      n2 = choices(battle, Player::P2, r.p2(), c2);
+      n2 = choices(battle, hoenn::Player::P2, r.p2(), c2);
       y_legal = std::find(c2.begin(), c2.begin() + n2, step.y) != c2.begin() + n2;
     }
     // The try whose view shares the longest prefix with A's, for the report.
@@ -273,21 +271,21 @@ std::optional<Divergence> follow(Battle battle, const std::vector<Step>& steps, 
     bool matched = false;
     const std::vector<std::string> want = view_lines(names, step.seen.viewer, step.seen.view);
     for (uint64_t t = 0; t < tries && !matched; ++t) {
-      Battle copy = battle;
-      protocol::Writer writer{buffer.data(), buffer.size(), 0};
-      Tried o{protocol::fixed_log(writer), {}, {}};
+      hoenn::Battle copy = battle;
+      hoenn::protocol::Writer writer{buffer.data(), buffer.size(), 0};
+      Tried o{hoenn::protocol::fixed_log(writer), {}, {}};
       o.chance.durations = durations;
       if (t == 0) {
         copy.rng = step.rng;
         o.calc.overrides = step.actions;
       } else {
         copy.rng.seed = rng();
-        randomize_hidden(copy, durations);
+        hoenn::randomize_hidden(copy, durations);
       }
-      const Choice y = y_legal ? step.y : c2[rng() % n2];
+      const hoenn::Choice y = y_legal ? step.y : c2[rng() % n2];
       Seen seen;
       seen.result = update(copy, step.x, y, o);
-      protocol::View v = viewer;
+      hoenn::protocol::View v = viewer;
       seen.view = view_of(v, buffer.data(), writer.pos);
       seen.viewer = v;
       seen.choices = p1_choices(copy, seen.result);
@@ -343,8 +341,8 @@ int main(int argc, char** argv) {
     std::ifstream in(file);
     std::stringstream ss;
     ss << in.rdbuf();
-    RNG parse_rng{0};
-    for (const auto& t : showdown::parse_teams(ss.str(), parse_rng))
+    hoenn::RNG parse_rng{0};
+    for (const auto& t : hoenn::showdown::parse_teams(ss.str(), parse_rng))
       if (t.value) teams.push_back(t.value->pokemon);
   }
   if (teams.empty()) {
@@ -369,20 +367,20 @@ int main(int argc, char** argv) {
     s->apply(a[s->member], s->a);
     s->apply(b[s->member], s->b);
     const uint64_t battle_seed = rng() >> 1;
-    const std::optional<Battle> wa = helpers::init_battle(battle_seed, t1, a);
-    const std::optional<Battle> wb = helpers::init_battle(battle_seed, t1, b);
+    const std::optional<hoenn::Battle> wa = hoenn::helpers::init_battle(battle_seed, t1, a);
+    const std::optional<hoenn::Battle> wb = hoenn::helpers::init_battle(battle_seed, t1, b);
     if (!wa || !wb) {
       unbuilt++;
       continue;
     }
-    format::Names names;
+    hoenn::format::Names names;
     for (size_t i = 0; i < t1.size(); ++i) names.nickname[0][i] = species_name(t1[i].species);
     for (size_t i = 0; i < t2.size(); ++i) names.nickname[1][i] = species_name(t2[i].species);
 
     played++;
     const std::vector<Step> steps = rollout(*wa, rng, 1000);
     const std::optional<Divergence> d = follow(*wb, steps, names, tries, rng);
-    const Species species = t2[s->member].species;
+    const hoenn::Species species = t2[s->member].species;
     per_field[size_t(s->field)][d.has_value()]++;
     if (!d) {
       if (verbose)

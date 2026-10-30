@@ -35,31 +35,29 @@
 
 namespace birch {
 
-
-
-using Logged = Options<protocol::FixedLog, NullChance, NullCalc>;
+using Logged = hoenn::Options<hoenn::protocol::FixedLog, hoenn::NullChance, hoenn::NullCalc>;
 
 // What the request allows: Showdown's legal choices, from the request alone,
 // so training and the ladder (client.hpp) compute them alike. Request side
 // slot s + 1 is hoenn's slot s + 1, and a choice of a one-entry list (a
 // lock, Struggle, Recharge) is move(0).
-inline uint8_t choices(const RequestData& q, std::span<Choice, MAX_CHOICES> out) {
+inline uint8_t choices(const RequestData& q, std::span<hoenn::Choice, hoenn::MAX_CHOICES> out) {
   uint8_t n = 0;
   const auto switches = [&] {
     for (uint8_t s = 1; s < q.size; s++) {
-      if (q.side[s].hp != 0) out[n++] = Choice::swap(uint8_t(s + 1));
+      if (q.side[s].hp != 0) out[n++] = hoenn::Choice::swap(uint8_t(s + 1));
     }
   };
   switch (q.kind) {
-  case RequestData::Wait: out[n++] = Choice::pass(); break;
+  case RequestData::Wait: out[n++] = hoenn::Choice::pass(); break;
   case RequestData::Switch: switches(); break;
   case RequestData::Move_:
     if (q.active.locked) {
-      out[n++] = Choice::move(0);
+      out[n++] = hoenn::Choice::move(0);
     } else {
       for (uint8_t i = 0; i < 4; i++) {
         const RequestData::ActiveMove& m = q.active.moves[i];
-        if (m.id != Move::None && !m.disabled) out[n++] = Choice::move(uint8_t(i + 1));
+        if (m.id != hoenn::Move::None && !m.disabled) out[n++] = hoenn::Choice::move(uint8_t(i + 1));
       }
     }
     if (!q.active.trapped) switches();
@@ -72,14 +70,14 @@ inline uint8_t choices(const RequestData& q, std::span<Choice, MAX_CHOICES> out)
 struct BattleData {
   enum Chosen : uint8_t { Error, Held, Advanced, Ended };
 
-  Battle battle;
-  std::array<uint8_t, protocol::MAX_LOG_SIZE> buffer;
-  protocol::Writer writer;
+  hoenn::Battle battle;
+  std::array<uint8_t, hoenn::protocol::MAX_LOG_SIZE> buffer;
+  hoenn::protocol::Writer writer;
   Logged options;
-  protocol::View view[2];
-  Result result;
+  hoenn::protocol::View view[2];
+  hoenn::Result result;
   RequestData request[2];
-  Choice pending[2];
+  hoenn::Choice pending[2];
   bool chosen[2];
   // The server's: a request handed out and not yet answered.
   bool asked[2];
@@ -99,19 +97,19 @@ struct BattleData {
   BattleData& operator=(const BattleData&) = delete;
 
   // Starts `b` (turn 0): the leads come in and the first requests go out.
-  void reset(const Battle& b) {
+  void reset(const hoenn::Battle& b) {
     battle = b;
     writer = {buffer.data(), buffer.size(), 0};
-    options = Logged{protocol::fixed_log(writer), {}, {}};
+    options = Logged{hoenn::protocol::fixed_log(writer), {}, {}};
     for (auto& c : chunk) c.clear();
     trace_log.clear();
     trace_ends.clear();
-    view[0] = {Player::P1};
-    view[1] = {Player::P2};
+    view[0] = {hoenn::Player::P1};
+    view[1] = {hoenn::Player::P2};
     if (track) {
       std::array<uint8_t, 2> teamsize{};
       for (size_t s = 0; s < 2; s++) {
-        for (const Pokemon& p : b.sides[s].pokemon) teamsize[s] += p.species != Species::None;
+        for (const hoenn::Pokemon& p : b.sides[s].pokemon) teamsize[s] += p.species != hoenn::Species::None;
       }
       for (size_t p = 0; p < 2; p++) {
         bk[p] = Bookkeeping(teamsize);
@@ -119,37 +117,37 @@ struct BattleData {
       }
     }
     asked[0] = asked[1] = false;
-    advance(Choice::pass(), Choice::pass());
+    advance(hoenn::Choice::pass(), hoenn::Choice::pass());
   }
 
   bool over() const { return result.over(); }
 
   // Whether `player` has a request to answer: not Wait, and no choice held.
-  bool needs_choice(Player p) const {
+  bool needs_choice(hoenn::Player p) const {
     const size_t i = size_t(p);
     return !over() && !chosen[i] && request[i].kind != RequestData::Wait;
   }
 
   // Showdown's side.choose: `c` must be one of choices().
-  Chosen choose(Player p, Choice c) {
+  Chosen choose(hoenn::Player p, hoenn::Choice c) {
     const size_t i = size_t(p);
     assert(needs_choice(p));
-    std::array<Choice, MAX_CHOICES> legal{};
+    std::array<hoenn::Choice, hoenn::MAX_CHOICES> legal{};
     const uint8_t n = hoenn::choices(battle, p, result.request(p), legal);
     bool ok = false, struggle = false;
     for (uint8_t k = 0; k < n; k++) {
       ok |= legal[k] == c;
-      struggle |= legal[k] == Choice::move(0);
+      struggle |= legal[k] == hoenn::Choice::move(0);
     }
     // With no move usable (every one under the foe's hidden Imprison), any
     // move is Struggle (side.ts:699, before the disabled check at :729).
-    if (!ok && struggle && c.type() == Choice::Move) {
-      c = Choice::move(0);
+    if (!ok && struggle && c.type() == hoenn::Choice::Move) {
+      c = hoenn::Choice::move(0);
       ok = true;
     }
     if (!ok) {
       RequestData::Active& a = request[i].active;
-      if (c.type() == Choice::Switch) {
+      if (c.type() == hoenn::Choice::Switch) {
         assert(a.maybe_trapped);
         a.trapped = true;
         a.maybe_trapped = false;
@@ -164,7 +162,7 @@ struct BattleData {
     chosen[i] = true;
     const size_t j = 1 - i;
     if (request[j].kind == RequestData::Wait) {
-      pending[j] = Choice::pass();
+      pending[j] = hoenn::Choice::pass();
       chosen[j] = true;
     }
     if (!chosen[j]) return Held;
@@ -173,15 +171,15 @@ struct BattleData {
   }
 
  private:
-  void advance(Choice c1, Choice c2) {
+  void advance(hoenn::Choice c1, hoenn::Choice c2) {
     writer.reset();
-    result = update(battle, c1, c2, options);
+    result = hoenn::update(battle, c1, c2, options);
     if (trace) {
       trace_log.insert(trace_log.end(), buffer.data(), buffer.data() + writer.pos);
       trace_ends.push_back(trace_log.size());
     }
-    for (Player p : {Player::P1, Player::P2}) {
-      std::array<uint8_t, protocol::MAX_LOG_SIZE> copy;
+    for (hoenn::Player p : {hoenn::Player::P1, hoenn::Player::P2}) {
+      std::array<uint8_t, hoenn::protocol::MAX_LOG_SIZE> copy;
       std::memcpy(copy.data(), buffer.data(), writer.pos);
       const size_t n = view[size_t(p)].apply({copy.data(), writer.pos});
       tokenize({copy.data(), n}, p, chunk[size_t(p)]);

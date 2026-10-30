@@ -163,26 +163,26 @@ py::dict observe(const SelfPlay& env) {
 
 py::dict game_data() {
 
-  auto move_bp = array<int16_t>({py::ssize_t(MOVES)});
-  auto move_type = array<int16_t>({py::ssize_t(MOVES)});
-  auto move_accuracy = array<int16_t>({py::ssize_t(MOVES)});
-  auto move_hidden_power = array<bool>({py::ssize_t(MOVES)});
-  for (uint16_t m = 0; m < MOVES; m++) {
+  auto move_bp = array<int16_t>({py::ssize_t(hoenn::MOVES)});
+  auto move_type = array<int16_t>({py::ssize_t(hoenn::MOVES)});
+  auto move_accuracy = array<int16_t>({py::ssize_t(hoenn::MOVES)});
+  auto move_hidden_power = array<bool>({py::ssize_t(hoenn::MOVES)});
+  for (uint16_t m = 0; m < hoenn::MOVES; m++) {
     const bool none = m == 0;
-    move_bp.mutable_data()[m] = none ? 0 : get(Move(m)).bp;
-    move_type.mutable_data()[m] = none ? 0 : int16_t(get(Move(m)).type);
-    move_accuracy.mutable_data()[m] = none ? 0 : get(Move(m)).accuracy;
-    move_hidden_power.mutable_data()[m] = !none && get(Move(m)).effect == Effect::HiddenPower;
+    move_bp.mutable_data()[m] = none ? 0 : get(hoenn::Move(m)).bp;
+    move_type.mutable_data()[m] = none ? 0 : int16_t(get(hoenn::Move(m)).type);
+    move_accuracy.mutable_data()[m] = none ? 0 : get(hoenn::Move(m)).accuracy;
+    move_hidden_power.mutable_data()[m] = !none && get(hoenn::Move(m)).effect == hoenn::Effect::HiddenPower;
   }
-  auto types = array<int16_t>({py::ssize_t(SPECIES), 2});
-  auto stats = array<int16_t>({py::ssize_t(SPECIES), 6});
-  auto abilities = array<int16_t>({py::ssize_t(SPECIES), 2});
+  auto types = array<int16_t>({py::ssize_t(hoenn::SPECIES), 2});
+  auto stats = array<int16_t>({py::ssize_t(hoenn::SPECIES), 6});
+  auto abilities = array<int16_t>({py::ssize_t(hoenn::SPECIES), 2});
   std::fill(types.mutable_data(), types.mutable_data() + types.size(), 0);
   std::fill(stats.mutable_data(), stats.mutable_data() + stats.size(), 0);
   std::fill(abilities.mutable_data(), abilities.mutable_data() + abilities.size(), 0);
-  for (uint16_t s = 1; s < SPECIES; s++) {
-    const SpeciesData& d = get(Species(s));
-    const BaseStats& b = d.stats;
+  for (uint16_t s = 1; s < hoenn::SPECIES; s++) {
+    const hoenn::SpeciesData& d = get(hoenn::Species(s));
+    const hoenn::BaseStats& b = d.stats;
     const int16_t row[6] = {b.hp, b.atk, b.def, b.spe, b.spa, b.spd};
     for (size_t i = 0; i < 2; i++) {
       types.mutable_data()[s * 2 + i] = int16_t(d.types[i]);
@@ -190,9 +190,9 @@ py::dict game_data() {
     }
     for (size_t i = 0; i < 6; i++) stats.mutable_data()[s * 6 + i] = row[i];
   }
-  auto chart = array<int16_t>({py::ssize_t(TYPES), py::ssize_t(TYPES)});
-  for (uint8_t a = 0; a < TYPES; a++) {
-    for (uint8_t d = 0; d < TYPES; d++) chart.mutable_data()[a * TYPES + d] = int16_t(effectiveness(Type(a), Type(d)));
+  auto chart = array<int16_t>({py::ssize_t(hoenn::TYPES), py::ssize_t(hoenn::TYPES)});
+  for (uint8_t a = 0; a < hoenn::TYPES; a++) {
+    for (uint8_t d = 0; d < hoenn::TYPES; d++) chart.mutable_data()[a * hoenn::TYPES + d] = int16_t(effectiveness(hoenn::Type(a), hoenn::Type(d)));
   }
   py::dict out;
   out["move_bp"] = move_bp;
@@ -203,11 +203,11 @@ py::dict game_data() {
   out["species_stats"] = stats;
   out["species_abilities"] = abilities;
   out["type_chart"] = chart;
-  out["ARG_SWITCH"] = int(protocol::ArgType::Switch);
-  out["ARG_DRAG"] = int(protocol::ArgType::Drag);
-  out["TYPE_MYSTERY"] = int(Type::Mystery);
-  out["TYPE_GROUND"] = int(Type::Ground);
-  out["ABILITY_LEVITATE"] = int(Ability::Levitate);
+  out["ARG_SWITCH"] = int(hoenn::protocol::ArgType::Switch);
+  out["ARG_DRAG"] = int(hoenn::protocol::ArgType::Drag);
+  out["TYPE_MYSTERY"] = int(hoenn::Type::Mystery);
+  out["TYPE_GROUND"] = int(hoenn::Type::Ground);
+  out["ABILITY_LEVITATE"] = int(hoenn::Ability::Levitate);
   return out;
 }
 

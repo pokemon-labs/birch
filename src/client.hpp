@@ -50,8 +50,6 @@
 
 namespace birch {
 
-
-
 namespace detail {
 
 // Every tag the TextParser reads.
@@ -98,7 +96,7 @@ inline std::vector<std::string_view> fields(std::string_view line) {
 
 template <typename T, size_t N>
 T id_named(const std::string_view (&ids)[N], std::string_view id, const char* what) {
-  const auto found = showdown::detail::find<T>(ids, id);
+  const auto found = hoenn::showdown::detail::find<T>(ids, id);
   if (!found) bad_request(std::string("unknown ") + what + " \"" + std::string(id) + "\"");
   return *found;
 }
@@ -106,7 +104,7 @@ T id_named(const std::string_view (&ids)[N], std::string_view id, const char* wh
 // A move ID as the request writes it: typed Hidden Power ("hiddenpowerfire",
 // gen < 6 has no power), and Return and Frustration with their power
 // ("return102"); `power` gets that power.
-inline Move move_id(std::string_view id, uint8_t* power = nullptr) {
+inline hoenn::Move move_id(std::string_view id, uint8_t* power = nullptr) {
   for (const std::string_view m : {std::string_view("return"), std::string_view("frustration")}) {
     if (id.size() > m.size() && id.starts_with(m) && id[m.size()] >= '0' && id[m.size()] <= '9') {
       unsigned n = 0;
@@ -118,14 +116,14 @@ inline Move move_id(std::string_view id, uint8_t* power = nullptr) {
       id = m;
     }
   }
-  const auto found = showdown::detail::find<Move>(names::MOVE_IDS, id, showdown::detail::MOVE_ALIASES);
+  const auto found = hoenn::showdown::detail::find<hoenn::Move>(hoenn::names::MOVE_IDS, id, hoenn::showdown::detail::MOVE_ALIASES);
   if (!found) bad_request("unknown move \"" + std::string(id) + "\"");
   return *found;
 }
 
-inline Item item_id(std::string_view id) {
-  if (id.empty()) return Item::None;
-  for (const names::ItemName& n : names::ITEM_IDS) {
+inline hoenn::Item item_id(std::string_view id) {
+  if (id.empty()) return hoenn::Item::None;
+  for (const hoenn::names::ItemName& n : hoenn::names::ITEM_IDS) {
     if (n.id == id) return n.item;
   }
   bad_request("unknown item \"" + std::string(id) + "\"");
@@ -142,8 +140,8 @@ inline uint16_t number(std::string_view s) {
 }
 
 // "HP/MAX[ STATUS]" or "0 fnt" (the max then 0).
-inline void condition(std::string_view s, uint16_t& hp, uint16_t& max, Status& status) {
-  status = Status{};
+inline void condition(std::string_view s, uint16_t& hp, uint16_t& max, hoenn::Status& status) {
+  status = hoenn::Status{};
   if (s == "0 fnt") {
     hp = max = 0;
     return;
@@ -154,12 +152,12 @@ inline void condition(std::string_view s, uint16_t& hp, uint16_t& max, Status& s
   max = number(s.substr(slash + 1, space == std::string_view::npos ? space : space - slash - 1));
   if (space == std::string_view::npos) return;
   const std::string_view st = s.substr(space + 1);
-  status.bits = st == "slp"   ? Status::slp(1).bits
-                : st == "tox" ? Status::TOX
-                : st == "psn" ? Status::PSN
-                : st == "brn" ? Status::BRN
-                : st == "frz" ? Status::FRZ
-                : st == "par" ? Status::PAR
+  status.bits = st == "slp"   ? hoenn::Status::slp(1).bits
+                : st == "tox" ? hoenn::Status::TOX
+                : st == "psn" ? hoenn::Status::PSN
+                : st == "brn" ? hoenn::Status::BRN
+                : st == "frz" ? hoenn::Status::FRZ
+                : st == "par" ? hoenn::Status::PAR
                               : (bad_request("bad status \"" + std::string(st) + "\""), 0);
 }
 
@@ -230,7 +228,7 @@ class Client {
     const json::Value& side = v["side"];
     const std::string& id = detail::text(side, "id");
     if (id != "p1" && id != "p2") detail::bad_request("bad side id");
-    const Player p = id == "p1" ? Player::P1 : Player::P2;
+    const hoenn::Player p = id == "p1" ? hoenn::Player::P1 : hoenn::Player::P2;
     if (!named_) {
       viewer_ = p;
       name_side(side);
@@ -248,17 +246,17 @@ class Client {
   // The text to send for choice `i` of the last request.
   std::string choice(uint8_t i) const {
     if (i >= n) throw std::out_of_range("choice");
-    const Choice c = options[i];
+    const hoenn::Choice c = options[i];
     std::string s = "/choose ";
     switch (c.type()) {
-    case Choice::Move: s += "move " + std::to_string(c.data() == 0 ? 1 : c.data()); break;
-    case Choice::Switch: s += "switch " + std::to_string(c.data()); break;
+    case hoenn::Choice::Move: s += "move " + std::to_string(c.data() == 0 ? 1 : c.data()); break;
+    case hoenn::Choice::Switch: s += "switch " + std::to_string(c.data()); break;
     default: s += "pass"; break;
     }
     return s + "|" + std::to_string(req.rqid);
   }
 
-  Player viewer() const { return viewer_; }
+  hoenn::Player viewer() const { return viewer_; }
   // Whether choice `i` of the last request names only what the log has
   // shown the other player (the user's, 2026-10-28, for redacted chat): a
   // switch to a Pokémon that has appeared, or a move the active Pokémon has
@@ -266,15 +264,15 @@ class Client {
   // shown.
   bool revealed(uint8_t i) const {
     if (i >= n) throw std::out_of_range("choice");
-    const Choice c = options[i];
-    const Side& ours = bk_.battle.side(viewer_);
-    if (c.type() == Choice::Switch) {
+    const hoenn::Choice c = options[i];
+    const hoenn::Side& ours = bk_.battle.side(viewer_);
+    if (c.type() == hoenn::Choice::Switch) {
       return ours.pokemon[party_[c.data() - 1]].species != Bookkeeping::UNKNOWN;
     }
-    if (c.type() != Choice::Move || c.data() == 0) return true;
-    Move m = req.active.moves[c.data() - 1].id;
-    if (is_hidden_power(m)) m = Move::HiddenPower;
-    for (const MoveSlot& s : ours.active.moves) {
+    if (c.type() != hoenn::Choice::Move || c.data() == 0) return true;
+    hoenn::Move m = req.active.moves[c.data() - 1].id;
+    if (hoenn::is_hidden_power(m)) m = hoenn::Move::HiddenPower;
+    for (const hoenn::MoveSlot& s : ours.active.moves) {
       if (s.id == m) return true;
     }
     return false;
@@ -285,7 +283,7 @@ class Client {
     encode_state(bk_, viewer_, out.data());
     return out;
   }
-  const format::Names& names() const { return names_; }
+  const hoenn::format::Names& names() const { return names_; }
 
   // The tokens since the driver last took them: every update parsed since.
   std::vector<Token> tokens;
@@ -294,13 +292,13 @@ class Client {
 
   RequestData req{};
   std::array<int16_t, REQUEST_FIELDS> fields{};
-  std::array<Choice, MAX_CHOICES> options{};
+  std::array<hoenn::Choice, hoenn::MAX_CHOICES> options{};
   uint8_t n = 0;
 
  private:
-  format::Names names_;
+  hoenn::format::Names names_;
   TextParser parser_;
-  Player viewer_ = Player::P1;
+  hoenn::Player viewer_ = hoenn::Player::P1;
   bool named_ = false;
   uint8_t seen_ = 0; // the other side's Pokémon named so far
   std::vector<std::vector<std::string>> pending_;
@@ -332,7 +330,7 @@ class Client {
 
   // The other side's Pokémon `nick` gets the next number if it has none.
   void see(std::string_view nick) {
-    std::array<std::string, 6>& names = names_.nickname[size_t(foe(viewer_))];
+    std::array<std::string, 6>& names = names_.nickname[size_t(hoenn::foe(viewer_))];
     for (uint8_t i = 0; i < seen_; i++) {
       if (names[i] == nick) return;
     }
@@ -345,7 +343,7 @@ class Client {
   void number(std::string_view line) {
     const std::vector<std::string_view> p = detail::fields(line);
     if (p[1] == "-sidestart" || p[1] == "-sideend" || p[1] == "win") return;
-    const char other = foe(viewer_) == Player::P1 ? '1' : '2';
+    const char other = hoenn::foe(viewer_) == hoenn::Player::P1 ? '1' : '2';
     bool ours = false; // whether the last ident was the other side's
     for (size_t i = 2; i < p.size(); i++) {
       std::string_view f = p[i];
@@ -379,34 +377,34 @@ class Client {
   RequestData read(const json::Value& v) {
 
     RequestData r{};
-    if (v["rqid"].type == json::Value::Number) r.rqid = integer(v, "rqid");
-    r.update = flag(v, "update");
-    if (flag(v, "wait")) {
+    if (v["rqid"].type == json::Value::Number) r.rqid = detail::integer(v, "rqid");
+    r.update = detail::flag(v, "update");
+    if (detail::flag(v, "wait")) {
       r.kind = RequestData::Wait;
     } else if (v["forceSwitch"].type == json::Value::Array) {
       r.kind = RequestData::Switch;
     } else if (v["active"].type == json::Value::Array) {
       r.kind = RequestData::Move_;
     } else {
-      bad_request("not a move, switch or wait request");
+      detail::bad_request("not a move, switch or wait request");
     }
 
     const json::Value& pokemon = v["side"]["pokemon"];
     if (pokemon.type != json::Value::Array || pokemon.size() == 0 || pokemon.size() > 6) {
-      bad_request("bad side");
+      detail::bad_request("bad side");
     }
     const std::array<std::string, 6>& ours = names_.nickname[size_t(viewer_)];
     for (size_t i = 0; i < pokemon.size(); i++) {
       const json::Value& x = pokemon[i];
       RequestData::Pokemon& q = r.side[r.size++];
-      const std::string_view nick = nickname(text(x, "ident"));
+      const std::string_view nick = nickname(detail::text(x, "ident"));
       size_t at = 0;
       while (at < 6 && ours[at] != nick) at++;
-      if (at == 6) bad_request("unknown Pokémon \"" + std::string(nick) + "\"");
+      if (at == 6) detail::bad_request("unknown Pokémon \"" + std::string(nick) + "\"");
       party_[i] = uint8_t(at);
 
       // DETAILS: species[, Llevel][, M|F][, shiny]
-      const std::string& details = text(x, "details");
+      const std::string& details = detail::text(x, "details");
       std::vector<std::string_view> d;
       for (size_t s = 0;;) {
         const size_t c = details.find(", ", s);
@@ -414,56 +412,56 @@ class Client {
         if (c == std::string::npos) break;
         s = c + 2;
       }
-      q.species = id_named<Species>(names::SPECIES_IDS, showdown::to_id(d[0]), "species");
+      q.species = detail::id_named<hoenn::Species>(hoenn::names::SPECIES_IDS, hoenn::showdown::to_id(d[0]), "species");
       q.level = 100;
-      q.gender = Gender::None;
+      q.gender = hoenn::Gender::None;
       for (size_t k = 1; k < d.size(); k++) {
         if (d[k].starts_with("L")) q.level = uint8_t(detail::number(d[k].substr(1)));
-        else if (d[k] == "M") q.gender = Gender::Male;
-        else if (d[k] == "F") q.gender = Gender::Female;
+        else if (d[k] == "M") q.gender = hoenn::Gender::Male;
+        else if (d[k] == "F") q.gender = hoenn::Gender::Female;
       }
 
       uint16_t max = 0;
-      condition(text(x, "condition"), q.hp, max, q.status);
+      detail::condition(detail::text(x, "condition"), q.hp, max, q.status);
       if (max) max_hp_[at] = max;
       q.max_hp = max_hp_[at];
-      if (!q.max_hp) bad_request("no max HP for \"" + std::string(nick) + "\"");
-      q.active = flag(x, "active");
+      if (!q.max_hp) detail::bad_request("no max HP for \"" + std::string(nick) + "\"");
+      q.active = detail::flag(x, "active");
 
       const json::Value& stats = x["stats"];
       q.stats.hp = q.max_hp;
-      q.stats.atk = integer(stats, "atk");
-      q.stats.def = integer(stats, "def");
-      q.stats.spa = integer(stats, "spa");
-      q.stats.spd = integer(stats, "spd");
-      q.stats.spe = integer(stats, "spe");
+      q.stats.atk = detail::integer(stats, "atk");
+      q.stats.def = detail::integer(stats, "def");
+      q.stats.spa = detail::integer(stats, "spa");
+      q.stats.spd = detail::integer(stats, "spd");
+      q.stats.spe = detail::integer(stats, "spe");
 
       const json::Value& moves = x["moves"];
-      if (moves.type != json::Value::Array || moves.size() > 4) bad_request("bad moves");
+      if (moves.type != json::Value::Array || moves.size() > 4) detail::bad_request("bad moves");
       for (size_t k = 0; k < moves.size(); k++) {
-        if (moves[k].type != json::Value::String) bad_request("bad moves");
-        q.moves[k] = move_id(moves[k].string, &q.power[k]);
+        if (moves[k].type != json::Value::String) detail::bad_request("bad moves");
+        q.moves[k] = detail::move_id(moves[k].string, &q.power[k]);
       }
-      q.base_ability = id_named<Ability>(names::ABILITY_IDS, text(x, "baseAbility"), "ability");
-      q.item = item_id(text(x, "item"));
+      q.base_ability = detail::id_named<hoenn::Ability>(hoenn::names::ABILITY_IDS, detail::text(x, "baseAbility"), "ability");
+      q.item = detail::item_id(detail::text(x, "item"));
     }
     if (r.kind != RequestData::Move_) return r;
 
     const json::Value& a = v["active"][0];
     const json::Value& moves = a["moves"];
     if (moves.type != json::Value::Array || moves.size() == 0 || moves.size() > 4) {
-      bad_request("bad active moves");
+      detail::bad_request("bad active moves");
     }
     RequestData::Active& act = r.active;
-    act.trapped = flag(a, "trapped");
-    act.maybe_trapped = flag(a, "maybeTrapped");
-    act.maybe_disabled = flag(a, "maybeDisabled");
-    act.maybe_locked = flag(a, "maybeLocked");
+    act.trapped = detail::flag(a, "trapped");
+    act.maybe_trapped = detail::flag(a, "maybeTrapped");
+    act.maybe_disabled = detail::flag(a, "maybeDisabled");
+    act.maybe_locked = detail::flag(a, "maybeLocked");
     if (moves.size() == 1 && moves[0]["pp"].is_null()) {
       act.locked = true;
-      const std::string& id = text(moves[0], "id");
+      const std::string& id = detail::text(moves[0], "id");
       if (id == "recharge") act.recharge = true;
-      else act.moves[0].id = move_id(id);
+      else act.moves[0].id = detail::move_id(id);
       return r;
     }
     // The active Pokémon's moves name Hidden Power's type, which the
@@ -472,15 +470,15 @@ class Client {
     for (uint8_t s = 0; s < r.size; s++) {
       if (r.side[s].active) self = &r.side[s];
     }
-    if (!self) bad_request("no active Pokémon");
+    if (!self) detail::bad_request("no active Pokémon");
     for (size_t k = 0; k < moves.size(); k++) {
       const json::Value& m = moves[k];
       RequestData::ActiveMove& out = act.moves[k];
-      out.id = move_id(text(m, "id"));
-      if (out.id == Move::HiddenPower && is_hidden_power(self->moves[k])) out.id = self->moves[k];
-      out.pp = uint8_t(integer(m, "pp"));
-      out.maxpp = uint8_t(integer(m, "maxpp"));
-      out.disabled = flag(m, "disabled");
+      out.id = detail::move_id(detail::text(m, "id"));
+      if (out.id == hoenn::Move::HiddenPower && hoenn::is_hidden_power(self->moves[k])) out.id = self->moves[k];
+      out.pp = uint8_t(detail::integer(m, "pp"));
+      out.maxpp = uint8_t(detail::integer(m, "maxpp"));
+      out.disabled = detail::flag(m, "disabled");
     }
     return r;
   }

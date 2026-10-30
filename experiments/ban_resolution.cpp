@@ -30,27 +30,25 @@
 #include "model/stats_fine.hpp"
 #include "showdown.hpp"
 
-
-
 using birch::FineStats;
 using birch::StatId;
 
 namespace {
 
-bool banned(Item i) {
-  const HoldEffect e = detail::item_data(i).effect;
-  return e == HoldEffect::ChoiceBand || detail::boosted_type(e) != Type::Mystery;
+bool banned(hoenn::Item i) {
+  const hoenn::HoldEffect e = hoenn::detail::item_data(i).effect;
+  return e == hoenn::HoldEffect::ChoiceBand || hoenn::detail::boosted_type(e) != hoenn::Type::Mystery;
 }
 
-bool clean(const Team& t) {
-  return std::none_of(t.begin(), t.end(), [](const helpers::Pokemon& p) { return banned(p.item); });
+bool clean(const hoenn::harness::Team& t) {
+  return std::none_of(t.begin(), t.end(), [](const hoenn::helpers::Pokemon& p) { return banned(p.item); });
 }
 
-FineStats make(Species sp, uint8_t level, bool ban) {
+FineStats make(hoenn::Species sp, uint8_t level, bool ban) {
   FineStats f(sp, level, birch::Format::OU);
   if (ban)
     for (auto& [k, set] : f.sets)
-      if (k.item != Item::None && banned(k.item)) set = birch::TSet::none();
+      if (k.item != hoenn::Item::None && banned(k.item)) set = birch::TSet::none();
   return f;
 }
 
@@ -67,13 +65,13 @@ Marginal marginal(const FineStats& f, StatId s, bool ban) {
   const birch::AbilityObs abilities(f.species, birch::Format::OU, birch::Assumptions::None);
   std::map<std::array<birch::StatKey, 6>, birch::Projection> cache;
   Marginal m;
-  for (uint8_t n = 0; n < NATURES; ++n) {
+  for (uint8_t n = 0; n < hoenn::NATURES; ++n) {
     bool any = false;
-    for (uint8_t a = 0; a < ABILITIES; ++a) {
-      if (!abilities[Ability(a)]) continue;
-      for (uint8_t i = 0; i < ITEMS; ++i) {
-        if (!items[Item(i)] || (ban && banned(Item(i)))) continue;
-        const birch::World w{Nature(n), Ability(a), Item(i)};
+    for (uint8_t a = 0; a < hoenn::ABILITIES; ++a) {
+      if (!abilities[hoenn::Ability(a)]) continue;
+      for (uint8_t i = 0; i < hoenn::ITEMS; ++i) {
+        if (!items[hoenn::Item(i)] || (ban && banned(hoenn::Item(i)))) continue;
+        const birch::World w{hoenn::Nature(n), hoenn::Ability(a), hoenn::Item(i)};
         const auto [it, fresh] = cache.try_emplace(f.keys(w));
         if (fresh) it->second = f.project(w);
         const birch::TSet& t = it->second.t[size_t(s)];
@@ -95,55 +93,55 @@ struct Row {
   uint32_t hits;
 };
 
-void play(const Team& t1, const Team& t2, uint64_t seed, std::mt19937_64& rng, std::vector<Row> (&rows)[2],
+void play(const hoenn::harness::Team& t1, const hoenn::harness::Team& t2, uint64_t seed, std::mt19937_64& rng, std::vector<Row> (&rows)[2],
           uint64_t& failures) {
-  Game g(t1, t2, seed);
-  std::map<Species, FineStats> full, ban;
-  std::map<Species, const helpers::Pokemon*> truth;
-  std::map<Species, std::array<uint32_t, 2>> fed;
-  for (const helpers::Pokemon& p : t2) {
+  hoenn::harness::Game g(t1, t2, seed);
+  std::map<hoenn::Species, FineStats> full, ban;
+  std::map<hoenn::Species, const hoenn::helpers::Pokemon*> truth;
+  std::map<hoenn::Species, std::array<uint32_t, 2>> fed;
+  for (const hoenn::helpers::Pokemon& p : t2) {
     full.emplace(p.species, make(p.species, p.level, false));
     ban.emplace(p.species, make(p.species, p.level, true));
     truth[p.species] = &p;
   }
-  const auto pick = [&](const std::array<Choice, MAX_CHOICES>& c, uint8_t n) {
-    uint8_t moves[MAX_CHOICES], k = 0;
+  const auto pick = [&](const std::array<hoenn::Choice, hoenn::MAX_CHOICES>& c, uint8_t n) {
+    uint8_t moves[hoenn::MAX_CHOICES], k = 0;
     for (uint8_t i = 0; i < n; ++i)
-      if (c[i].type() == Choice::Move) moves[k++] = i;
+      if (c[i].type() == hoenn::Choice::Move) moves[k++] = i;
     if (k) return c[moves[std::uniform_int_distribution<uint8_t>(0, k - 1)(rng)]];
     return c[std::uniform_int_distribution<uint8_t>(0, n - 1)(rng)];
   };
 
-  Lines lines;
-  Result result = g.step(Choice::pass(), Choice::pass(), lines);
-  std::array<Choice, MAX_CHOICES> c1{}, c2{};
+  hoenn::harness::Lines lines;
+  hoenn::Result result = g.step(hoenn::Choice::pass(), hoenn::Choice::pass(), lines);
+  std::array<hoenn::Choice, hoenn::MAX_CHOICES> c1{}, c2{};
   while (!result.over()) {
-    const uint8_t n1 = choices(g.battle, Player::P1, result.p1(), c1);
-    const uint8_t n2 = choices(g.battle, Player::P2, result.p2(), c2);
-    const Choice x = pick(c1, n1), y = pick(c2, n2);
+    const uint8_t n1 = hoenn::choices(g.battle, hoenn::Player::P1, result.p1(), c1);
+    const uint8_t n2 = choices(g.battle, hoenn::Player::P2, result.p2(), c2);
+    const hoenn::Choice x = pick(c1, n1), y = pick(c2, n2);
     result = g.step(x, y, lines);
 
-    const Move_ m = rolled(g, Player::P2, lines);
-    if (m.fate != Fed || m.hits.empty()) continue;
-    const Hit hit = Hit::of(m.move);
-    const bool physical = detail::typeless(hit) || hit.type < Type::Mystery;
-    for (const Rolled& r : m.hits) {
-      const Battle& b = *r.battle;
-      const Species species = b.side(Player::P2).get(1).species;
-      const helpers::Pokemon& tr = *truth.at(species);
-      const bool item_known = b.side(Player::P2).get(1).item != tr.item;
-      const bool ability_known = b.side(Player::P2).active.ability != tr.ability;
+    const hoenn::harness::Move_ m = rolled(g, hoenn::Player::P2, lines);
+    if (m.fate != hoenn::harness::Fed || m.hits.empty()) continue;
+    const hoenn::Hit hit = hoenn::Hit::of(m.move);
+    const bool physical = hoenn::detail::typeless(hit) || hit.type < hoenn::Type::Mystery;
+    for (const hoenn::harness::Rolled& r : m.hits) {
+      const hoenn::Battle& b = *r.battle;
+      const hoenn::Species species = b.side(hoenn::Player::P2).get(1).species;
+      const hoenn::helpers::Pokemon& tr = *truth.at(species);
+      const bool item_known = b.side(hoenn::Player::P2).get(1).item != tr.item;
+      const bool ability_known = b.side(hoenn::Player::P2).active.ability != tr.ability;
       const uint16_t damage = uint16_t(r.hp_before - r.hp_after);
       const bool capped = r.hp_after <= 1;
       for (auto* f : {&full.at(species), &ban.at(species)})
-        f->as_attacker(b, Player::P2, m.move, r.crit, damage, capped, item_known, 0, 15, ability_known);
+        f->as_attacker(b, hoenn::Player::P2, m.move, r.crit, damage, capped, item_known, 0, 15, ability_known);
       fed[species][physical ? 0 : 1]++;
       if (capped) break;
     }
   }
 
   for (const auto& [species, counts] : fed) {
-    const helpers::Pokemon& tr = *truth.at(species);
+    const hoenn::helpers::Pokemon& tr = *truth.at(species);
     const birch::World w{tr.nature, tr.ability, tr.item};
     for (size_t i = 0; i < 2; ++i) {
       if (counts[i] == 0) continue;
@@ -171,20 +169,20 @@ int main(int argc, char** argv) {
     if (e.path().extension() == ".txt") files.push_back(e.path().string());
   }
   std::sort(files.begin(), files.end());
-  std::vector<Team> teams;
+  std::vector<hoenn::harness::Team> teams;
   for (const std::string& file : files) {
     std::ifstream in(file);
     std::stringstream ss;
     ss << in.rdbuf();
-    RNG parse_rng{0};
-    for (const auto& t : showdown::parse_teams(ss.str(), parse_rng)) {
+    hoenn::RNG parse_rng{0};
+    for (const auto& t : hoenn::showdown::parse_teams(ss.str(), parse_rng)) {
       if (t.value) teams.push_back(t.value->pokemon);
     }
   }
   const size_t all = teams.size();
   // Rejection sampling over the pool is the same as drawing from its clean
   // teams.
-  std::erase_if(teams, [](const Team& t) { return !clean(t); });
+  std::erase_if(teams, [](const hoenn::harness::Team& t) { return !clean(t); });
   std::printf("%zu of %zu teams hold no Choice Band or type-boosting item\n", teams.size(), all);
   if (teams.empty()) return 2;
 
@@ -192,8 +190,8 @@ int main(int argc, char** argv) {
   std::vector<Row> rows[2];
   uint64_t failures = 0;
   for (uint64_t i = 0; i < games; i++) {
-    const Team& t1 = teams[rng() % teams.size()];
-    const Team& t2 = teams[rng() % teams.size()];
+    const hoenn::harness::Team& t1 = teams[rng() % teams.size()];
+    const hoenn::harness::Team& t2 = teams[rng() % teams.size()];
     play(t1, t2, rng() >> 1, rng, rows, failures);
   }
   std::printf("%llu games, %llu failures (true t or world ruled out)\n", (unsigned long long)games,

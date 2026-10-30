@@ -35,16 +35,15 @@
 #include "random_team.hpp"
 #include "view.hpp"
 
-
 using birch::BattleData;
 using birch::Client;
 using birch::RequestData;
 
 namespace {
 
-std::string id_of(Item item) {
-  if (item == Item::None) return "";
-  for (const names::ItemName& n : names::ITEM_IDS) {
+std::string id_of(hoenn::Item item) {
+  if (item == hoenn::Item::None) return "";
+  for (const hoenn::names::ItemName& n : hoenn::names::ITEM_IDS) {
     if (n.item == item) return std::string(n.id);
   }
   return "";
@@ -59,7 +58,7 @@ std::string quote(std::string_view s) {
   return out + "\"";
 }
 
-std::string status_text(Status s) {
+std::string status_text(hoenn::Status s) {
   if (s.asleep()) return " slp";
   if (s.badly_poisoned()) return " tox";
   if (s.poisoned()) return " psn";
@@ -71,35 +70,35 @@ std::string status_text(Status s) {
 
 // A move's ID in an active entry (Hidden Power untyped, as moveSlot.id) or
 // in side.pokemon (typed, and Return and Frustration with their power).
-std::string move_text(Move m, uint8_t power, bool side) {
+std::string move_text(hoenn::Move m, uint8_t power, bool side) {
   if (is_hidden_power(m) && !side) return "hiddenpower";
-  std::string s(names::MOVE_IDS[uint16_t(m)]);
+  std::string s(hoenn::names::MOVE_IDS[uint16_t(m)]);
   if (side && power) s += std::to_string(power);
   return s;
 }
 
 // `r` as Showdown's JSON for `player`, whose Pokémon in slot s are named by
 // `names` at party position side.order[s - 1].
-std::string to_json(const RequestData& r, const Side& side, const format::Names& names,
-                    Player player) {
+std::string to_json(const RequestData& r, const hoenn::Side& side, const hoenn::format::Names& names,
+                    hoenn::Player player) {
   std::string j = "{";
   if (r.kind == RequestData::Move_) {
     const RequestData::Active& a = r.active;
     j += "\"active\":[{\"moves\":[";
     if (a.locked) {
       if (a.recharge) j += "{\"move\":\"Recharge\",\"id\":\"recharge\"}";
-      else if (a.moves[0].id == Move::Struggle)
+      else if (a.moves[0].id == hoenn::Move::Struggle)
         j += "{\"move\":\"Struggle\",\"id\":\"struggle\",\"target\":\"randomNormal\",\"disabled\":false}";
       else
-        j += "{\"move\":" + quote(display::MOVE_NAMES[uint16_t(a.moves[0].id)]) +
+        j += "{\"move\":" + quote(hoenn::display::MOVE_NAMES[uint16_t(a.moves[0].id)]) +
              ",\"id\":" + quote(move_text(a.moves[0].id, 0, false)) + "}";
     } else {
       bool first = true;
       for (const RequestData::ActiveMove& m : a.moves) {
-        if (m.id == Move::None) continue;
+        if (m.id == hoenn::Move::None) continue;
         if (!first) j += ",";
         first = false;
-        j += "{\"move\":" + quote(display::MOVE_NAMES[uint16_t(m.id)]) +
+        j += "{\"move\":" + quote(hoenn::display::MOVE_NAMES[uint16_t(m.id)]) +
              ",\"id\":" + quote(move_text(m.id, 0, false)) + ",\"pp\":" + std::to_string(m.pp) +
              ",\"maxpp\":" + std::to_string(m.maxpp) + ",\"target\":\"normal\",\"disabled\":" +
              (m.disabled ? "true" : "false") + "}";
@@ -122,10 +121,10 @@ std::string to_json(const RequestData& r, const Side& side, const format::Names&
   for (uint8_t i = 0; i < r.size; i++) {
     const RequestData::Pokemon& q = r.side[i];
     if (i) j += ",";
-    std::string details(display::SPECIES_NAMES[uint16_t(q.species)]);
+    std::string details(hoenn::display::SPECIES_NAMES[uint16_t(q.species)]);
     if (q.level != 100) details += ", L" + std::to_string(q.level);
-    if (q.gender == Gender::Male) details += ", M";
-    if (q.gender == Gender::Female) details += ", F";
+    if (q.gender == hoenn::Gender::Male) details += ", M";
+    if (q.gender == hoenn::Gender::Female) details += ", F";
     const std::string condition = q.hp == 0 ? "0 fnt"
                                             : std::to_string(q.hp) + "/" + std::to_string(q.max_hp) +
                                                   status_text(q.status);
@@ -137,12 +136,12 @@ std::string to_json(const RequestData& r, const Side& side, const format::Names&
          ",\"spe\":" + std::to_string(q.stats.spe) + "},\"moves\":[";
     bool first = true;
     for (uint8_t k = 0; k < 4; k++) {
-      if (q.moves[k] == Move::None) continue;
+      if (q.moves[k] == hoenn::Move::None) continue;
       if (!first) j += ",";
       first = false;
       j += quote(move_text(q.moves[k], q.power[k], true));
     }
-    j += "],\"baseAbility\":" + quote(names::ABILITY_IDS[uint8_t(q.base_ability)]) +
+    j += "],\"baseAbility\":" + quote(hoenn::names::ABILITY_IDS[uint8_t(q.base_ability)]) +
          ",\"item\":" + quote(id_of(q.item)) + ",\"pokeball\":\"pokeball\"}";
   }
   j += "]}";
@@ -153,7 +152,7 @@ std::string to_json(const RequestData& r, const Side& side, const format::Names&
 }
 
 // As check_text_parser's: `names` with the other side numbered as `view` does.
-void view_names(const format::Names& names, const protocol::View& view, format::Names& viewed) {
+void view_names(const hoenn::format::Names& names, const hoenn::protocol::View& view, hoenn::format::Names& viewed) {
   viewed = names;
   const size_t other = size_t(foe(view.player));
   for (size_t i = 0; i < 6; i++) viewed.nickname[other][i].clear();
@@ -174,9 +173,9 @@ struct Counts {
 
 struct Game {
   BattleData d;
-  format::Names names;
-  protocol::View views[2] = {{Player::P1}, {Player::P2}};
-  format::Names viewed[2];
+  hoenn::format::Names names;
+  hoenn::protocol::View views[2] = {{hoenn::Player::P1}, {hoenn::Player::P2}};
+  hoenn::format::Names viewed[2];
   Client clients[2];
   uint16_t rqid = 0;
   bool started = false;
@@ -195,27 +194,27 @@ struct Game {
     }
   }
 
-  int team_size(Player p) const {
+  int team_size(hoenn::Player p) const {
     int k = 0;
-    for (uint8_t s = 1; s <= 6; s++) k += d.battle.side(p).get(s).species != Species::None;
+    for (uint8_t s = 1; s <= 6; s++) k += d.battle.side(p).get(s).species != hoenn::Species::None;
     return k;
   }
 
   // Each player's message for the update in d.buffer, then its request.
   void send_update() {
     const std::span<const uint8_t> bytes(d.buffer.data(), d.writer.pos);
-    for (Player p : {Player::P1, Player::P2}) {
+    for (hoenn::Player p : {hoenn::Player::P1, hoenn::Player::P2}) {
       const size_t i = size_t(p);
       std::vector<uint8_t> copy(bytes.begin(), bytes.end());
       copy.resize(views[i].apply(copy));
       view_names(names, views[i], viewed[i]);
-      format::Formatter formatter(viewed[i], false, format::Stream::View);
+      hoenn::format::Formatter formatter(viewed[i], false, hoenn::format::Stream::View);
       std::string msg;
       if (!started) {
         msg += "|init|battle\n|title|" + names.player[0] + " vs. " + names.player[1] + "\n|j|☆" +
                names.player[i] + "\n|player|p1|" + names.player[0] + "|1|\n|player|p2|" +
-               names.player[1] + "|2|\n|teamsize|p1|" + std::to_string(team_size(Player::P1)) +
-               "\n|teamsize|p2|" + std::to_string(team_size(Player::P2)) +
+               names.player[1] + "|2|\n|teamsize|p1|" + std::to_string(team_size(hoenn::Player::P1)) +
+               "\n|teamsize|p2|" + std::to_string(team_size(hoenn::Player::P2)) +
                "\n|gen|3\n|tier|[Gen 3] OU\n|rule|Sleep Clause Mod: Limit one foe put to sleep\n|\n|t:|1700000000\n|start\n";
       } else {
         msg += "|\n|t:|1700000000\n";
@@ -230,13 +229,13 @@ struct Game {
     }
     started = true;
     if (d.over()) return;
-    for (Player p : {Player::P1, Player::P2}) {
+    for (hoenn::Player p : {hoenn::Player::P1, hoenn::Player::P2}) {
       d.request[size_t(p)].rqid = ++rqid;
       ask(p);
     }
   }
 
-  void deliver(Player p, const std::string& msg) {
+  void deliver(hoenn::Player p, const std::string& msg) {
     if (failed) return;
     try {
       clients[size_t(p)].feed(msg);
@@ -245,7 +244,7 @@ struct Game {
     }
   }
 
-  void ask(Player p) {
+  void ask(hoenn::Player p) {
     if (failed) return;
     const size_t i = size_t(p);
     const std::string json = to_json(d.request[i], d.battle.side(p), names, p);
@@ -259,13 +258,13 @@ struct Game {
   // Compares p's Client with BattleData at a decision; `take`: the env's
   // network sees it (two or more choices), so the tokens are compared and
   // taken.
-  void compare(Player p, bool take) {
+  void compare(hoenn::Player p, bool take) {
     if (failed) return;
     const size_t i = size_t(p);
     Client& c = clients[i];
     std::array<int16_t, birch::REQUEST_FIELDS> fields;
     birch::encode(d.request[i], fields.data());
-    std::array<Choice, MAX_CHOICES> options{};
+    std::array<hoenn::Choice, hoenn::MAX_CHOICES> options{};
     const uint8_t k = birch::choices(d.request[i], options);
     if (fields != c.fields) {
       std::string detail = "  " + to_json(d.request[i], d.battle.side(p), names, p) + "\n  fields:";
@@ -281,10 +280,10 @@ struct Game {
       return fail("choices");
     }
     for (uint8_t x = 0; x < k; x++) {
-      const Choice ch = options[x];
+      const hoenn::Choice ch = options[x];
       const std::string want =
           "/choose " +
-          (ch.type() == Choice::Move ? "move " + std::to_string(ch.data() ? ch.data() : 1)
+          (ch.type() == hoenn::Choice::Move ? "move " + std::to_string(ch.data() ? ch.data() : 1)
                                      : "switch " + std::to_string(ch.data())) +
           "|" + std::to_string(d.request[i].rqid);
       if (c.choice(x) != want) return fail("choice text", "  " + c.choice(x) + " vs " + want + "\n");
@@ -331,7 +330,7 @@ struct Game {
     c.tokens.clear();
   }
 
-  void play(const Battle& battle) {
+  void play(const hoenn::Battle& battle) {
     d.track = true;
     d.reset(battle);
     send_update();
@@ -341,15 +340,15 @@ struct Game {
         break;
       }
       bool acted = false;
-      for (Player p : {Player::P1, Player::P2}) {
+      for (hoenn::Player p : {hoenn::Player::P1, hoenn::Player::P2}) {
         if (failed || d.over() || !d.needs_choice(p)) continue;
         acted = true;
-        std::array<Choice, MAX_CHOICES> options{};
+        std::array<hoenn::Choice, hoenn::MAX_CHOICES> options{};
         const uint8_t k = birch::choices(d.request[size_t(p)], options);
         compare(p, k > 1);
         if (k > 1) n->decisions++;
         else n->forced++;
-        const Choice c = options[std::uniform_int_distribution<uint8_t>(0, k - 1)(*rng)];
+        const hoenn::Choice c = options[std::uniform_int_distribution<uint8_t>(0, k - 1)(*rng)];
         switch (d.choose(p, c)) {
         case BattleData::Error:
           n->errors++;
@@ -381,24 +380,24 @@ int main(int argc, char** argv) {
   std::mt19937_64 rng(seed);
   Counts n;
   for (uint64_t g = 0; g < games; g++) {
-    const Team t1 = random_team(rng);
-    const Team t2 = random_team(rng);
+    const hoenn::Team t1 = hoenn::random_team(rng);
+    const hoenn::Team t2 = hoenn::random_team(rng);
     auto game = std::make_unique<Game>();
     game->rng = &rng;
     game->n = &n;
     game->game = g;
     game->names.player = {"Alice Smith", "bob"};
-    const Team* teams[2] = {&t1, &t2};
+    const hoenn::Team* teams[2] = {&t1, &t2};
     for (size_t s = 0; s < 2; s++) {
       std::map<std::string, int> seen;
       for (size_t i = 0; i < teams[s]->size(); i++) {
-        std::string nick(display::SPECIES_NAMES[uint16_t((*teams[s])[i].species)]);
+        std::string nick(hoenn::display::SPECIES_NAMES[uint16_t((*teams[s])[i].species)]);
         const int k = ++seen[nick];
         if (k > 1) nick += " " + std::to_string(k);
         game->names.nickname[s][i] = nick;
       }
     }
-    game->play(*helpers::init_battle(rng(), t1, t2));
+    game->play(*hoenn::helpers::init_battle(rng(), t1, t2));
   }
   std::printf("%llu games (%llu capped at turn 300), %llu decisions, %llu forced, %llu errors, "
               "%llu tokens compared\n",
