@@ -1,6 +1,7 @@
 """The small causal net ("cs", 2026-10-26), a faster successor to the
-HistoryNet for training on one 4090 (the user's ask: under 5M parameters,
-the same input; a causal history encoder, the user's idea).
+HistoryNet (run D's net, removed 2026-10-30) for training on one 4090 (the
+user's ask: under 5M parameters, the same input; a causal history encoder,
+the user's idea).
 
   1. LineEncoder and UpdateEncoder as the HistoryNet's: one summary per
      update, from the update's lines and the request that ends it.
@@ -64,7 +65,6 @@ class CausalConfig(PolicyConfig):
     window: int = 32        # a decision attends to itself and the 31 before
     max_pos: int = 256      # decision index in the game, clamped
     state: bool = True
-    raw_latest: bool = False
 
 
 class CausalLayer(nn.Module):
@@ -108,14 +108,12 @@ class CausalPolicy(Policy):
     def __init__(self, c: CausalConfig = CausalConfig()):
         super().__init__(c)
         d = c.d
-        del self.update_pos, self.raw_type
         self.line_encoder.mlp = nn.Sequential(nn.Linear(14 * c.field_d, c.line_ff), nn.GELU(),
                                               nn.Linear(c.line_ff, d), nn.LayerNorm(d))
         self.layers = nn.ModuleList(CausalLayer(c) for _ in range(c.causal_depth))
         self.pos = nn.Parameter(torch.randn(c.max_pos, d) * c.pos_std)
         self.out_norm = nn.LayerNorm(d)
         self.h_type = nn.Parameter(torch.randn(d) * c.pos_std)
-        self.value_head = nn.Linear(d, 3)  # loss, draw, win
         if c.state:
             self.weather = nn.Embedding(8, d)
             self.field_scalars = nn.Linear(3 + 2 * SIDE_CONDITIONS, d)
@@ -190,8 +188,8 @@ SIZES["cs2"] = CausalConfig(depth=5, causal_depth=4)
 SIZES["cs_tiny"] = CausalConfig(d=32, heads=2, ff=64, field_d=8, line_ff=32, window=6)
 
 
-def make_net(c: PolicyConfig) -> Policy:
-    return CausalPolicy(c) if isinstance(c, CausalConfig) else Policy(c)
+def make_net(c: CausalConfig) -> CausalPolicy:
+    return CausalPolicy(c)
 
 
 def line_edge(n: int) -> int:

@@ -70,9 +70,6 @@ echo "== tests"
 $PY nn/test_env.py --battles 256 "$teams"
 $PY nn/test_teams.py
 $PY nn/test_metrics.py
-$PY nn/test_train.py --device $device "$teams"
-if [ $device = cuda ]; then
-  $PY nn/test_train.py --device cuda --amp "$teams"
-fi
+$PY nn/test_causal.py --device $device "$teams"
 $PY nn/test_resume.py "$teams"
 echo "== setup ok ($device)"

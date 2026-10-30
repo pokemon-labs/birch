@@ -10,8 +10,8 @@ in training (tools/check_client.cpp). So every agent here reads only what a
 Showdown player can, and the same agent can play the ladder once a driver
 feeds it the Client's output.
 
-- NetAgent: a Policy, through the actor's summary cache (or the causal
-  net's, nn/causal_actor.py).
+- NetAgent: a CausalPolicy, through the causal actor's key/value cache
+  (nn/causal_actor.py).
 - RandomAgent: uniform over the legal choices.
 - MaxDamage: the move with the highest expected damage score against the
   foe's active Pokémon, from the request and the log alone (below).
@@ -29,7 +29,6 @@ import torch
 
 sys.path.insert(0, __file__.rsplit("/", 1)[0])
 import birch_env  # noqa: E402
-from actor import subset  # noqa: E402
 from causal_actor import make_actor  # noqa: E402
 from causal_net import make_net  # noqa: E402
 from policy import SIZES  # noqa: E402
@@ -43,6 +42,17 @@ KIND, ACTOR_COL, SPECIES_COL = 0, 3, 7
 MOVE, SWITCH = 1, 2  # hoenn's Choice::Type
 
 
+def subset(obs, rows):
+    """The decisions `rows` (a numpy index) of an env output, ends dropped."""
+    off = obs["offsets"]
+    lengths = off[rows + 1] - off[rows]
+    idx = np.repeat(off[rows] - np.cumsum(np.r_[0, lengths[:-1]]), lengths) + np.arange(lengths.sum())
+    out = {k: obs[k][rows] for k in ("battle", "game", "player", "request", "choices", "n", "state") if k in obs}
+    out["tokens"] = obs["tokens"][idx]
+    out["offsets"] = np.r_[0, np.cumsum(lengths)].astype(np.int64)
+    return out
+
+
 class Agent:
     """`start(battles)` before a match; `act(obs)` -> picks u8 [D]."""
 
@@ -54,11 +64,11 @@ class Agent:
 
 
 class NetAgent(Agent):
-    def __init__(self, net, device, amp=True, greedy=False, window=0):
-        self.net, self.device, self.amp, self.greedy, self.window = net, device, amp, greedy, window
+    def __init__(self, net, device, amp=True, greedy=False):
+        self.net, self.device, self.amp, self.greedy = net, device, amp, greedy
 
     def start(self, battles):
-        self.actor = make_actor(self.net, battles, self.device, amp=self.amp, window=self.window)
+        self.actor = make_actor(self.net, battles, self.device, amp=self.amp)
 
     def act(self, obs):
         return self.actor.act(obs, greedy=self.greedy)[0]
@@ -190,7 +200,7 @@ class MaxDamage(Agent):
 
 
 def load_policy(path, device, weights="ema"):
-    """A checkpoint's weights ("ema" or "net") as a Policy (or CausalPolicy)."""
+    """A checkpoint's weights ("ema" or "net") as a CausalPolicy."""
     ck = torch.load(path, map_location=device, weights_only=False)
     net = make_net(SIZES[ck["config"]["size"]]).to(device).eval()
     net.load_state_dict(ck[weights])

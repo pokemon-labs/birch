@@ -26,7 +26,7 @@ import train  # noqa: E402
 def main():
     team_files = sys.argv[1:]
     with tempfile.TemporaryDirectory() as run:
-        common = ["--run", run, "--size", "tiny", "--device", "cpu", "--battles", "32", "--threads", "2",
+        common = ["--run", run, "--size", "cs_tiny", "--device", "cpu", "--battles", "32", "--threads", "2",
                   "--games_per_iter", "32", "--minibatch", "64", "--eval_every", "2", "--eval_battles", "16",
                   "--save_every", "1", "--matchup", "tiny", *team_files]
         train.main(["--iters", "2", *common])
@@ -61,7 +61,7 @@ def main():
         assert not any(f.endswith(".tmp") for f in os.listdir(run))
 
         try:
-            train.main(["--iters", "5", "--resume", "latest", *common[:3], "default", *common[4:]])
+            train.main(["--iters", "5", "--resume", "latest", *common[:3], "cs", *common[4:]])
         except ValueError as e:
             assert "size" in str(e)
         else:

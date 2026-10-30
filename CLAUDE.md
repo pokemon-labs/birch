@@ -377,20 +377,18 @@ Python (the user's).
   move slot i, side slot s, nothing for Struggle). The user's idea of
   learned "move 3" / "switch 2" tokens; the content added so the label
   isn't blind.
-- **Value head**: the HistoryNet has one logit, P(win) with a tie worth
-  1/2, by BCE against TD(0.8) returns (the user's, 2026-10-23: ties are
-  rare, so not the paper's categorical). The causal net has W/D/L logits
-  by cross-entropy against TD(λ) over the distribution (the user's,
-  2026-10-26: draws happen in stall against stall; `buffer.py`'s
-  `returns_and_advantages_wdl`). Advantages are GAE(0.5) over the expected
+- **Value head**: W/D/L logits by cross-entropy against TD(λ) over the
+  distribution (the user's, 2026-10-26: draws happen in stall against
+  stall; `buffer.py`'s `returns_and_advantages`). Advantages are GAE(0.5) over the expected
   outcome in [−1, 1], the paper's, so the 0.01 filter and the loss weights
   keep their scale (Claude's).
-- **Nets** (`--size`):
-  - `default`, the **HistoryNet** (`nn/history_net.py`, 21.2M): run D.
-  - `cs`, the **small causal net** (`nn/causal_net.py` +
+- **Nets** (`--size`; the HistoryNet, run D's 21.2M net, and its code
+  were removed 2026-10-30, the user's: "CS is better"; D's checkpoints no
+  longer load):
+  - `cs` (the default), the **small causal net** (`nn/causal_net.py` +
     `causal_actor.py`, 4.68M; the user's ask, 2026-10-26: under 5M, the
-    same input, a causal history encoder). The HistoryNet's line and
-    update encoders, then 2 causal layers over a player's summaries in a
+    same input, a causal history encoder). The line and update encoders
+    (`history_net.py`, `policy.py`), then 2 causal layers over a player's summaries in a
     sliding window of 32, then a decision block over [value, history, the
     11 request tokens, 9 **bookkeeping state tokens**]. The state tokens
     (`src/state_tokens.hpp`, `SelfPlay(..., state)`, `obs["state"]`;
@@ -401,23 +399,18 @@ Python (the user's).
     step runs at fixed shapes as CUDA graphs. Chosen over a GRU (R) and a
     shrunk HistoryNet (S1) by the box bench (2026-10-26, "Status"); the
     user settled on it. `nn/test_causal.py` checks it.
-  - `tiny`, `cs_tiny`: for tests.
-- **History length** (2026-10-26): the actor and learner group decisions
-  by history length (`--hist_edges` 16,48,128, each group padded to its
-  own longest; `policy.buckets`); `--window` caps the summaries a
-  HistoryNet decision sees (0: all). D runs window 32 from iteration 1550
-  (the user's: ckpt1500 at window 32 scored 0.480 [0.459, 0.502] against
-  itself at full history, with 29% of decisions past 32).
-- **Loop** (`nn/train.py`, `actor.py`, `buffer.py`): stratego's `rl.py`
+  - `cs2`: 5 decision layers, 4 causal layers (the user's, 2026-10-27).
+  - `cs_tiny`: for tests.
+- **Loop** (`nn/train.py`, `causal_actor.py`, `buffer.py`): stratego's `rl.py`
   losses and defaults (clipped PPO, KL to the data policy, annealed KL to
   the magnet, categorical value, λ 0.8 / 0.5, the advantage filter, one
   epoch, EMA). An iteration plays until K games end; games in progress
   carry over (Claude's recommendation, accepted). A minibatch is whole
   trajectories, since a decision's input is its player's game so far; the
-  actor keeps a summary cache per (battle, player). `--microbatch` splits
+  actor keeps a key/value cache per (battle, player). `--microbatch` splits
   a minibatch into passes of whole trajectories and accumulates their
   gradients, weighted by kept decisions, for one optimizer step (the
-  user's go-ahead, 2026-10-24; `test_train` checks it against one pass). Magnet: half moves,
+  user's go-ahead, 2026-10-24; `test_causal` checks it against one pass). Magnet: half moves,
   half switches, uniform within, by default; `uniform` as an option
   (Claude's recommendation, accepted).
 - **Defaults** (the user's, 2026-10-25, now the code's): `games_per_iter`

@@ -7,7 +7,7 @@ decisions (the eager one picks), then the learner's forward and gradients
 run on the stored trajectories with each. Reports the largest log-prob and
 value gaps and the gradients' relative gap, beside the same gaps between
 eager bf16 and eager float32 for scale, and each copy's time after a
-warm-up. Without --ckpt the net is the tiny size, randomly initialized.
+warm-up. Without --ckpt the net is cs_tiny, randomly initialized.
 Asserts that compiled float32 matches eager float32 to 1e-4 (CPU, or
 CUDA with --fp32); bf16 gaps are reported, not checked.
 """
@@ -23,9 +23,10 @@ import torch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import birch_env  # noqa: E402
-from actor import Actor  # noqa: E402
 from buffer import Buffer, returns_and_advantages  # noqa: E402
-from policy import CHOICES, SIZES, Policy  # noqa: E402
+from causal_actor import CausalActor  # noqa: E402
+from causal_net import make_net  # noqa: E402
+from policy import CHOICES, SIZES  # noqa: E402
 import train  # noqa: E402
 
 
@@ -59,9 +60,10 @@ def main():
         size = ck["config"]["size"]
         state = ck["net"]
     else:
-        size, state = "tiny", None
+        size, state = "cs_tiny", None
     amp = dev.type == "cuda" and not args.fp32
-    cfg = train.Config(size=size, device=args.device, battles=args.battles, teams=args.teams, amp=amp)
+    cfg = train.Config(size=size, device=args.device, battles=args.battles, teams=args.teams, amp=amp,
+                       graphs=False)
     eager = train.Learner(cfg)
     if state is not None:
         eager.net.load_state_dict(state)
@@ -70,12 +72,12 @@ def main():
     comp.net.load_state_dict(eager.net.state_dict())
     train.compile_net(comp.net)
     comp.net.eval()
-    ref = Policy(SIZES[size]).to(dev).eval()  # float32 eager, for scale
+    ref = make_net(SIZES[size]).to(dev).eval()  # float32 eager, for scale
     ref.load_state_dict(eager.net.state_dict())
 
-    env = birch_env.SelfPlay(args.battles, 3, teams=args.teams, max_turns=100, threads=4)
-    actors = [Actor(eager.net, args.battles, dev, amp=amp), Actor(comp.net, args.battles, dev, amp=amp),
-              Actor(ref, args.battles, dev, amp=False)]
+    env = birch_env.SelfPlay(args.battles, 3, teams=args.teams, max_turns=100, threads=4, state=SIZES[size].state)
+    actors = [CausalActor(eager.net, args.battles, dev, amp=amp), CausalActor(comp.net, args.battles, dev, amp=amp),
+              CausalActor(ref, args.battles, dev, amp=False)]
     times = [0.0, 0.0, 0.0]
     buffer = Buffer(eager.net.c.max_lines)
     obs = env.reset()

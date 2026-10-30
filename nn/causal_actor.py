@@ -8,8 +8,8 @@ CUDA graphs (torch.compile's "reduce-overhead"); the cache writes stay
 outside it. Measured 2026-10-26 at 8192 battles: 130k decisions/s graphed,
 78k eager. Padding rows read and write scratch slots past the real ones.
 
-As with the HistoryNet's actor, a game's cache mixes the weights of the
-moments it was written; the learner recomputes everything.
+A game's cache mixes the weights of the moments it was written; the learner
+recomputes everything.
 """
 
 import sys
@@ -41,7 +41,6 @@ class CausalActor:
         self.v = torch.zeros_like(self.k)
         self.t = torch.zeros(S, dtype=torch.long, device=self.device)
         self.game = torch.full((S,), -1, dtype=torch.long, device=self.device)
-        self.hist = np.zeros(3, np.int64)  # train.hist_stats' counters; no history padding here
         if self.graphs:
             self.fn = torch.compile(self._step, mode="reduce-overhead", dynamic=False)
 
@@ -127,10 +126,5 @@ class CausalActor:
         return picks.to(torch.uint8).cpu().numpy(), logp, value[:D]
 
 
-def make_actor(net, battles, device, amp=True, hist_edges=(16, 48, 128), hist_min_rows=64, window=0,
-               graphs=False):
-    """The actor for `net`: CausalActor for the causal net, else actor.Actor."""
-    if isinstance(net, CausalPolicy):
-        return CausalActor(net, battles, device, amp=amp, graphs=graphs)
-    from actor import Actor
-    return Actor(net, battles, device, amp=amp, hist_edges=hist_edges, hist_min_rows=hist_min_rows, window=window)
+def make_actor(net, battles, device, amp=True, graphs=False):
+    return CausalActor(net, battles, device, amp=amp, graphs=graphs)

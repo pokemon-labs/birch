@@ -24,7 +24,7 @@ tracker joining them. The design and the decisions behind it are in
 | `src/` | The pipeline from the log and request to the net: `obs.hpp` (log messages), `bookkeeping.hpp` (state the log determines), `text_parser.hpp` (Showdown text to hoenn's log), `request_data.hpp`, `tokens.hpp` and `state_tokens.hpp` (the net's input), `env.hpp` (lockstep self-play), `client.hpp` (a Showdown room to the same input) |
 | `src/model/` | Pieces of the hidden-set model: item, ability and move domains, the fine stat model and spread sampler, learnsets, and a port of Showdown's team validator (`validator_data.hpp` is generated; don't read it) |
 | `tools/` | Checkers, each a standalone program that tests one header against hoenn or Showdown (`check_*.cpp`), plus experiments and the Node scripts that generate data |
-| `nn/` | Training in Python: `train.py` (the loop), `actor.py`, `buffer.py`, `policy.py` + `history_net.py` (the HistoryNet), `causal_net.py` + `causal_actor.py` (the small causal net), `matchup.py` (team vs team), `teams.py` and `pairs.py` (team pool, per-pair records), `agents.py` and `h2h.py` (baselines, checkpoint matches), `showdown.py` and `botctl.py` (the Showdown bot and its control CLI), `birch_env.cpp` and `birch_client.cpp` (the C++ bindings), `test_*.py` |
+| `nn/` | Training in Python: `train.py` (the loop), `buffer.py`, `causal_net.py` + `causal_actor.py` (the small causal net; `policy.py` and `history_net.py` hold its line and update encoders), `matchup.py` (team vs team), `teams.py` and `pairs.py` (team pool, per-pair records), `agents.py` and `h2h.py` (baselines, checkpoint matches), `showdown.py` and `botctl.py` (the Showdown bot and its control CLI), `birch_env.cpp` and `birch_client.cpp` (the C++ bindings), `test_*.py` |
 | `nn/box/` | Scripts for a rented GPU box |
 | `docs/` | Notes on prior work (Ataraxos, Metamon), the training survey, old tracker notes |
 
@@ -43,11 +43,11 @@ The Python module, and the tests (torch is in `~/oak/.venv`):
 g++-14 -std=c++20 -O2 -fopenmp -shared -fPIC $(python3 -m pybind11 --includes) \
   -I ~/hoenn/src -I src -I tools nn/birch_env.cpp \
   -o nn/birch_env$(python3-config --extension-suffix)
-~/oak/.venv/bin/python nn/test_train.py ~/hoenn/teams/ou/sample-teams.txt
+~/oak/.venv/bin/python nn/test_causal.py ~/hoenn/teams/ou/sample-teams.txt
 ```
 
 `nn/box/setup.sh` builds the env and runs the core nn tests (not
-`test_agents`, `test_matchup`, `test_compile` or `test_causal`).
+`test_agents`, `test_matchup` or `test_compile`).
 `nn/birch_client.cpp` builds the same way, for the bot.
 
 ## Where to start reading

@@ -13,9 +13,9 @@ turn cap goes by `at_cap` (the user's, 2026-10-26): "drop" never trains on
 it, "draw" keeps it as the tie the env reports, "bootstrap" keeps it with
 no result, its last decision's target its own value.
 
-A decision's value is one logit (the HistoryNet's P(win), a tie worth 1/2)
-or three, (loss, draw, win) (the causal net's, 2026-10-27); with the env's
-`state` on, each decision's bookkeeping state is kept too.
+A decision's value is three logits, (loss, draw, win) (the causal net's,
+2026-10-27); with the env's `state` on, each decision's bookkeeping state is
+kept too.
 """
 
 from dataclasses import dataclass
@@ -38,7 +38,7 @@ class Data:
     n: np.ndarray         # [N]
     pick: np.ndarray      # [N]
     logp: np.ndarray      # [N, CHOICES] the data policy's
-    value: np.ndarray     # [N] the data policy's value logit, or [N, 3] (loss, draw, win)
+    value: np.ndarray     # [N, 3] the data policy's value logits, (loss, draw, win)
     start: np.ndarray     # [G]
     length: np.ndarray    # [G]
     reward: np.ndarray    # [G] the player's: 1, 0, -1
@@ -155,50 +155,13 @@ def _bootstrap(V, data: Data):
 
 @torch.no_grad()
 def returns_and_advantages(data: Data, td_lambda: float, gae_lambda: float):
-    """Stratego's buffer.process_data, per trajectory, over one win
-    probability p (a tie 1/2) in place of the (loss, tie, win) distribution:
-    rewards terminal only, gamma 1. A step's target is the next step's p, or
-    the result (1, 1/2, 0) at the last step, or for a truncated trajectory
-    its own p; returns are TD(td_lambda) over p,
-    advantages GAE(gae_lambda) over 2p - 1, the paper's expected outcome
-    (win 1, loss -1), so its 0.01 filter threshold and the policy loss's
-    weight against the KLs keep their scale. Returns (returns [N] in [0, 1],
-    advantages [N])."""
-    if data.value.ndim == 2:
-        return returns_and_advantages_wdl(data, td_lambda, gae_lambda)
-    G, T = len(data.length), int(data.length.max())
-    N = len(data.n)
-    pos = np.arange(N) - np.repeat(data.start, data.length)
-    row = np.repeat(np.arange(G), data.length)
-    V = torch.zeros(G, T + 1)
-    V[row, pos] = torch.sigmoid(torch.from_numpy(data.value).float())
-    V[torch.arange(G), torch.from_numpy(data.length)] = (torch.from_numpy(data.reward).float() + 1) / 2
-    _bootstrap(V, data)
-    valid = torch.zeros(G, T, dtype=torch.bool)
-    valid[row, pos] = True
-    delta = (V[:, 1:] - V[:, :-1]) * valid  # [G, T]
-    ret = torch.zeros(G, T)
-    adv = torch.zeros(G, T)
-    acc, sacc = torch.zeros(G), torch.zeros(G)
-    for t in range(T - 1, -1, -1):
-        nxt = valid[:, t + 1].float() if t + 1 < T else torch.zeros(G)
-        acc = delta[:, t] + td_lambda * acc * nxt
-        sacc = 2 * delta[:, t] + gae_lambda * sacc * nxt
-        ret[:, t] = acc
-        adv[:, t] = sacc
-    ret = ret + V[:, :-1]
-    return ret[row, pos], adv[row, pos]
-
-
-@torch.no_grad()
-def returns_and_advantages_wdl(data: Data, td_lambda: float, gae_lambda: float):
-    """As returns_and_advantages, over (loss, draw, win) distributions
-    (stratego's process_data): a step's target is the next step's
-    distribution, or the result's one-hot at the last step (a truncated
-    trajectory's own distribution there); returns are
-    TD(td_lambda) over the distribution, advantages GAE(gae_lambda) over the
-    expected outcome P(win) - P(loss). Returns (returns [N, 3], advantages
-    [N])."""
+    """Stratego's buffer.process_data, per trajectory, over (loss, draw, win)
+    distributions: rewards terminal only, gamma 1. A step's target is the
+    next step's distribution, or the result's one-hot at the last step (a
+    truncated trajectory's own distribution there); returns are TD(td_lambda)
+    over the distribution, advantages GAE(gae_lambda) over the expected
+    outcome P(win) - P(loss), the paper's, so its 0.01 filter threshold keeps
+    its scale. Returns (returns [N, 3], advantages [N])."""
     G, T = len(data.length), int(data.length.max())
     N = len(data.n)
     pos = np.arange(N) - np.repeat(data.start, data.length)

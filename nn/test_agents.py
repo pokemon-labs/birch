@@ -21,8 +21,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import birch_env  # noqa: E402
-from actor import subset  # noqa: E402
-from agents import F_ACTIVE, F_SPECIES, SIDE, SIDE0, MaxDamage, RandomAgent, match  # noqa: E402
+from agents import F_ACTIVE, F_SPECIES, SIDE, SIDE0, MaxDamage, RandomAgent, match, subset  # noqa: E402
 from buffer import AT_CAP, Buffer  # noqa: E402
 
 MOVE_REQUEST = 0  # RequestData::Move_

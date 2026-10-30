@@ -9,7 +9,11 @@ the env's bookkeeping state, in float32:
   log-probs and W/D/L values the actor gave it (the key/value ring past its
   window, game resets, the buffer's state column and its compaction across
   takes);
-- W/D/L returns and advantages match a plain loop per trajectory;
+- W/D/L returns and advantages match a plain loop per trajectory, also
+  with trajectories truncated (at_cap "bootstrap");
+- the gradients accumulated over micro-batches (train.split) match one
+  pass's, and the magnets are distributions over the legal choices (both
+  from the HistoryNet's nn/test_train.py, removed 2026-10-30);
 - on CUDA, the graphed actor (fixed shapes, padding rows) gives the eager
   actor's log-probs and values;
 - one training iteration runs and its losses are finite.
@@ -75,6 +79,25 @@ def plain_returns(data, td_lambda, gae_lambda):
     return np.concatenate(out_r), np.concatenate(out_a)
 
 
+def accumulation_gap(learner, data, ret, adv, rng):
+    """One pass over a group of trajectories against micro-batches of it
+    (train.split), a random half of the decisions kept: the largest gap
+    between the two gradients, relative to the one pass's largest entry."""
+    keep = rng.random(len(data.n)) < 0.5
+    group = rng.permutation(len(data.length))[:16]
+    micros = train.split(data, group, keep, 5)
+    assert len(micros) > 1
+    kept = np.add.reduceat(keep.astype(np.int64), data.start)
+    assert sorted(np.concatenate(micros).tolist()) == sorted(g for g in group.tolist() if kept[g])
+    grads = []
+    for parts in ([group], micros):
+        learner.gradients(data, parts, keep, ret, adv, 0.05)
+        grads.append(torch.cat([p.grad.flatten() for p in learner.net.parameters() if p.grad is not None]))
+    learner.optim.zero_grad(set_to_none=True)
+    assert grads[0].shape == grads[1].shape
+    return ((grads[0] - grads[1]).abs().max() / grads[0].abs().max()).item()
+
+
 def play(actor, env, games, buffer, obs):
     while buffer.games() < games:
         picks, logp, value = actor.act(obs)
@@ -93,7 +116,7 @@ def check_learner(cfg, teams, games, seed):
     actor = CausalActor(learner.net, cfg.battles, dev, amp=False)
     buffer = Buffer(learner.net.c.max_lines)
     obs = env.reset()
-    worst_p = worst_v = 0.0
+    worst_p = worst_v = worst_g = 0.0
     decisions = 0
     for take in range(2):  # the second take reads trajectories compacted across the first
         obs = play(actor, env, games, buffer, obs)
@@ -103,8 +126,10 @@ def check_learner(cfg, teams, games, seed):
         assert data.length.max() > learner.net.c.window  # the ring wraps
         keep = np.ones(len(data.n), bool)
         with torch.no_grad():
-            ids, logits, value, _, n = learner.forward(data, np.arange(len(data.length)), keep)
+            ids, logits, value, choices, n = learner.forward(data, np.arange(len(data.length)), keep)
         legal = torch.arange(CHOICES, device=dev)[None] < n[:, None]
+        mag = train.magnet(choices, legal, "attack_switch").exp() * legal
+        assert torch.allclose(mag.sum(-1), torch.ones(len(ids), device=dev), atol=1e-6)
         logp = torch.log_softmax(logits.float(), -1)
         old = torch.from_numpy(data.logp[ids]).to(dev)
         worst_p = max(worst_p, (logp - old).abs()[legal].max().item())
@@ -120,11 +145,15 @@ def check_learner(cfg, teams, games, seed):
         pr, pa = plain_returns(data, cfg.td_lambda, cfg.gae_lambda)
         assert np.allclose(ret.numpy(), pr, atol=1e-5) and np.allclose(adv.numpy(), pa, atol=1e-5)
         data.truncated = saved
-    assert worst_p < 1e-4 and worst_v < 1e-4, (worst_p, worst_v)
+        ret, adv = returns_and_advantages(data, cfg.td_lambda, cfg.gae_lambda)
+        learner.net.train()
+        worst_g = max(worst_g, accumulation_gap(learner, data, ret, adv, np.random.default_rng(take)))
+        learner.net.eval()
+    assert worst_p < 1e-4 and worst_v < 1e-4 and worst_g < 1e-4, (worst_p, worst_v, worst_g)
     learner.net.train()
     stats = learner.train(data, np.random.default_rng(seed))
     assert all(np.isfinite(stats[k]) for k in ("loss", "policy_loss", "value_loss", "kl_data", "kl_magnet"))
-    return decisions, worst_p, worst_v, stats
+    return decisions, worst_p, worst_v, worst_g, stats
 
 
 def check_graphs(teams, seed, battles=96):
@@ -164,8 +193,9 @@ def main():
     print(f"causal_net.check: {worst:.2e}; {params / 1e6:.2f}M params at cs")
     cfg = train.Config(size="cs_tiny", device=args.device, battles=16, threads=4, minibatch=256, microbatch=0,
                        amp=False, compile=False, graphs=False, teams=teams)
-    decisions, wp, wv, stats = check_learner(cfg, teams, args.games, args.seed)
+    decisions, wp, wv, wg, stats = check_learner(cfg, teams, args.games, args.seed)
     print(f"learner vs actor: {decisions} decisions, max |logp diff| {wp:.2e}, max |value diff| {wv:.2e}; "
+          f"accumulated vs one-pass gradients {wg:.2e} (relative); "
           f"W/D/L returns match the plain loop; a step: loss {stats['loss']:.3f}")
     if args.device == "cuda":
         print(f"graphed vs eager actor: max diff {check_graphs(teams, args.seed):.2e}")

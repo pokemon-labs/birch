@@ -45,19 +45,16 @@ def calibration(p: np.ndarray, z: np.ndarray, bins: int = 10):
 
 def data_stats(data, ret, adv) -> dict:
     """`data` a buffer.Data, `ret` and `adv` its returns and advantages
-    (tensors or arrays, [N]; W/D/L returns [N, 3]). The value is read as
-    P(win) with a tie worth 1/2 either way."""
+    (tensors or arrays; W/D/L returns [N, 3], advantages [N]). The value is
+    read as P(win) with a tie worth 1/2."""
     ret, adv = np.asarray(ret, np.float64), np.asarray(adv, np.float64)
     N = len(data.n)
     row = np.repeat(np.arange(len(data.length)), data.length)
-    if data.value.ndim == 2:  # (loss, draw, win) logits
-        v = data.value.astype(np.float64)
-        q = np.exp(v - v.max(-1, keepdims=True))
-        q /= q.sum(-1, keepdims=True)
-        p = q[:, 2] + q[:, 1] / 2
-        ret = ret[:, 2] + ret[:, 1] / 2
-    else:
-        p = 1 / (1 + np.exp(-data.value.astype(np.float64)))
+    v = data.value.astype(np.float64)  # (loss, draw, win) logits
+    q = np.exp(v - v.max(-1, keepdims=True))
+    q /= q.sum(-1, keepdims=True)
+    p = q[:, 2] + q[:, 1] / 2
+    ret = ret[:, 2] + ret[:, 1] / 2
     z = (data.reward[row].astype(np.float64) + 1) / 2
     ece, table = calibration(p, z)
 

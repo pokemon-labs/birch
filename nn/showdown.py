@@ -4,7 +4,7 @@ ask): logs in, accepts every gen3ou challenge (or one user's, with
 formats, and plays each battle; several at once. With `--schedule` it
 challenges one user instead (below).
 
-    python nn/showdown.py --ckpt runs/p2_D/ckpt1700.pt --teams pool.tsv \
+    python nn/showdown.py --ckpt runs/cs2b/ckpt2900.pt --teams pool.tsv \
         --login login.txt [--games-dir games]
 
 `--teams` has a line per team, its name, a tab, and the packed team.
@@ -18,9 +18,8 @@ the checkpoint's EMA weights (`--weights`), sampled from its softmax at
 with every probability under `--min-prob`/k (k the legal choices; 1 prunes
 whatever is under uniform; 0, the default, prunes nothing) set to 0 and the
 rest renormalized (the most probable choice always stays), on
-the CPU, with the history window D trains with (`--window`). A causal net's
-checkpoint (cs, cs2) runs through causal_actor with its own window and the
-client's bookkeeping state.
+the CPU, through causal_actor with the net's own window and the client's
+bookkeeping state.
 
 Schedule (2026-10-28, the user's ask, for a bot-vs-bot match):
 `--schedule FILE --challenge USER` challenges USER to one game at a time,
@@ -230,19 +229,16 @@ def login(name, password, challstr):
 
 
 def p_win(value):
-    """P(win), a draw worth 1/2: the HistoryNet's one logit, or the causal
-    net's (loss, draw, win) logits."""
-    if value.numel() == 3:
-        p = torch.softmax(value.float(), -1)
-        return float(p[2] + p[1] / 2)
-    return float(torch.sigmoid(value.reshape(())))
+    """P(win), a draw worth 1/2, from the (loss, draw, win) logits."""
+    p = torch.softmax(value.float(), -1)
+    return float(p[2] + p[1] / 2)
 
 
 class Battle:
     def __init__(self, bot, room):
         self.bot, self.room = bot, room
         self.client = birch_client.Client()
-        self.actor = make_actor(bot.policy, 1, "cpu", amp=False, window=bot.args.window)
+        self.actor = make_actor(bot.policy, 1, "cpu", amp=False)
         self.game = bot.games
         self.request = None  # the latest request's JSON, not yet answered
         self.timer = None
@@ -822,7 +818,6 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--ckpt", required=True)
     ap.add_argument("--weights", default="ema", choices=["ema", "net"])
-    ap.add_argument("--window", type=int, default=32)
     ap.add_argument("--teams", required=True, help="the team pool: lines of NAME, a tab, a packed team")
     ap.add_argument("--accept-from", default="", help="accept only this user's challenges (none: anyone's)")
     ap.add_argument("--temperature", type=float, default=1.0, help="sampling temperature (0: greedy)")
@@ -858,7 +853,7 @@ def main():
         ap.error("--login is needed for showdown")
     os.makedirs(args.games_dir, exist_ok=True)
     bot = Bot(args)
-    say(f"policy {args.ckpt} ({args.weights}), temperature {args.temperature}, min prob {args.min_prob}, window {args.window}; "
+    say(f"policy {args.ckpt} ({args.weights}), temperature {args.temperature}, min prob {args.min_prob}; "
         f"{len(bot.pool)} teams; accepting {FORMAT} challenges from {args.accept_from or 'anyone'}; mode {args.mode}"
         + (f"; schedule {args.schedule} against {args.challenge}, next game {bot.sched_state()['next']}"
            if bot.schedule else "")

@@ -1,4 +1,6 @@
-"""A hierarchical move net (draft, 2026-10-23): line, update, history.
+"""The line and update encoders (draft, 2026-10-23), shared by the causal
+net (nn/causal_net.py), which supplies the history and the decision block.
+The HistoryNet's own history encoder (run D) was removed 2026-10-30.
 
 The user's (2026-10-23):
   1. a log line (src/tokens.hpp's Token) becomes one vector by an MLP over
@@ -15,22 +17,11 @@ The user's (2026-10-23):
      input starts with fixed embeddings: a request-kind token (move,
      forceSwitch or wait) and the request that ends the update (MoveNet's
      11 request tokens), then the lines;
-  4. the HistoryEncoder reads the value token, the 11 request tokens, every
-     update's summary so far (positions counted back from the latest
-     update), and, if `raw_latest`, the latest update's lines too; both
-     ways. Undecided (2026-10-23), so it's a switch.
 
 Claude's choices, not the user's: each field is embedded by MoveNet's tables
 (shared with the request), cut to field_d by a per-slot linear, concatenated
 and passed through an MLP; the UpdateEncoder is 2 layers at the trunk's
-width; at most `max_lines` lines per update and `max_updates` summaries
-(the latest ones) per decision; a summary's position counts back from the
-latest update (recency, not the turn count).
-
-Inference: a summary depends only on its update, so each is computed once
-and stored per game; a decision runs the UpdateEncoder on its new chunk and
-the HistoryEncoder on the stored summaries. Training: every summary of a
-trajectory in one batch, then one HistoryEncoder pass per decision.
+width; at most `max_lines` lines per update.
 """
 
 import sys
@@ -40,8 +31,8 @@ import torch
 import torch.nn as nn
 
 sys.path.insert(0, __file__.rsplit("/", 1)[0])
-from move_net import (ABILITY, ABILITY2, ACTIVE_MOVES, ACTOR, BYTE, CHOICES, COLUMNS, HP, ITEM, KIND, MAX_HP, MOVE,
-                      MOVE2, NUM, OTHER, REQUEST_FIELDS, REQUEST_TOKENS, SPECIES, STATUS, SUB, SUB2, Config, MoveNet)
+from move_net import (ABILITY, ABILITY2, ACTOR, BYTE, COLUMNS, HP, ITEM, KIND, MAX_HP, MOVE, MOVE2, NUM, OTHER,
+                      REQUEST_FIELDS, SPECIES, STATUS, SUB, SUB2, Config, MoveNet)
 
 SLOTS = 14  # COLUMNS, with HP and MAX_HP as one slot
 
@@ -51,8 +42,6 @@ class HistoryConfig(Config):
     field_d: int = 64
     update_depth: int = 2
     max_lines: int = 64
-    max_updates: int = 128
-    raw_latest: bool = True
 
 
 def encoder(c: Config, depth: int) -> nn.TransformerEncoder:
@@ -96,7 +85,8 @@ class UpdateEncoder(nn.Module):
 
 
 class HistoryNet(MoveNet):
-    """LineEncoder -> UpdateEncoder -> HistoryEncoder (the trunk)."""
+    """LineEncoder -> UpdateEncoder, and `history_encoder`, the layers the
+    causal net's decision block runs."""
 
     def __init__(self, c: HistoryConfig = HistoryConfig()):
         super().__init__(c)
@@ -105,10 +95,8 @@ class HistoryNet(MoveNet):
         self.line_encoder = LineEncoder(c)
         self.line_pos = nn.Parameter(torch.randn(c.max_lines, d) * c.pos_std)
         self.update_encoder = UpdateEncoder(c)
-        self.update_pos = nn.Parameter(torch.randn(c.max_updates, d) * c.pos_std)
         self.request_kind = nn.Embedding(3, d)  # RequestData::Kind: move, forceSwitch, wait
-        self.raw_type = nn.Parameter(torch.randn(d) * c.pos_std)  # marks the latest update's lines
-        self.history_encoder = encoder(c, c.depth)  # the HistoryEncoder
+        self.history_encoder = encoder(c, c.depth)
 
     def embed_lines(self, t: torch.Tensor) -> torch.Tensor:
         """t [B, n, COLUMNS] int -> [B, n, d], one vector per log line."""
@@ -134,36 +122,10 @@ class HistoryNet(MoveNet):
         prefix = torch.cat([self.request_kind(request[:, :1].long()), self.embed_request(request)], 1)
         return self.update_encoder(prefix, lines + self.line_pos[:n], t[..., KIND] == 0)
 
-    def forward(self, summaries, count, request, mask, latest=None):
-        """summaries [B, U, d] (the last U updates, left-padded), count [B]
-        the real ones (the latest at index U - 1), request [B,
-        REQUEST_FIELDS], mask [B, CHOICES] bool, latest [B, n, COLUMNS] the
-        latest update's lines (right-padded; needed if raw_latest). Returns
-        (policy logits [B, CHOICES], masked; value logits [B, 3])."""
-        B, U = summaries.shape[:2]
-        dev = summaries.device
-        real = torch.arange(U, device=dev)[None] >= U - count[:, None]
-        h = summaries + self.update_pos[self.c.max_updates - U:]  # counted back from the latest
-        parts = [self.value_token.expand(B, 1, -1), self.embed_request(request), h]
-        pads = [torch.zeros(B, 1 + REQUEST_TOKENS, dtype=torch.bool, device=dev), ~real]
-        if self.c.raw_latest:
-            n = latest.shape[1]
-            parts.append(self.embed_lines(latest) + self.line_pos[:n] + self.raw_type)
-            pads.append(latest[..., KIND] == 0)
-        h = self.norm(self.history_encoder(torch.cat(parts, 1), src_key_padding_mask=torch.cat(pads, 1)))
-        value = self.value_head(h[:, 0])
-        req = h[:, 1:1 + REQUEST_TOKENS]
-        moves, mons = req[:, 1:1 + ACTIVE_MOVES], req[:, 1 + ACTIVE_MOVES:]
-        q = self.query(mons[:, 0])
-        k = self.key(torch.cat([moves, mons[:, 1:]], 1))
-        logits = torch.einsum("bd,bcd->bc", q, k) / self.c.d ** 0.5
-        return logits.masked_fill(~mask, float("-inf")), value
-
 
 def check(B=3, seed=0):
-    """Padding doesn't change the outputs: the same decisions with extra
-    padded lines and summaries. Returns the max abs difference, and the
-    params."""
+    """Padding doesn't change a summary: the same updates with extra padded
+    lines. Returns the max abs difference."""
     torch.manual_seed(seed)
     net = HistoryNet().eval()
 
@@ -184,16 +146,8 @@ def check(B=3, seed=0):
         worst = (a - b).abs().max().item()
         shared = net.summarize(loose, req, net.embed_lines(loose))
         worst = max(worst, (b - shared).abs().max().item())
-        count = torch.tensor([4, 1, 6])
-        summaries = torch.randn(B, 6, net.c.d)
-        mask = torch.ones(B, CHOICES, dtype=torch.bool)
-        l1, v1 = net(summaries, count, req, mask, tight)
-        wide = torch.cat([torch.randn(B, 4, net.c.d), summaries], 1)
-        l2, v2 = net(wide, count, req, mask, loose)
-        worst = max(worst, (l1 - l2).abs().max().item(), (v1 - v2).abs().max().item())
-    return worst, sum(p.numel() for p in net.parameters())
+    return worst
 
 
 if __name__ == "__main__":
-    worst, params = check()
-    print(f"{params / 1e6:.2f}M params; padding changes the outputs by at most {worst:.2e}")
+    print(f"padding changes a summary by at most {check():.2e}")

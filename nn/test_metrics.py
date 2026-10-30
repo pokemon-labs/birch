@@ -55,7 +55,7 @@ def make_data():
         n[i], pick[i] = len(c), k
     return Data(tokens=np.zeros((0, 1), np.int16), offsets=np.zeros(N + 1, np.int64),
                 request=np.zeros((N, 1), np.int16), choices=choices, n=n, pick=pick, logp=logp,
-                value=np.zeros(N, np.float32), start=np.array([0, 2, 3, 5]), length=np.array([2, 1, 2, 1]),
+                value=np.zeros((N, 3), np.float32), start=np.array([0, 2, 3, 5]), length=np.array([2, 1, 2, 1]),
                 reward=np.array([-1, 1, 0, 0]), player=np.array([1, 0, 0, 1]))
 
 
@@ -74,7 +74,7 @@ def main():
     assert 0.03 < ece < 0.06
 
     d = make_data()
-    s = metrics.data_stats(d, np.zeros(len(d.n)), np.zeros(len(d.n)))
+    s = metrics.data_stats(d, np.zeros((len(d.n), 3)), np.zeros(len(d.n)))
     assert abs(s["entropy_norm"] - 1) < 1e-6, s["entropy_norm"]
     assert abs(s["entropy_norm_move"] - 1) < 1e-6 and abs(s["entropy_norm_switch_only"] - 1) < 1e-6
     assert s["switch_only_frac"] == 2 / 6
