@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Sets up a box for training and checks it (2026-10-23). Run from birch
-# (box/push.sh does): builds birch_env against $HOENN, installs what's
+# (box/push.sh does): builds the bindings against $HOENN, installs what's
 # missing, records the GPU, and runs the tests. Writes everything it prints
 # to runs/setup.log too.
 #
@@ -10,7 +10,7 @@
 #   CXX      the compiler (default: the newest of g++-15, g++-14, g++-13)
 #   HOENN    hoenn's checkout (default: ../hoenn)
 set -euo pipefail
-cd "$(dirname "$0")/../.."
+cd "$(dirname "$0")/.."
 mkdir -p runs
 exec > >(tee runs/setup.log) 2>&1
 
@@ -51,10 +51,12 @@ inc=$($PY -c "import sysconfig; print(sysconfig.get_paths()['include'])")
 $PY -c "import torch, numpy, sys; print('==', sys.version.split()[0], 'torch', torch.__version__,
        'numpy', numpy.__version__, 'cuda', torch.cuda.is_available())"
 
-echo "== building birch_env with $CXX"
+echo "== building birch_env and birch_client (the bot's) with $CXX"
 suffix=$($PY -c "import sysconfig; print(sysconfig.get_config_var('EXT_SUFFIX'))")
 $CXX -std=c++20 -O2 -fopenmp -shared -fPIC $($PY -m pybind11 --includes) \
   -I "$HOENN/src" -I src birch/_ext/birch_env.cpp -o "birch/_ext/birch_env$suffix"
+$CXX -std=c++20 -O2 -shared -fPIC $($PY -m pybind11 --includes) \
+  -I "$HOENN/src" -I src birch/_ext/birch_client.cpp -o "birch/_ext/birch_client$suffix"
 
 device=cpu
 if $PY -c "import torch, sys; sys.exit(not torch.cuda.is_available())"; then

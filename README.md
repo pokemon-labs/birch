@@ -49,7 +49,7 @@ g++-14 -std=c++20 -O2 -fopenmp -shared -fPIC $(python3 -m pybind11 --includes) \
 ~/oak/.venv/bin/python tests/py/test_causal.py ~/hoenn/teams/ou/sample-teams.txt
 ```
 
-`box/setup.sh` builds the env and runs the core Python tests (not `test_agents` or `test_compile`).
+`box/setup.sh` builds both bindings and runs the core Python tests (not `test_agents` or `test_compile`).
 `birch/_ext/birch_client.cpp` builds the same way, for the bot.
 
 ## Where to start reading

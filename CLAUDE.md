@@ -569,7 +569,9 @@ yet; each checker's header says what it checks):
   Not tried: DDP.
 
 First 4090 rental (from 2026-10-25; `runs/` goes to the HF repo
-`opencover/birch-runs` every 20 min via `box/hf_sync.sh`):
+`opencover/birch-runs` via `box/hf_sync.sh`, since 2026-10-28 only the
+checkpoints at multiples of 500 iterations, with their teams files and the
+run's logs; the laptop gets results from there, `hf download`, not by rsync):
 
 - Short runs A–C on the 50 sample teams reached ~0.9 against random in
   60–80 iterations.

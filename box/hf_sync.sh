@@ -16,7 +16,7 @@
 set -uo pipefail
 [ $# -ge 1 ] || { sed -n 2,15p "$0"; exit 2; }
 repo=$1
-cd "$(dirname "$0")/../.."
+cd "$(dirname "$0")/.."
 HF=${HF:-$(command -v hf || echo /venv/main/bin/hf)}
 pushed=runs/.hf_pushed
 touch "$pushed"

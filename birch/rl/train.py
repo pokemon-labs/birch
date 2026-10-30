@@ -34,7 +34,8 @@ advantage filter, one epoch, an EMA of the weights. The differences:
 Every Config field is a flag (`--gae_lambda 0.5`); a list takes several
 comma-separated values (`--anchors random,runs/a/ckpt100.pt`), so the
 team files can follow as positional arguments. The run directory gets
-config.json, log.jsonl (one line per iteration), ckpt{it}.pt and, with a
+config.json (the flags, and under "code" the birch and hoenn commits),
+log.jsonl (one line per iteration), ckpt{it}.pt and, with a
 pool, teams{it}.npz (Exp3's log-weights, p and q_avg, the draw counts, the names,
 and every ordered team pair's wins, ties, losses and capped ties so far from
 P1's side, as pair_a, pair_b, pair_wdlc; `birch/eval/pairs.py` prints them).
@@ -364,6 +365,30 @@ def latest_checkpoint(run):
     return os.path.join(run, f"ckpt{max(its)}.pt")
 
 
+def code_version():
+    """The birch and hoenn commits this process runs: each checkout's COMMIT
+    file (box/push.sh writes them; the box has no .git), else git, with
+    "-dirty" for uncommitted changes; None if neither says. hoenn is $HOENN,
+    else ~/hoenn."""
+    birch = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    hoenn = os.environ.get("HOENN", os.path.expanduser("~/hoenn"))
+    out = {}
+    for name, d in (("birch", birch), ("hoenn", hoenn)):
+        try:
+            with open(os.path.join(d, "COMMIT")) as f:
+                out[name] = f.read().strip()
+            continue
+        except OSError:
+            pass
+        try:
+            git = lambda *a: subprocess.run(["git", "-C", d, *a], capture_output=True, text=True,
+                                            check=True).stdout.strip()
+            out[name] = git("rev-parse", "HEAD") + ("-dirty" if git("status", "--porcelain") else "")
+        except (OSError, subprocess.CalledProcessError):
+            out[name] = None
+    return out
+
+
 def peak_gb(dev):
     """The device's peak allocation since the last call (CUDA only)."""
     if dev.type != "cuda":
@@ -441,7 +466,7 @@ def main(argv=None):
         print(f"resumed from {path} at iteration {learner.it}")
     name = f"config_resume{learner.it}.json" if ck is not None else "config.json"
     with open(os.path.join(cfg.run, name), "w") as f:
-        json.dump(dataclasses.asdict(cfg), f, indent=1)
+        json.dump({**dataclasses.asdict(cfg), "code": code_version()}, f, indent=1)
     # a fresh run keeps the seed; a resumed one mustn't replay the first games
     env_seed = cfg.seed if ck is None else int(np.random.SeedSequence([cfg.seed, learner.it]).generate_state(1)[0])
     env = env_factory(cfg.battles, env_seed)
