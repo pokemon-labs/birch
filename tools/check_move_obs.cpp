@@ -7,7 +7,7 @@
 #include <fstream>
 #include <sstream>
 int main(int argc, char** argv) {
-  using namespace birch; using hoenn::Move; using K = Knows;
+  using hoenn::Move; using K = Knows;
   int f = 0;
   MoveObs d;
   for (size_t i = 0; i < hoenn::MOVES; ++i)

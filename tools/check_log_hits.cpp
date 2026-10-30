@@ -53,11 +53,11 @@
 #include "model/stats_fine.hpp"
 #include "hits.hpp"
 
-using namespace hoenn;
+
 
 namespace {
 
-using namespace harness;
+
 
 // P1's view of an update: each |split|pN triplet becomes the exact line for
 // p1 and the public line for p2 (Showdown's extractChannelMessages). A split

@@ -46,8 +46,8 @@ struct PokemonSet {
 
 namespace validator_detail {
 
-using namespace hoenn;
-using namespace vdata;
+
+
 
 inline const SpeciesInfo& sp(int16_t i) { return SPECIES_TABLE[i]; }
 

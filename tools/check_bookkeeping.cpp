@@ -61,7 +61,7 @@
 #include "random_team.hpp"
 #include "view.hpp"
 
-using namespace hoenn;
+
 
 namespace {
 

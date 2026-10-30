@@ -529,7 +529,7 @@ constexpr void Bookkeeping::trick_item(hoenn::ID giver, hoenn::Item item) {
 
 
 constexpr void Bookkeeping::apply(const Obs& latest, const History& history) {
-  using namespace bookkeeping;
+
   using hoenn::Choice;
   using hoenn::Result;
   const Obs& m = latest;

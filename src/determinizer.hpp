@@ -73,7 +73,7 @@ struct Match {
 // `teamsize` Pokémon.
 constexpr Match match(std::span<const hoenn::helpers::Pokemon> team, const std::array<KnownSet, 6>& seen,
                       uint8_t teamsize) {
-  using namespace determinizer;
+
   const size_t n = team.size() < 6 ? team.size() : 6;
   std::array<uint8_t, 6> fit{};
   uint8_t revealed = 0;

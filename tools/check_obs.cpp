@@ -3,7 +3,7 @@
 #include "model/item_obs.hpp"
 #include <cstdio>
 int main() {
-  using namespace birch; using hoenn::Species; using A = hoenn::Ability; using I = hoenn::Item;
+  using hoenn::Species; using A = hoenn::Ability; using I = hoenn::Item;
   const auto N = Assumptions::None, C = Assumptions::Competitive;
   int f = 0;
   AbilityObs h(Species::Houndoom, Format::OU, C);

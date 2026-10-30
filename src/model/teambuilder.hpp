@@ -135,7 +135,7 @@ constexpr bool move_not_useless(hoenn::Move move, hoenn::Species species,
                                 hoenn::Ability ability = hoenn::Ability::None) {
   using hoenn::Ability;
   using hoenn::Type;
-  using namespace detail;
+
   const auto& sp = hoenn::get(species);
   const auto& m = movepool;
 

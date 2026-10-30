@@ -1,6 +1,6 @@
 # now
 
-Use remaining box time to run test with crappy search vs raw
+~~Use remaining box time to run test with crappy search vs raw~~
 
 Teambuilding in OU is probably paused for the time being. I think I would rather do it in Smogon 1v1 first 
 
@@ -10,13 +10,13 @@ Sort nn/ out, group arch specific modules into folders and keep common stuff in 
 
 Move nn/ tests into main tests dir. Rename tools/ to tests/ ?
 
-Remove D network infra?
+~~Remove D network infra?~~
 
-Needs cmake build system
+~~Needs cmake build system~~
 
 use latest hoenn commit not pinned for tests that pull
 
-No 'using namespace'. First add hoenn:: back to everything then later user will review if its excessive
+~~No 'using namespace'. First add hoenn:: back to everything then later user will review if its excessive~~
 
 Update CI with new tests
 

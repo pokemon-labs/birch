@@ -41,8 +41,8 @@
 #include "model/stats_fine.hpp"
 #include "showdown.hpp"
 
-using namespace hoenn;
-using namespace hoenn::harness;
+
+
 using birch::FineStats;
 using birch::StatId;
 using birch::StatKey;

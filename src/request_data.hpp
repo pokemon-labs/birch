@@ -43,7 +43,7 @@
 
 namespace birch {
 
-using namespace hoenn;
+
 
 struct RequestData {
   enum Kind : uint8_t { Move_, Switch, Wait };

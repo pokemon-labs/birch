@@ -164,7 +164,7 @@ py::dict observe(const SelfPlay& env) {
 }
 
 py::dict game_data() {
-  using namespace hoenn;
+
   auto move_bp = array<int16_t>({py::ssize_t(MOVES)});
   auto move_type = array<int16_t>({py::ssize_t(MOVES)});
   auto move_accuracy = array<int16_t>({py::ssize_t(MOVES)});

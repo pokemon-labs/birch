@@ -35,7 +35,7 @@
 #include "random_team.hpp"
 #include "view.hpp"
 
-using namespace hoenn;
+
 using birch::BattleData;
 using birch::Client;
 using birch::RequestData;

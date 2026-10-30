@@ -50,7 +50,7 @@
 
 namespace birch {
 
-using namespace hoenn;
+
 
 namespace detail {
 
@@ -377,7 +377,7 @@ class Client {
   }
 
   RequestData read(const json::Value& v) {
-    using namespace detail;
+
     RequestData r{};
     if (v["rqid"].type == json::Value::Number) r.rqid = integer(v, "rqid");
     r.update = flag(v, "update");

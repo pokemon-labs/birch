@@ -335,7 +335,7 @@ struct FineStats {
   void as_attacker(const hoenn::Battle& battle, hoenn::Player attacker, hoenn::Move move, bool crit,
                    uint16_t damage, bool capped = false, bool item_known = false, uint8_t roll_min = 0,
                    uint8_t roll_max = 15, bool ability_known = false) {
-    using namespace hoenn;
+
     if (!table_power(move)) return;
     Hit hit = Hit::of(move);
     hit.crit = crit;
@@ -429,7 +429,7 @@ struct FineStats {
   void as_defender(const hoenn::Battle& battle, hoenn::Player attacker, hoenn::Move move, bool crit,
                    uint8_t percent_before, uint8_t percent_after, bool item_known = false,
                    uint8_t roll_min = 0, uint8_t roll_max = 15, bool ability_known = false) {
-    using namespace hoenn;
+
     if (!table_power(move)) {
       forget_hp();
       return;

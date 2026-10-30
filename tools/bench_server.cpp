@@ -40,7 +40,7 @@
 #include "helpers.hpp"
 #include "random_team.hpp"
 
-using namespace hoenn;
+
 using birch::BattleData;
 using birch::Token;
 using Clock = std::chrono::steady_clock;

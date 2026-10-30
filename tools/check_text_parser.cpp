@@ -39,7 +39,7 @@
 #include "text_parser.hpp"
 #include "view.hpp"
 
-using namespace hoenn;
+
 using protocol::ArgType;
 
 namespace {

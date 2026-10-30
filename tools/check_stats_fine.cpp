@@ -12,7 +12,7 @@
 #include <random>
 #include <vector>
 
-using namespace birch;
+
 using hoenn::Nature;
 using hoenn::Species;
 

@@ -55,7 +55,7 @@
 #include "model/item_obs.hpp"
 #include "model/move_obs.hpp"
 
-using namespace hoenn;
+
 
 namespace {
 

@@ -10,7 +10,7 @@
 #include <sstream>
 #include <string>
 
-using namespace birch;
+
 
 int main(int argc, char** argv) {
   if (argc < 2) {

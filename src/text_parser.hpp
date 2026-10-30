@@ -68,7 +68,7 @@
 
 namespace birch {
 
-using namespace hoenn;
+
 using protocol::ArgType;
 
 struct ParseError : std::runtime_error {

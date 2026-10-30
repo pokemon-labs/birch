@@ -26,7 +26,7 @@
 
 namespace birch {
 
-using namespace hoenn;
+
 
 enum Column : uint8_t {
   KIND,     // ArgType

@@ -55,7 +55,7 @@
 
 namespace birch {
 
-using namespace hoenn;
+
 
 // Every team in `files`, pooled, as every hoenn tool takes them (hoenn's
 // docs/TESTING.md, "Team input"); `errors` counts the teams that don't parse,

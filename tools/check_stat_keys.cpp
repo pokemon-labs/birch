@@ -24,8 +24,8 @@
 #include "mechanics.hpp"
 #include "helpers.hpp"
 
-using namespace birch;
-using namespace hoenn;
+
+
 
 namespace {
 

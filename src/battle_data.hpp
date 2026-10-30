@@ -35,7 +35,7 @@
 
 namespace birch {
 
-using namespace hoenn;
+
 
 using Logged = Options<protocol::FixedLog, NullChance, NullCalc>;
 

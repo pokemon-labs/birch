@@ -10,7 +10,7 @@
 
 namespace birch::vdata {
 
-using namespace hoenn;
+
 
 // Egg groups, as bits: Amorphous, Bug, Ditto, Dragon, Fairy, Field, Flying, Grass, Human-Like, Mineral, Monster, Undiscovered, Water 1, Water 2, Water 3.
 inline constexpr uint16_t EGG_UNDISCOVERED = 2048;
