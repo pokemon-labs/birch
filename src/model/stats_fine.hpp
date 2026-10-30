@@ -21,11 +21,11 @@
 #include <utility>
 #include <vector>
 
+#include "assumptions.hpp"
 #include "damage.hpp"
 #include "data.hpp"
+#include "formats.hpp"
 #include "model/ability_obs.hpp"
-#include "model/assumptions.hpp"
-#include "model/formats.hpp"
 #include "model/item_obs.hpp"
 
 namespace birch {

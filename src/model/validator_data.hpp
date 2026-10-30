@@ -6,7 +6,7 @@
 #include <cstdint>
 
 #include "data.hpp"
-#include "model/formats.hpp"
+#include "formats.hpp"
 
 namespace birch::vdata {
 

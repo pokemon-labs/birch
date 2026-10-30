@@ -9,9 +9,9 @@
 #include <array>
 #include <cstddef>
 
+#include "assumptions.hpp"
 #include "data.hpp"
-#include "model/assumptions.hpp"
-#include "model/formats.hpp"
+#include "formats.hpp"
 
 namespace birch {
 

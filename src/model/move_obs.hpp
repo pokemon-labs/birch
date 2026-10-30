@@ -12,9 +12,9 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "assumptions.hpp"
 #include "data.hpp"
-#include "model/assumptions.hpp"
-#include "model/formats.hpp"
+#include "formats.hpp"
 #include "model/learnsets.hpp"
 
 namespace birch {

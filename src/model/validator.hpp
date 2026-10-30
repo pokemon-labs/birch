@@ -21,7 +21,7 @@
 #include <vector>
 
 #include "data.hpp"
-#include "model/formats.hpp"
+#include "formats.hpp"
 #include "model/validator_data.hpp"
 
 namespace birch {
