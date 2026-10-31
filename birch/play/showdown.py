@@ -10,6 +10,22 @@ ends; box restart loops stop on that exit.
         --login login.txt [--games-dir games]
 
 `--teams` has a line per team, its name, a tab, and the packed team.
+
+Pacing and the ladder (2026-10-31, the user's ask, first for the account
+"glegle merchant"; each off by default): each request is answered a random
+`--delay MIN,MAX` seconds after it arrives (at least SETTLE after the
+room's last message), or `--play-faster-wait` seconds when the last
+decision's P(win) was under `--play-faster-threshold` (the request's own
+isn't known until it's answered); a battle room is left `--leave-after`
+seconds after its game ends; the battle timer is turned on when
+`--idle-timer` seconds pass after one of our choices with no new request
+(the foe stalling), unless the room said it's on; with `--ladder`, it
+queues for the gen3ou ladder with a random pool team, one game at a time,
+`--ladder-delays` minutes after each game ends (the list in turn,
+repeating), and on login. glegle merchant's settings:
+
+    python -m birch.play.showdown --ckpt CKPT --teams pool.tsv --login login_glegle.txt --ladder \
+        --delay 2,5 --leave-after 5 --idle-timer 20 --play-faster-threshold 0.1 --avatar jasmine-gen2
 `--login` is a file of two lines, the name and the password. `--server
 arena` plays on pkmn.bot instead (https://pkmn.bot/llms.txt): logged in as
 ARENA_BOT_NAME with the token ARENA_BOT_TOKEN from the environment, a random
@@ -95,6 +111,7 @@ import argparse
 import asyncio
 import json
 import os
+import random
 import re
 import time
 import traceback
@@ -119,7 +136,7 @@ FORMAT = "gen3ou"
 SETTLE = 0.5  # seconds a request waits for more of the room's messages
 RECONNECT = 30  # seconds before reconnecting
 TIMER_MARGIN = 10  # seconds before the timer's limit that the fallback goes
-QUIT_AFTER = 2  # seconds after the last game ends before the connection closes (--games)
+QUIT_AFTER = 2  # seconds after the last game ends (and --leave-after) before the connection closes (--games)
 TICK = 15  # seconds between checks whether the schedule's next challenge is due
 CHALLENGE_RETRY = 60  # seconds after a challenge before another goes
 MODES = ("auto", "propose", "manual")
@@ -243,6 +260,10 @@ class Battle:
         self.actor = make_actor(bot.policy, 1, "cpu", amp=False)
         self.game = bot.games
         self.request = None  # the latest request's JSON, not yet answered
+        self.due = 0.0  # when it's answered (monotonic), --delay after it came
+        self.last_p_win = None  # the last net decision's P(win), for the next request's delay
+        self.idle = None  # the --idle-timer handle after our choice
+        self.timer_on = False  # the room said the battle timer is on
         self.timer = None
         self.broken = False
         self.decisions = 0
@@ -271,7 +292,9 @@ class Battle:
         lines = text.split("\n")
         for line in lines:
             if line.startswith("|request|"):
+                self.stop_idle()
                 self.request = line[len("|request|"):]
+                self.due = time.monotonic() + random.uniform(*self.delay())
                 continue
             if line:
                 self.recent.append(line)
@@ -291,6 +314,10 @@ class Battle:
             elif tag == "inactive":
                 what = "|".join(p[2:])
                 self.bot.emit("inactive", room=self.room, text=what)
+                if re.search(r"timer is (now )?ON", what, re.I):
+                    self.timer_on = True
+                elif re.search(r"timer is (now )?OFF", what, re.I):
+                    self.timer_on = False
                 m = re.match(r"Time left: (\d+) sec this turn", what)
                 if m:
                     self.time_left = (int(m.group(1)), time.monotonic())
@@ -307,18 +334,47 @@ class Battle:
         if self.request is not None:
             if self.timer:
                 self.timer.cancel()
-            self.timer = asyncio.get_running_loop().call_later(SETTLE, self.decide)
+            wait = max(self.due - time.monotonic(), SETTLE)
+            self.timer = asyncio.get_running_loop().call_later(wait, self.decide)
         for line in lines:
             if line.startswith("|win|") or line == "|tie" or line.startswith("|tie|"):
                 won = line.startswith("|win|") and to_id(line[5:]) == to_id(self.bot.args.name)
                 result = "win" if won else "tie" if line.startswith("|tie") else "loss"
                 self.say_chat()
+                self.stop_idle()
                 say(self.room, "ended:", result, f"after {self.decisions} decisions")
                 self.out.write(json.dumps({"result": result}) + "\n")
                 self.out.flush()
                 self.drop()
                 self.bot.emit("end", room=self.room, result=result)
                 self.bot.ended(self.room)
+
+    def delay(self):
+        """The next answer's delay range: --play-faster-wait once the last
+        decision's P(win) is under --play-faster-threshold, else --delay."""
+        a = self.bot.args
+        if self.last_p_win is not None and self.last_p_win < a.play_faster_threshold:
+            return a.play_faster_wait
+        return a.delay
+
+    def send_choice(self, cmd):
+        """Sends a choice and arms the idle timer: no new request within
+        --idle-timer seconds (0: off) turns the battle timer on."""
+        self.bot.send(self.room, cmd)
+        self.stop_idle()
+        if self.bot.args.idle_timer > 0:
+            self.idle = asyncio.get_running_loop().call_later(self.bot.args.idle_timer, self.idle_timer)
+
+    def stop_idle(self):
+        if self.idle:
+            self.idle.cancel()
+            self.idle = None
+
+    def idle_timer(self):
+        self.idle = None
+        if not self.timer_on and self.room in self.bot.battles:
+            say(self.room, f"no request {self.bot.args.idle_timer:g} s after our choice: timer on")
+            self.bot.send(self.room, "/timer on")
 
     def say_chat(self):
         if self.chat is not None:
@@ -346,7 +402,7 @@ class Battle:
                 if not self.client.request(text):
                     return  # a wait
                 if self.client.n == 1:  # answered without the net, as in training
-                    self.bot.send(self.room, self.client.choice(0))
+                    self.send_choice(self.client.choice(0))
                     return
                 d = self.client.take()
                 obs = dict(d, battle=np.zeros(1, np.uint32), game=np.array([self.game], np.uint32),
@@ -361,9 +417,10 @@ class Battle:
                     pick, used = int(picks[0]), used_probs(lp)
                 else:
                     pick, used = repick(lp, self.bot.rng, t, min_prob=floor)
+                self.last_p_win = p_win(value[0])
                 self.propose(dict(rqid=rqid, cmds=cmds, labels=[label(req, c) for c in cmds], logp=lp,
                                   used=used.tolist(), revealed=[self.client.revealed(k) for k in range(n)],
-                                  pick=pick, p_win=round(p_win(value[0]), 4),
+                                  pick=pick, p_win=round(self.last_p_win, 4),
                                   tokens=int(d["offsets"][1]), request=req))
                 return
             except Exception as e:  # noqa: BLE001
@@ -448,7 +505,7 @@ class Battle:
         self.out.flush()
         if "log" not in p:  # never offered: its lines are still in `recent`
             self.take_recent()
-        self.bot.send(self.room, cmd)
+        self.send_choice(cmd)
         if self.bot.args.chat != "off" and p["logp"] is not None and p["labels"]:
             self.chat = chat_line(self.turn, p, i, redact=self.bot.args.chat == "redacted",
                                   top=self.bot.args.chat_top)
@@ -491,6 +548,10 @@ class Bot:
         self.challenge_to = None  # the server's: our pending challenge, if any
         self.arena = args.server == "arena"
         self.arena_team = "?"  # the pool team last sent with /utm (arena)
+        self.searching = False  # a ladder search is open (|updatesearch|)
+        self.ladder_team = "?"  # the pool team the last search went with
+        self.ladder_i = 0  # the next requeue's place in --ladder-delays
+        self.requeue = None  # the pending requeue's handle
 
     def game_index(self, game):
         for i, row in enumerate(self.schedule):
@@ -592,6 +653,22 @@ class Bot:
             self.emit("challenge", user=user, format=fmt, action="rejected")
             self.send("", f"/reject {user}")
 
+    def queue(self):
+        """Queues for the ladder with a random pool team, unless a search
+        is open, a battle is running or it's not logged in."""
+        self.requeue = None
+        if not self.args.ladder or not self.named or self.searching or self.battles or not self.room_for_more():
+            return
+        self.ladder_team, packed = self.pool[self.rng.integers(len(self.pool))]
+        say("ladder: searching", FORMAT, "with", self.ladder_team)
+        self.send("", f"/utm {packed}")
+        self.send("", f"/search {FORMAT}")
+
+    def queue_later(self, seconds):
+        if self.requeue:
+            self.requeue.cancel()
+        self.requeue = asyncio.get_running_loop().call_later(seconds, self.queue)
+
     def ended(self, room):
         b = self.battles.pop(room, None)
         self.games += 1
@@ -607,8 +684,17 @@ class Bot:
                 self.send_team()
             self.limit_reached()
             return
-        self.send("", f"/leave {room}")
+        if self.args.leave_after > 0:
+            asyncio.get_running_loop().call_later(self.args.leave_after, self.send, "", f"/leave {room}")
+        else:
+            self.send("", f"/leave {room}")
         self.limit_reached()
+        if self.args.ladder and self.room_for_more():
+            delays = self.args.ladder_delays
+            minutes = delays[self.ladder_i % len(delays)]
+            self.ladder_i += 1
+            say(f"ladder: next search in {minutes:g} min")
+            self.queue_later(minutes * 60)
 
     def global_message(self, line):
         p = line.split("|")
@@ -636,6 +722,11 @@ class Bot:
             # the avatar once per login (|updateuser|NAME|NAMED|AVATAR|SETTINGS)
             if self.named and not was and self.args.avatar and (len(p) < 5 or p[4] != self.args.avatar):
                 self.send("", f"/avatar {self.args.avatar}")
+            if self.named and not was and self.args.ladder:
+                self.queue_later(2)
+        elif tag == "updatesearch":
+            data = json.loads(p[2]) if len(p) > 2 and p[2] else {}
+            self.searching = bool(data.get("searching"))
         elif tag == "updatechallenges":
             data = json.loads(p[2])
             self.challenge_to = data.get("challengeTo")
@@ -645,6 +736,9 @@ class Bot:
             say("popup:", "|".join(p[2:])[:300])
             if "already challenging" in line:
                 self.challenge_to = True  # one of ours is still pending
+            # a refused search (a rejected team, a blocked address): try again in a minute
+            if self.args.ladder and not self.searching and not self.battles and self.requeue is None:
+                self.queue_later(60)
         elif tag == "pm":
             say("pm:", "|".join(p[2:])[:300])
             # our own challenge, as the server reports it: "|pm| US|THEM|/challenge FORMAT|...",
@@ -664,6 +758,9 @@ class Bot:
             title = next((l[len("|title|"):] for l in body.split("\n") if l.startswith("|title|")), "")
             foes = [u for u in (to_id(x) for x in title.split(" vs. ")) if u != to_id(self.args.name)]
             team = self.team_for.pop(foes[0], "?") if foes else "?"
+            if team == "?" and self.args.ladder:
+                team = self.ladder_team
+                self.searching = False
             if self.arena:
                 team = self.arena_team
             say("battle", room, title, "| team:", team)
@@ -765,6 +862,8 @@ class Bot:
                 self.games_left = None
             elif c.get("n") is not None:
                 self.games_left = max(0, int(c["n"]))
+                if not self.room_for_more() and self.searching:
+                    self.send("", "/cancelsearch")
                 self.limit_reached()
             return dict(played=self.games, left=self.games_left)
         if cmd == "schedule":
@@ -789,7 +888,7 @@ class Bot:
             say(f"games: {self.games} played, none left; quitting")
             self.done = True
             # after the room's /leave (and the arena's last messages) go out
-            asyncio.get_running_loop().call_later(QUIT_AFTER, lambda: asyncio.ensure_future(self.ws.close()))
+            asyncio.get_running_loop().call_later(QUIT_AFTER + self.args.leave_after, lambda: asyncio.ensure_future(self.ws.close()))
 
     async def serve(self, reader, writer):
         try:
@@ -864,6 +963,20 @@ def main():
     ap.add_argument("--server", default="showdown", choices=["showdown", "arena"],
                     help="arena: pkmn.bot, as ARENA_BOT_NAME with the token ARENA_BOT_TOKEN")
     ap.add_argument("--avatar", default="birch-gen3", help="the avatar set on login (empty: leave it)")
+    ap.add_argument("--ladder", action="store_true",
+                    help="queue for the gen3ou ladder, one game at a time, --ladder-delays minutes apart")
+    ap.add_argument("--ladder-delays", type=lambda v: [float(x) for x in v.split(",")], default=[0.1],
+                    help="minutes before each requeue after a game, comma-separated, used in turn and repeating "
+                         "(e.g. 0.5,0.5,5,0.5,10,0.5,5)")
+    ap.add_argument("--delay", type=lambda v: tuple(float(x) for x in v.split(",")), default=(0.0, 0.0),
+                    help="seconds, MIN,MAX uniform, from a request's arrival to its answer (at least SETTLE)")
+    ap.add_argument("--leave-after", type=float, default=0.0, help="seconds after a game ends before its room is left")
+    ap.add_argument("--idle-timer", type=float, default=0.0,
+                    help="seconds after our choice with no new request before /timer on (0: off)")
+    ap.add_argument("--play-faster-threshold", type=float, default=0.0,
+                    help="answer within --play-faster-wait once the last decision's P(win) is under this (0: off)")
+    ap.add_argument("--play-faster-wait", type=lambda v: tuple(float(x) for x in v.split(",")), default=(1.0, 2.0),
+                    help="seconds, MIN,MAX uniform, before each answer while P(win) is under the threshold")
     ap.add_argument("--games", type=int, default=0,
                     help="play this many games, then exit 0 once no battle is open (0: no limit); "
                          "the control command `games` changes it")
