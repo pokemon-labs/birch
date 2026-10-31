@@ -337,9 +337,14 @@ class Battle:
             wait = max(self.due - time.monotonic(), SETTLE)
             self.timer = asyncio.get_running_loop().call_later(wait, self.decide)
         for line in lines:
-            if line.startswith("|win|") or line == "|tie" or line.startswith("|tie|"):
+            # |deinit| with no |win| or |tie| first: the room closed under us (a foe who
+            # left before the timer was on, then |expire|; 2026-10-31), so the battle is over
+            deinit = line == "|deinit" or line.startswith("|deinit|")
+            if line.startswith("|win|") or line == "|tie" or line.startswith("|tie|") or deinit:
                 won = line.startswith("|win|") and to_id(line[5:]) == to_id(self.bot.args.name)
-                result = "win" if won else "tie" if line.startswith("|tie") else "loss"
+                result = "expired" if deinit else "win" if won else "tie" if line.startswith("|tie") else "loss"
+                if self.timer:
+                    self.timer.cancel()
                 self.say_chat()
                 self.stop_idle()
                 say(self.room, "ended:", result, f"after {self.decisions} decisions")
@@ -348,6 +353,7 @@ class Battle:
                 self.drop()
                 self.bot.emit("end", room=self.room, result=result)
                 self.bot.ended(self.room)
+                break
 
     def delay(self):
         """The next answer's delay range: --play-faster-wait once the last
