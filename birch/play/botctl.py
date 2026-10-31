@@ -13,6 +13,7 @@ when it says ok false.
     python -m birch.play.botctl pm USER TEXT...
     python -m birch.play.botctl accept USER | reject USER | forfeit ROOM | timer ROOM on|off
     python -m birch.play.botctl schedule [--game N] [--pause | --resume]
+    python -m birch.play.botctl games [N | off]       # N more games, then quit; no N: the counts
 
 `events` prints one JSON line per event (decisions still pending first),
 filtered by room and type, and exits after `--count` of them (0: never), so
@@ -93,6 +94,7 @@ def main():
     t = sub.add_parser("timer")
     t.add_argument("room")
     t.add_argument("on", choices=["on", "off"])
+    sub.add_parser("games").add_argument("n", nargs="?", help="games still to play (0: quit when idle; off: no limit)")
     sc = sub.add_parser("schedule")
     sc.add_argument("--game", help="the next game's number")
     sc.add_argument("--pause", action="store_true")
@@ -130,6 +132,9 @@ def main():
         c["room"] = args.room
     elif args.cmd == "timer":
         c.update(room=args.room, on=args.on == "on")
+    elif args.cmd == "games":
+        if args.n is not None:
+            c["n"] = "off" if args.n == "off" else int(args.n)
     elif args.cmd == "schedule":
         if args.pause and args.resume:
             ap.error("--pause or --resume")

@@ -2,7 +2,9 @@
 ask): logs in, accepts every gen3ou challenge (or one user's, with
 `--accept-from`) with a team drawn at random from a pool, rejects other
 formats, and plays each battle; several at once. With `--schedule` it
-challenges one user instead (below).
+challenges one user instead (below). With `--games N` (2026-10-31, the
+user's ask) it stops taking battles after N and exits 0 once the last
+ends; box restart loops stop on that exit.
 
     python -m birch.play.showdown --ckpt runs/cs2b/ckpt2900.pt --teams pool.tsv \
         --login login.txt [--games-dir games]
@@ -72,7 +74,8 @@ pending first); any other command gets one reply, {"ok": ...}.
   any line to the room (a /choose commits the pending decision); `mode`
   {room or none for the default, mode}; `say` {room, text}; `pm` {user,
   text}; `accept` / `reject` {user}; `forfeit` {room}; `timer` {room, on};
-  `state`; `schedule` {game, paused}. `say` and `pm` refuse text starting with / or ! (use `raw`).
+  `state`; `schedule` {game, paused}; `games` {n}: n more games from now (0:
+  quit once no battle is open; "off": no limit; none: just the counts). `say` and `pm` refuse text starting with / or ! (use `raw`).
 
 A decision line in ROOM.jsonl records its `source`, so games steered by a
 harness aren't read as the policy's. Training doesn't read these logs.
@@ -116,6 +119,7 @@ FORMAT = "gen3ou"
 SETTLE = 0.5  # seconds a request waits for more of the room's messages
 RECONNECT = 30  # seconds before reconnecting
 TIMER_MARGIN = 10  # seconds before the timer's limit that the fallback goes
+QUIT_AFTER = 2  # seconds after the last game ends before the connection closes (--games)
 TICK = 15  # seconds between checks whether the schedule's next challenge is due
 CHALLENGE_RETRY = 60  # seconds after a challenge before another goes
 MODES = ("auto", "propose", "manual")
@@ -470,6 +474,8 @@ class Bot:
         self.battles = {}
         self.team_for = {}  # challenger's ID -> the team name we accepted with
         self.games = 0
+        self.games_left = args.games or None  # games still to play (None: no limit); see quit_if_done
+        self.done = False  # the last game is over: the connection closes and main() returns
         self.ws = None
         self.mode = args.mode  # for new battles
         self.listeners = set()  # control connections that asked for events
@@ -507,7 +513,8 @@ class Bot:
 
     def tick(self):
         """Sends the schedule's next challenge when it's due."""
-        if not self.schedule or not self.named or self.sched_paused or self.sched_i >= len(self.schedule):
+        if (not self.schedule or not self.named or self.sched_paused or self.sched_i >= len(self.schedule)
+                or not self.room_for_more()):
             return
         opp = to_id(self.args.challenge)
         if self.challenge_to or any(b.foe == opp for b in self.battles.values()):
@@ -571,6 +578,10 @@ class Bot:
             self.emit("challenge", user=user, format=fmt, action="rejected")
             self.send("", f"/reject {user}")  # we challenge them, with the schedule's team
             return
+        if not self.room_for_more():
+            self.emit("challenge", user=user, format=fmt, action="rejected")
+            self.send("", f"/reject {user}")  # --games / `games` reached
+            return
         if self.args.accept_from and to_id(user) != to_id(self.args.accept_from):
             self.emit("challenge", user=user, format=fmt, action="ignored")
             return
@@ -584,15 +595,20 @@ class Bot:
     def ended(self, room):
         b = self.battles.pop(room, None)
         self.games += 1
+        if self.games_left is not None:
+            self.games_left = max(0, self.games_left - 1)
         if b is not None and b.sched is not None:
             self.sched_i = max(self.sched_i, b.sched + 1)
             self.sched_save()
             say("schedule: game", self.schedule[b.sched][0], "over; next", self.sched_state()["next"])
             asyncio.get_running_loop().call_later(3, self.tick)
         if self.arena:
-            self.send_team()
+            if self.room_for_more():
+                self.send_team()
+            self.limit_reached()
             return
         self.send("", f"/leave {room}")
+        self.limit_reached()
 
     def global_message(self, line):
         p = line.split("|")
@@ -680,7 +696,7 @@ class Bot:
         """One command from the control port; returns the reply's fields."""
         cmd = c.get("cmd")
         if cmd == "state":
-            return dict(mode=self.mode, battles={
+            return dict(mode=self.mode, played=self.games, left=self.games_left, battles={
                 r: dict(title=b.title, turn=b.turn, mode=b.mode, decisions=b.decisions,
                         pending=b.event() if b.pending else None) for r, b in self.battles.items()})
         if cmd == "mode":
@@ -744,6 +760,13 @@ class Bot:
             self.battle(c)
             self.send(c["room"], "/timer on" if c.get("on", True) else "/timer off")
             return {}
+        if cmd == "games":
+            if c.get("n") == "off":
+                self.games_left = None
+            elif c.get("n") is not None:
+                self.games_left = max(0, int(c["n"]))
+                self.limit_reached()
+            return dict(played=self.games, left=self.games_left)
         if cmd == "schedule":
             if not self.schedule:
                 raise ValueError("no --schedule")
@@ -754,6 +777,19 @@ class Bot:
                 self.sched_paused = bool(c["paused"])
             return self.sched_state()
         raise ValueError(f"unknown cmd {cmd!r}")
+
+    def room_for_more(self):
+        """Whether another battle may start under --games / `games`."""
+        return self.games_left is None or self.games_left > len(self.battles)
+
+    def limit_reached(self):
+        """Called after the count changes: quits when it's spent and no
+        battle is open."""
+        if self.games_left == 0 and not self.battles and not self.done:
+            say(f"games: {self.games} played, none left; quitting")
+            self.done = True
+            # after the room's /leave (and the arena's last messages) go out
+            asyncio.get_running_loop().call_later(QUIT_AFTER, lambda: asyncio.ensure_future(self.ws.close()))
 
     async def serve(self, reader, writer):
         try:
@@ -828,6 +864,9 @@ def main():
     ap.add_argument("--server", default="showdown", choices=["showdown", "arena"],
                     help="arena: pkmn.bot, as ARENA_BOT_NAME with the token ARENA_BOT_TOKEN")
     ap.add_argument("--avatar", default="birch-gen3", help="the avatar set on login (empty: leave it)")
+    ap.add_argument("--games", type=int, default=0,
+                    help="play this many games, then exit 0 once no battle is open (0: no limit); "
+                         "the control command `games` changes it")
     ap.add_argument("--games-dir", default="games")
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--chat", default="off", choices=["off", "full", "redacted"],
@@ -855,10 +894,13 @@ def main():
         f"{len(bot.pool)} teams; accepting {FORMAT} challenges from {args.accept_from or 'anyone'}; mode {args.mode}"
         + (f"; schedule {args.schedule} against {args.challenge}, next game {bot.sched_state()['next']}"
            if bot.schedule else "")
-        + (f", control on 127.0.0.1:{args.control_port}" if args.control_port else ""))
+        + (f", control on 127.0.0.1:{args.control_port}" if args.control_port else "")
+        + (f"; stopping after {args.games} games" if args.games else ""))
     while True:  # reconnect; battles in progress are lost to the server's timer
         try:
             asyncio.run(bot.run())
+            if bot.done:
+                return
             say("disconnected")
         except Exception:  # noqa: BLE001
             say("connection failed:", traceback.format_exc())
