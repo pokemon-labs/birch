@@ -177,6 +177,27 @@ struct StatKey {
   friend constexpr auto operator<=>(const StatKey&, const StatKey&) = default;
 };
 
+// Every key the format allows for the species: the item and ability fields
+// under Assumptions::None, folded per stat. HP has only Neutral.
+inline std::set<StatKey> all_keys(hoenn::Species sp, Format format) {
+  const ItemObs items(sp, format, Assumptions::None);
+  const AbilityObs abilities(sp, format, Assumptions::None);
+  std::set<StatKey> keys;
+  for (const StatId s : STAT_IDS) {
+    for (uint8_t a = 0; a < hoenn::ABILITIES; ++a) {
+      if (!abilities[hoenn::Ability(a)]) continue;
+      for (uint8_t i = 0; i < hoenn::ITEMS; ++i) {
+        if (!items[hoenn::Item(i)]) continue;
+        for (const Effect e : {Effect::Minus, Effect::Neutral, Effect::Plus}) {
+          if (s == StatId::HP && e != Effect::Neutral) continue;
+          keys.insert({s, e, ability_class(s, hoenn::Ability(a)), item_class(s, hoenn::Item(i), sp)});
+        }
+      }
+    }
+  }
+  return keys;
+}
+
 // The fields of a Pokémon its stats depend on besides t.
 struct World {
   hoenn::Nature nature = hoenn::Nature::Hardy;
@@ -270,25 +291,10 @@ struct FineStats {
   FineStats(hoenn::Species sp, uint8_t lv) : species(sp), level(lv) {
     assert(sp != hoenn::Species::None && uint16_t(sp) < hoenn::SPECIES);
   }
-  // Every key the format allows, each with every t (CLAUDE.md, "Decided"):
-  // the item and ability fields under Assumptions::None, folded per stat.
+  // Every key the format allows, each with every t (CLAUDE.md, "Decided").
   // The evidence rules narrow the keys held here.
   FineStats(hoenn::Species sp, uint8_t lv, Format format) : FineStats(sp, lv) {
-    const ItemObs items(sp, format, Assumptions::None);
-    const AbilityObs abilities(sp, format, Assumptions::None);
-    for (const StatId s : STAT_IDS) {
-      for (uint8_t a = 0; a < hoenn::ABILITIES; ++a) {
-        if (!abilities[hoenn::Ability(a)]) continue;
-        for (uint8_t i = 0; i < hoenn::ITEMS; ++i) {
-          if (!items[hoenn::Item(i)]) continue;
-          for (const Effect e : {Effect::Minus, Effect::Neutral, Effect::Plus}) {
-            if (s == StatId::HP && e != Effect::Neutral) continue;
-            sets.try_emplace({s, e, ability_class(s, hoenn::Ability(a)), item_class(s, hoenn::Item(i), sp)},
-                             TSet::all());
-          }
-        }
-      }
-    }
+    for (const StatKey& k : all_keys(sp, format)) sets.emplace(k, TSet::all());
   }
 
   TSet set(const StatKey& k) const {

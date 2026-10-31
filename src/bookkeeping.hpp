@@ -151,6 +151,17 @@ struct Bookkeeping {
   constexpr void update(const std::vector<Obs>& latest, std::span<const std::vector<Obs>> history) {
     for (size_t i = 0; i < latest.size(); ++i) apply(latest[i], History{history, std::span(latest).first(i)});
   }
+  // The same, calling `before(message, history)` before each message is
+  // applied, so a rule can read the state the message acts on (a hit's
+  // attacker and defender before its damage line).
+  template <class F>
+  constexpr void update(const std::vector<Obs>& latest, std::span<const std::vector<Obs>> history, F&& before) {
+    for (size_t i = 0; i < latest.size(); ++i) {
+      const History h{history, std::span(latest).first(i)};
+      before(latest[i], h);
+      apply(latest[i], h);
+    }
+  }
 
 private:
   constexpr hoenn::Side& side(hoenn::ID id) { return battle.side(id.player()); }

@@ -142,8 +142,8 @@ rules and the restriction loop are shared. One type templated on it:
 `InfoPokemon<CoarseStats>` / `<FineStats>`, the `Info` prefix because
 "observation" means the agent's raw (log, request) input.
 
-- **Coarse**: stats as intervals over stat values. For engineered
-  features and Ataraxos rollouts.
+- **Coarse**: stats as intervals over stat values ("Coarse stats"). For
+  engineered features and Ataraxos rollouts.
 - **Fine**: stats as the exact feasible sets over t ("Stats and
   spreads"), with exact counting and weighted sampling of spreads. For
   sharp determinizations, IS-MCTS especially.
@@ -291,6 +291,91 @@ net's.
   IV tables) times a `BudgetWeight` (default `soft(λ)`, preferring 127
   points spent), uniform over spreads under it, with the same DP as
   `FineStats::count`.
+- **`dmg()`** (`model/damage_args.hpp`, the user's ask, 2026-10-30):
+  hoenn's `damage()` on only what it reads (`DamageArgs`), no `Battle`;
+  `check_damage_args`: 0 of 50.6M differ (3,000 games, seed 2).
+
+### Coarse stats (the user's design, 2026-10-30)
+
+- **`CoarseStats`** (`model/stats_coarse.hpp`): per `StatKey` (FineStats'
+  keys), bounds on computed stat values, never t: Atk, SpA and Spe as
+  value intervals, Def and SpD as intervals on max HP × the stat (what a
+  percent drop reads), each starting at no to full investment. Not exact,
+  no tightening. Spe's bounds are closed (a tie goes either way).
+  - The foe's hit on us (`as_attacker`): bisection on `dmg()`, the least
+    stat whose max roll reaches the damage, the greatest whose min roll
+    doesn't pass it. Capped (lower bound only) on a KO, Endure or Focus
+    Band (both shown), or False Swipe at 1 HP (silent).
+  - Our hit on it (`as_defender`): per max HP H, the defending stats that
+    fit the percent drop (bisection), then the smallest interval holding
+    H × those over every H. A KO only needs the damage to reach the HP it
+    had. No HP chain between hits, unlike FineStats.
+- **`CoarseTracker`** (`model/coarse_tracker.hpp`, draft): one per player,
+  a `CoarseStats` per foe Pokémon. `tracker.update(obs, history, bk)`
+  replaces `bk.update` (it calls Bookkeeping's per-message hook, so each
+  hit reads the state just before its damage line); `tracker.request(r,
+  bk)` after each request. `hit_args` builds the DamageArgs from
+  Bookkeeping, the request (our stats, base ability, item) and the foe's
+  key; the foe's current item or ability, when Bookkeeping shows it, is
+  used for every key. Hits are found by `model/log_hits.hpp`'s
+  `HitFinder` (check_log_hits' text parser on Obs).
+- **Skipped, no update from that hit** (sound, looser; the user's,
+  2026-10-30: fine for now, recorded):
+  - Every move `table_power` excludes (not found by a test: that list was
+    FineStats'). Hidden power or type, can't be done from the log: Hidden
+    Power, Return, Frustration, Present, Beat Up. Need the foe's exact HP:
+    Flail, Reversal, Eruption, Water Spout. Doable from Bookkeeping:
+    Weather Ball (the weather at its damage line, which the per-message
+    state has), Magnitude (its Activate comes first), Low Kick (the
+    target's species, Transform's included), Spit Up (stockpile),
+    SmellingSalt, Revenge, Pursuit on a switch, Triple Kick (the hit
+    index), Brick Break (screens broken first), Future Sight and Doom
+    Desire (the user's stats at use). Rollout and Fury Cutter need a streak
+    Bookkeeping doesn't track yet.
+  - Either active transformed (a transformed foe's Atk and SpA are ours;
+    whether the request's `stats` stay our own is unchecked).
+  - An ability Bookkeeping shows as `None` (Skill Swap or Transform moved
+    it unnamed).
+  - Gust, Twister, Earthquake, Magnitude, Surf, Whirlpool when the
+    defender's last action was Fly, Bounce, Dig or Dive's charge
+    (Bookkeeping doesn't track `Volatiles::kind`).
+  - Our hits held by Endure or Focus Band, and our False Swipe.
+- **Speed** (2026-10-30; the user's: ignore Quick Claw, skip Transform;
+  every place hoenn compares Speed is a site): `model/log_order.hpp`'s
+  `speed_orders` finds four orders in an update's Obs, each read with
+  Bookkeeping's state before its message, the foe's Speed computed by
+  hoenn's `speed()` in a scratch Battle per key (`speed_order`, bisection):
+  - Moves: both actives' first Move lines, neither `[from]`, equal table
+    priority, read at the update's start. Not when the second was Encored
+    before its line (Encore replaces the chosen move, whose priority set
+    the order).
+  - Replacements: both actives fainted and both switch in: the stored
+    Speeds. Not when either side switched in the update before (a
+    replacement that fainted to Spikes is re-asked and goes first).
+  - Residuals: the first per-Pokémon residual line against a later one of
+    the other side (battler_pass); Weather: sand or hail hurting both.
+    Read at the first residual line.
+  Our Speed takes both ways of a foe's unknown ability (Cloud Nine or Air
+  Lock against our Swift Swim or Chlorophyll). Not found: the start's and
+  a double replacement's switch-in effects, Focus Punch's charge lines,
+  Wish, future attacks, Perish, the lock and Disable residuals, White Herb,
+  Forecast, Damp, Uproar against Insomnia, and an order where one side
+  has no Move line (KOed first, `|cant|`, a confusion self-hit).
+- **Pinch abilities** (Overgrow, Blaze, Torrent, Swarm, at a third of max
+  HP or less): the foe's HP is a percent, so at 25-34% both are tried.
+- **`check_stats_coarse`**: both players track, teams/ou. After every
+  update each foe's true values lie in its true key's bounds: 0 failures
+  in 1,000 games, seed 1, 95,315 hits. Widths under the true key, as a
+  share of the start, at 1 / 3 / 6+ hits fed: Atk 58 / 26 / 11%, SpA 48 /
+  25 / 11%, HP × Def 61 / 29 / 24%, HP × SpD 53 / 28 / 22%. Within ~2
+  points of FineStats fed the same hits (Pokémon whose every hit had a
+  roll: a KO whose every roll is lethal draws none, so the harness has no
+  battle for FineStats). Spe (Quick Claw taken off every team): 0
+  failures in 10,000 games (seeds 1-16, 625 each); in the 1,000 above,
+  53,702 move orders, 836 replacement, 91,884 residual and 19,114 weather
+  fed; width under the true key at 1 / 3 / 6+ orders 88 / 80 / 67%, each
+  order a one-sided bound against our own Speed. 16 µs an update with
+  Bookkeeping (0.7 µs alone). `DUMP=game` prints a game's log and orders.
 
 ### Movesets (2026-10-21; only `MoveObs` approved)
 
@@ -524,11 +609,13 @@ Python (the user's).
 
 ## Status
 
-Built and checked, every checker at 0 failures (the tracker doesn't exist
-yet; each checker's header says what it checks):
+Built and checked, every checker at 0 failures (each checker's header
+says what it checks):
 
 - `model/`: `stats_fine.hpp` (`check_stats_fine`, `check_stat_keys`,
-  `check_as_attacker`, `check_as_defender`), `spread_sampler.hpp`
+  `check_as_attacker`, `check_as_defender`), `damage_args.hpp`
+  (`check_damage_args`), `stats_coarse.hpp` with `coarse_tracker.hpp` and
+  `log_hits.hpp` and `log_order.hpp` (`check_stats_coarse`), `spread_sampler.hpp`
   (`check_spread_sampler`), `validator.hpp` (`check_validator` against
   Node's validator, regenerated at hoenn's Showdown pin c0845f3), the
   observation fields and learnsets (`check_obs`, `check_move_obs`).
@@ -537,8 +624,8 @@ yet; each checker's header says what it checks):
   only Durations `disable` (23 in 20,000 games, seed 2) and
   `volatiles.infatuated` (2, one game, not looked at) differ. Interface:
   one `Bookkeeping` per stream, updated in place: per update, `obs =
-  split(bytes)`, `bk.update(obs, history)`, then `history.push_back(obs)`;
-  copy it to branch. Not tracked yet:
+  split(bytes)`, `bk.update(obs, history)` (or with a hook called before
+  each message), then `history.push_back(obs)`; copy it to branch. Not tracked yet:
   hoenn's `Side::truant_turn`, `attract_source`, which the public-state
   template will need. Since 2026-10-28 it also keeps the item held and the
   active's ability as the log names them, `knocked_off`, and `sets`: each
@@ -616,14 +703,12 @@ Next for training (open): the learner is still bound by the CPU issuing
 kernels; either fewer, bigger passes (free the actor's 7.2 GB of
 CUDA-graph pools for a larger microbatch) or learner CUDA graphs.
 
-Next for the model (the user's, 2026-10-22): feed `as_defender` into
-`rollout_spreads` and `ban_resolution`; then the tracker, public state
-included, with the public-state comparison and the divergence test as
-guides (rules for the divergences from the top; stats last). The old
-"Next" items still stand: known-fraction HP changes (Leftovers, Spikes,
-recoil, Seismic Toss, ...) fed into `as_defender`'s chain, (HP, Def, SpD)
-cells so physical and special hits share the carry, Speed from move
-order.
+Next for the model: the skipped moves above that Bookkeeping can give. Still standing from 2026-10-22: feed `as_defender`
+into `rollout_spreads` and `ban_resolution`; the full tracker, public
+state included, guided by the public-state comparison and the divergence
+test (stats last); known-fraction HP changes (Leftovers, Spikes, recoil,
+Seismic Toss, ...) into `as_defender`'s chain; (HP, Def, SpD) cells so
+physical and special hits share the carry.
 
 ## Open choices
 

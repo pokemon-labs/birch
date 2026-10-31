@@ -36,6 +36,8 @@ jobs:
       - run: build/check_client 2000 1
       - run: build/check_bookkeeping 2000 1
       - run: build/check_log_hits 2000 1
+      - run: build/check_damage_args 300 1
+      - run: build/check_stats_coarse 300 1
       - run: build/check_as_attacker 1000 1
       - run: build/check_as_defender 300 1
       - run: build/check_stat_keys 100000 1
