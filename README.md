@@ -29,6 +29,7 @@ tracker joining them. The design and the decisions behind it are in
 | `experiments/` | One-off C++ programs: `rollout_spreads`, `ban_resolution`, `check_divergence` |
 | `codegen/` | Node scripts that generate `src/model/learnsets.hpp` and `validator_data.hpp` from Showdown |
 | `box/` | Scripts for a rented GPU box |
+| `teams/` | Team pools (`teams/README.md`): `ladder/` for the Showdown bots, `selfplay/` the training corpus |
 | `docs/` | Notes on prior work (Ataraxos, Metamon), the training survey, old tracker notes |
 
 ## Building

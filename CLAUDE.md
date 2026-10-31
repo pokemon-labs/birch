@@ -5,7 +5,8 @@ built on hoenn, the header-only Gen III engine at `~/hoenn`; hoenn's `src/`
 is the include path (`#include "data.hpp"` is `~/hoenn/src/data.hpp`).
 Birch's code is under `src/` (C++ headers), `birch/` (Python,
 `python -m birch.rl.train`), `tests/cpp/`, `tests/py/`, `experiments/`,
-`codegen/` and `box/` (README's "Layout"). Any other path is hoenn's
+`codegen/` and `box/`, and team pools under `teams/ladder/` and
+`teams/selfplay/` (README's "Layout"). Any other path is hoenn's
 (`view.hpp`, `format.hpp`, `damage.hpp`, `teams/ou/`, `src/data/`,
 `docs/RL.md`, hoenn's own `CLAUDE.md`).
 
@@ -142,7 +143,7 @@ The GPU is the bound, so only the env is C++.
   Showdown's error and an `update` re-request.
 - **Teams**: pooled team files (none = random teams). Exp3 over the pool
   (`birch/rl/teams.py`), γ annealed, η = γ/K; `--team_eta 0` on the big
-  corpus. Pair records in `Pairs`.
+  corpus (`teams/selfplay/adv_ou_teams_showdown.txt`). Pair records in `Pairs`.
 - `max_turns` 300, a capped game a draw (`--at_cap draw|drop|bootstrap`).
 - **Net**: `cs` (default, `birch/nets/causal_net.py` + `causal_actor.py`,
   4.68M): line and update encoders, causal layers over a 32-window of
