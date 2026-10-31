@@ -19,6 +19,11 @@
 // queued to its shard at a later gather. `play` (2026-10-29) queues games
 // that bring their own two teams, outside the pool; their End reports the
 // caller's tag as both teams' index, with probability 0.
+// Each seat can have its own team distribution (`set_team_weights(w, role)`,
+// 2026-10-30, the exploiter run): role 0 draws P1's team and role 1 P2's,
+// or, with `set_alternate(true)`, the other way round in the odd battles, so
+// an agent that plays P1 in the even battles and P2 in the odd ones always
+// draws from role 0's.
 // With `max_turns`, a battle still going as turn max_turns + 1 starts ends
 // as a tie with `capped` set, as Showdown's turn limit is (turn 1000 played,
 // data.hpp's MAX_TURNS); the trainer's `at_cap` decides what it counts as
@@ -146,32 +151,40 @@ class SelfPlay {
   }
 
   // The distribution new games draw teams from, one weight per pool team
-  // (normalized here). Call between steps.
-  void set_team_weights(const std::vector<double>& w) {
+  // (normalized here): `role` 0 or 1's (see the top), -1 both. Call between
+  // steps.
+  void set_team_weights(const std::vector<double>& w, int role = -1) {
     if (w.size() != teams_.size()) throw std::invalid_argument("one weight per team");
+    if (role < -1 || role > 1) throw std::invalid_argument("role is -1, 0 or 1");
     double total = 0;
     for (double x : w) {
       if (!(x >= 0)) throw std::invalid_argument("weights must be nonnegative");
       total += x;
     }
     if (!teams_.empty() && !(total > 0)) throw std::invalid_argument("weights sum to 0");
-    prob_.resize(w.size());
-    cdf_.resize(w.size());
-    double acc = 0;
-    for (size_t i = 0; i < w.size(); i++) {
-      prob_[i] = w[i] / total;
-      acc += prob_[i];
-      cdf_[i] = acc;
+    for (int r = 0; r < 2; r++) {
+      if (role != -1 && role != r) continue;
+      prob_[r].resize(w.size());
+      cdf_[r].resize(w.size());
+      double acc = 0;
+      for (size_t i = 0; i < w.size(); i++) {
+        prob_[r][i] = w[i] / total;
+        acc += prob_[r][i];
+        cdf_[r][i] = acc;
+      }
     }
   }
+  void set_alternate(bool on) { alternate_ = on; }
   // Appends teams to the pool, with weight 0; returns the first's index.
   // Call between steps.
   size_t add_teams(std::vector<hoenn::Team> teams) {
     const size_t first = teams_.size();
     for (hoenn::Team& t : teams) teams_.push_back(std::move(t));
-    const double last = cdf_.empty() ? 0 : cdf_.back();
-    prob_.resize(teams_.size(), 0);
-    cdf_.resize(teams_.size(), last);
+    for (int r = 0; r < 2; r++) {
+      const double last = cdf_[r].empty() ? 0 : cdf_[r].back();
+      prob_[r].resize(teams_.size(), 0);
+      cdf_[r].resize(teams_.size(), last);
+    }
     for (Shard& sh : shards_) sh.team_counts.resize(teams_.size(), 0);
     return first;
   }
@@ -214,7 +227,7 @@ class SelfPlay {
     return n;
   }
 
-  const std::vector<double>& team_probs() const { return prob_; }
+  const std::vector<double>& team_probs(int role = 0) const { return prob_[role]; }
   size_t pool_size() const { return teams_.size(); }
 
   // Starts every battle and gathers the first decisions.
@@ -280,7 +293,8 @@ class SelfPlay {
   std::vector<hoenn::Team> teams_;
   uint16_t max_turns_;
   bool state_;
-  std::vector<double> prob_, cdf_;
+  std::array<std::vector<double>, 2> prob_, cdf_; // per role
+  bool alternate_ = false;
   bool idle_when_empty_ = false;
   std::vector<uint8_t> idle_ = std::vector<uint8_t>(size_, 0); // waiting for a scheduled game
 
@@ -292,13 +306,15 @@ class SelfPlay {
     return shards_[best].queue;
   }
 
-  size_t draw(Shard& sh) {
-    const double u = std::uniform_real_distribution<double>(0, cdf_.back())(sh.rng);
-    // cdf_[i - 1] <= u < cdf_[i], so prob_[i] > 0; u == cdf_.back() (a
+  size_t draw(Shard& sh, int role) {
+    const std::vector<double>& prob = prob_[role];
+    const std::vector<double>& cdf = cdf_[role];
+    const double u = std::uniform_real_distribution<double>(0, cdf.back())(sh.rng);
+    // cdf[i - 1] <= u < cdf[i], so prob[i] > 0; u == cdf.back() (a
     // rounding the distribution allows) takes the last team with weight.
-    size_t i = size_t(std::upper_bound(cdf_.begin(), cdf_.end(), u) - cdf_.begin());
-    if (i == cdf_.size()) {
-      for (i--; prob_[i] == 0; i--) {}
+    size_t i = size_t(std::upper_bound(cdf.begin(), cdf.end(), u) - cdf.begin());
+    if (i == cdf.size()) {
+      for (i--; prob[i] == 0; i--) {}
     }
     sh.team_counts[i]++;
     return i;
@@ -328,9 +344,10 @@ class SelfPlay {
       return;
     }
     for (size_t s = 0; s < 2; s++) {
-      const size_t i = draw(sh);
+      const int role = int(s ^ (alternate_ ? b & 1 : 0));
+      const size_t i = draw(sh, role);
       t.index[s] = int32_t(i);
-      t.prob[s] = prob_[i];
+      t.prob[s] = prob_[role][i];
     }
     battles_[b].reset(*hoenn::helpers::init_battle(sh.rng(), teams_[t.index[0]], teams_[t.index[1]]));
   }
@@ -354,7 +371,7 @@ class SelfPlay {
       }
       break;
     case BattleData::Ended:
-      assert(d.result.type() != Result::Error);
+      assert(d.result.type() != hoenn::Result::Error);
       end(sh, b, d.result.type());
       break;
     }

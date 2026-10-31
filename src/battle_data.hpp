@@ -152,7 +152,7 @@ struct BattleData {
         a.trapped = true;
         a.maybe_trapped = false;
       } else {
-        assert(c.type() == Choice::Move && c.data() >= 1 && a.maybe_disabled);
+        assert(c.type() == hoenn::Choice::Move && c.data() >= 1 && a.maybe_disabled);
         a.moves[c.data() - 1].disabled = true;
       }
       request[i].update = true;

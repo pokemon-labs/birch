@@ -23,7 +23,19 @@ advantage filter, one epoch, an EMA of the weights. The differences:
     `games_per_iter` doesn't change how fast they anneal; 0 counts
     iterations as stratego does;
   - evaluation plays both the EMA and the current weights against each
-    anchor (birch/eval/agents.py: "random", "maxdamage" or a checkpoint);
+    anchor (birch/eval/agents.py: "random", "maxdamage" or a checkpoint),
+    the anchor on the target's teams in the exploiter run;
+  - with `target` (the exploiter run, 2026-10-30), the learner plays a
+    frozen checkpoint instead of itself, P1 in the even battles and P2 in
+    the odd ones, and trains on its own side only. Each side draws from its
+    own pool through the env's two team distributions: the learner's is
+    Exp3 over the team files, one round a game; the target's is fixed, its
+    softmax over `target_teams` from `target_team_npz`'s log_w (uniform
+    without one) mixed with `target_team_gamma` of uniform. `init` starts
+    from a checkpoint's weights, EMA and optimizer, at iteration 0 with no
+    trained decisions (the schedules start over; the user's, 2026-10-30). teams{it}.npz is the learner's
+    Exp3, its pairs (learner team, target team) from the learner's side,
+    and the target's draw counts;
   - the net is the small causal net (birch/nets/causal_net.py, 2026-10-26; `size`
     cs, cs2 or cs_tiny): the env adds the bookkeeping state, the actor
     caches each layer's keys and values (birch/nets/causal_actor.py, CUDA-graphed
@@ -71,7 +83,7 @@ import torch
 from birch._ext import birch_env  # noqa: E402
 from birch.nets.causal_actor import make_actor  # noqa: E402
 from birch.nets.causal_net import CausalPolicy, DeviceData, learner_forward, make_net  # noqa: E402
-from birch.eval.agents import NetAgent, make_agent, match  # noqa: E402
+from birch.eval.agents import NetAgent, load_policy, make_agent, match, subset  # noqa: E402
 from birch.rl.buffer import Buffer, minibatches, returns_and_advantages, split  # noqa: E402
 from birch.nets.policy import CHOICES, SIZES  # noqa: E402
 from birch.rl import metrics  # noqa: E402
@@ -100,6 +112,17 @@ class Config:
     team_gamma_tau: float = 3e6
     team_gamma_decay: float = 0.5
     team_eta: float = 0.0
+    # the exploiter run (see the top): the frozen opponent, a checkpoint or a
+    # policy file (config and weights), and which of its weights; its pool,
+    # its log-weights over that pool (a teams{it}.npz, or a checkpoint's Exp3)
+    # and the uniform mixed in
+    target: str = ""
+    target_weights: str = "ema"
+    target_teams: list = field(default_factory=list)
+    target_team_npz: str = ""
+    target_team_gamma: float = 0.05
+    # start from this checkpoint (not a resume: iteration 0, Exp3 fresh)
+    init: str = ""
     # iteration
     iters: int = 10**9
     # the user's, 2026-10-25: ~6k kept decisions a step, as the paper's 16
@@ -357,6 +380,18 @@ class Learner:
         self.it = ck["it"]
         self.decisions = ck.get("decisions", 0)
 
+    def init_from(self, ck):
+        """`init`: a checkpoint's weights, EMA and optimizer, at iteration 0
+        with no trained decisions, so the schedules start at step 0. A policy
+        file (config and EMA only) gives the EMA to both and a fresh optimizer."""
+        if ck["config"]["size"] != self.cfg.size:
+            raise ValueError(f"checkpoint is size {ck['config']['size']!r}, not {self.cfg.size!r}")
+        self.net.load_state_dict(ck.get("net", ck["ema"]))
+        self.ema.load_state_dict(ck["ema"])
+        if "optim" in ck:
+            self.optim.load_state_dict(ck["optim"])
+        self.decisions = 0
+
 
 def latest_checkpoint(run):
     its = [int(m.group(1)) for f in os.listdir(run) if (m := re.fullmatch(r"ckpt(\d+)\.pt", f))]
@@ -446,9 +481,13 @@ def main(argv=None):
 
     state = SIZES[cfg.size].state  # the net reads the bookkeeping state
 
-    def env_factory(battles, seed=cfg.seed):
-        return birch_env.SelfPlay(battles, seed, teams=cfg.teams, max_turns=cfg.max_turns, threads=cfg.threads,
+    def env_factory(battles, seed=cfg.seed, teams=cfg.teams):
+        return birch_env.SelfPlay(battles, seed, teams=teams, max_turns=cfg.max_turns, threads=cfg.threads,
                                   state=state)
+
+    exploit = bool(cfg.target)
+    if exploit and not (cfg.teams and cfg.target_teams):
+        raise ValueError("--target needs the learner's team files and --target_teams")
 
     learner = Learner(cfg)
     print(f"{sum(p.numel() for p in learner.net.parameters()) / 1e6:.2f}M params on {cfg.device}")
@@ -464,16 +503,64 @@ def main(argv=None):
         if ck["cuda_rng"] is not None and torch.cuda.is_available():
             torch.cuda.set_rng_state_all([s.cpu() for s in ck["cuda_rng"]])
         print(f"resumed from {path} at iteration {learner.it}")
+    elif cfg.init:
+        learner.init_from(torch.load(cfg.init, map_location=learner.dev, weights_only=False))
+        print(f"initialized from {cfg.init} ({learner.decisions} trained decisions)")
     name = f"config_resume{learner.it}.json" if ck is not None else "config.json"
     with open(os.path.join(cfg.run, name), "w") as f:
         json.dump({**dataclasses.asdict(cfg), "code": code_version()}, f, indent=1)
     # a fresh run keeps the seed; a resumed one mustn't replay the first games
     env_seed = cfg.seed if ck is None else int(np.random.SeedSequence([cfg.seed, learner.it]).generate_state(1)[0])
-    env = env_factory(cfg.battles, env_seed)
-    exp3 = teams.Exp3(len(env.team_probs), cfg.team_gamma, cfg.team_eta, cfg.team_gamma_floor,
+    # the exploiter run's pool: the target's teams, then the learner's
+    if exploit:
+        target_names = list(env_factory(1, teams=cfg.target_teams).team_names)
+        kt = len(target_names)
+        env = env_factory(cfg.battles, env_seed, cfg.target_teams + cfg.teams)
+        env.set_alternate(True)  # role 0, the learner's, is P1 in the even battles
+    else:
+        kt = 0
+        env = env_factory(cfg.battles, env_seed)
+    k = len(env.team_probs) - kt  # the learner's pool
+    exp3 = teams.Exp3(k, cfg.team_gamma, cfg.team_eta, cfg.team_gamma_floor,
                       cfg.team_gamma_tau, cfg.team_gamma_decay) if cfg.teams else None
+    if exploit:
+        target_exp3 = teams.Exp3(kt, cfg.target_team_gamma)  # never updated: fixed
+        if cfg.target_team_npz.endswith(".pt"):  # a checkpoint's Exp3: only the pool size can be checked
+            log_w = torch.load(cfg.target_team_npz, map_location="cpu", weights_only=False)["exp3"]["log_w"]
+            if len(log_w) != kt:
+                raise ValueError(f"{cfg.target_team_npz}'s Exp3 has {len(log_w)} teams, --target_teams {kt}")
+            target_exp3.log_w = np.asarray(log_w, np.float64).copy()
+        elif cfg.target_team_npz:
+            z = np.load(cfg.target_team_npz)
+            if list(z["names"]) != target_names:
+                raise ValueError(f"{cfg.target_team_npz}'s names don't match --target_teams")
+            target_exp3.log_w = np.asarray(z["log_w"], np.float64).copy()
+        env.set_team_weights(np.r_[target_exp3.probs(), np.zeros(k)], role=1)
+        target = load_policy(cfg.target, cfg.device, cfg.target_weights)
+        target_actor = make_actor(target, cfg.battles, cfg.device, amp=cfg.amp, graphs=cfg.graphs)
+        print(f"exploiting {cfg.target} ({cfg.target_weights}): learner pool {k}, target pool {kt}, "
+              f"target p_eff {np.exp(teams.entropy(target_exp3.probs())):.1f}")
+
+    def eval_env(battles):
+        """An eval's env: in the exploiter run, the learner's side draws from
+        its Exp3 and the anchor's from the target's teams (the user's,
+        2026-10-30), `match`'s P1 in the even battles being role 0."""
+        if not exploit:
+            return env_factory(battles, cfg.seed + 10**6 + learner.it)
+        e = env_factory(battles, cfg.seed + 10**6 + learner.it, cfg.target_teams + cfg.teams)
+        e.set_alternate(True)
+        e.set_team_weights(np.r_[np.zeros(kt), exp3.probs()], role=0)
+        e.set_team_weights(np.r_[target_exp3.probs(), np.zeros(k)], role=1)
+        return e
+
+    def set_weights():
+        if exploit:
+            env.set_team_weights(np.r_[np.zeros(kt), exp3.probs()], role=0)
+        else:
+            env.set_team_weights(exp3.probs())
+
     # the env counts its own draws from zero; earlier runs' draws are added here
-    counts_before = np.zeros(len(env.team_probs), np.int64)
+    counts_before = np.zeros(k, np.int64)
     if ck is not None and exp3 is not None:
         if ck["exp3"] is None or len(ck["exp3"]["log_w"]) != exp3.k:
             raise ValueError("the checkpoint's team pool doesn't match the team files")
@@ -483,17 +570,28 @@ def main(argv=None):
     if ck is not None and pairs is not None and ck.get("pairs") is not None:
         pairs.load(ck["pairs"])
     if exp3 is not None:
-        env.set_team_weights(exp3.probs())
+        set_weights()
     actor = make_actor(learner.net, cfg.battles, cfg.device, amp=cfg.amp, graphs=cfg.graphs)
-    buffer = Buffer(learner.net.c.max_lines, cfg.at_cap)
+    buffer = Buffer(learner.net.c.max_lines, cfg.at_cap, sides=1 if exploit else 2)
 
     def ended(obs):
         done = (obs["end_capped"] == 0) | (cfg.at_cap == "draw")  # a capped game counts only as a draw
+        if exploit:
+            # the learner's side: its seat, team (in its pool), draw probability and result
+            seat = (obs["end_battle"] & 1).astype(np.int64)
+            e = np.arange(len(seat))
+            mine, theirs = obs["end_team"][e, seat] - kt, obs["end_team"][e, 1 - seat]
+            result = np.where(seat == 0, obs["end_result"], -obs["end_result"])
+            pairs.add(np.stack([mine, theirs], 1), result, obs["end_capped"])
+            if done.any():
+                exp3.update_rounds(mine[done], obs["end_prob"][e, seat][done], (result[done] + 1) / 2)
+                set_weights()
+            return
         if pairs is not None:
             pairs.add(obs["end_team"], obs["end_result"], obs["end_capped"])
         if exp3 is not None and done.any():
             exp3.update(obs["end_team"][done], obs["end_prob"][done], obs["end_result"][done])
-            env.set_team_weights(exp3.probs())
+            set_weights()
 
     obs = env.reset()
     ended(obs)  # a game with no decision to send can end in reset
@@ -514,10 +612,20 @@ def main(argv=None):
         learner.net.eval()
         while buffer.games() < cfg.games_per_iter:
             ta = time.perf_counter()
-            picks, logp, value = actor.act(obs)  # picks come back to the CPU, so the GPU work is done
-            tb = time.perf_counter()
-            buffer.add(obs, picks, logp, value)
-            decisions += len(picks)
+            if exploit:
+                mine = (obs["battle"] & 1) == obs["player"]
+                ours, theirs = subset(obs, np.flatnonzero(mine)), subset(obs, np.flatnonzero(~mine))
+                picks = np.zeros(len(obs["n"]), np.uint8)
+                picks[~mine] = target_actor.act(theirs)[0]
+                picks[mine], logp, value = actor.act(ours)
+                tb = time.perf_counter()
+                buffer.add(ours, picks[mine], logp, value)
+                decisions += int(mine.sum())
+            else:
+                picks, logp, value = actor.act(obs)  # picks come back to the CPU, so the GPU work is done
+                tb = time.perf_counter()
+                buffer.add(obs, picks, logp, value)
+                decisions += len(picks)
             tc = time.perf_counter()
             obs = env.step(picks)
             env_s += time.perf_counter() - tc
@@ -534,7 +642,7 @@ def main(argv=None):
         env_now = env.stats
         d_env = {k: env_now[k] - env_before[k] for k in env_now}
         env_before = env_now
-        stats.update(it=learner.it, games=len(data.length) // 2, act_decisions=decisions,
+        stats.update(it=learner.it, games=len(data.length) // buffer.sides, act_decisions=decisions,
                      decisions_per_s=decisions / (t1 - t0), act_s=t1 - t0, train_s=t2 - t1,
                      act_net_s=net_s, act_env_s=env_s, act_other_s=t1 - t0 - net_s - env_s,
                      learner_decisions_per_s=len(data.n) / (t2 - t1), learner_kept_per_s=stats["kept"] / (t2 - t1),
@@ -545,7 +653,11 @@ def main(argv=None):
                      **{f"env_{k}": v for k, v in env_now.items()})
         if learner.dev.type == "cuda":
             stats.update(act_gb=act_gb, train_gb=train_gb)
-        team_counts = counts_before + env.team_counts if exp3 is not None else None
+        if exploit:
+            # the learner's games against the target this iteration
+            w, t, l = int((r == 1).sum()), int((r == 0).sum()), int((r == -1).sum())
+            stats.update({"exploit/score": (w + t / 2) / max(1, len(r)), "exploit/wtl": [w, t, l]})
+        team_counts = counts_before + env.team_counts[kt:] if exp3 is not None else None
         if exp3 is not None:
             stats.update(teams.summary(exp3, team_counts))
         t3 = time.perf_counter()
@@ -555,8 +667,7 @@ def main(argv=None):
                 net.eval()
                 ours = NetAgent(net, cfg.device, cfg.amp)
                 for name, opp in anchors.items():
-                    w, t, l = match(lambda b: env_factory(b, cfg.seed + 10**6 + learner.it), ours, opp,
-                                    cfg.eval_battles)
+                    w, t, l = match(eval_env, ours, opp, cfg.eval_battles)
                     score = (w + t / 2) / max(1, w + t + l)
                     stats[f"{prefix}/{os.path.basename(name)}"] = score
                     stats[f"{prefix}/{os.path.basename(name)}_wtl"] = [w, t, l]
@@ -565,8 +676,9 @@ def main(argv=None):
         if learner.it % cfg.save_every == 0:
             learner.save(os.path.join(cfg.run, f"ckpt{learner.it}.pt"), exp3, rng, team_counts, pairs)
             if exp3 is not None:
+                extra = dict(target_counts=env.team_counts[:kt], target_names=np.array(target_names)) if exploit else {}
                 np.savez(os.path.join(cfg.run, f"teams{learner.it}.npz"), log_w=exp3.log_w, p=exp3.probs(), q_avg=exp3.q_avg(),
-                         counts=team_counts, names=np.array(env.team_names), **pairs.arrays())
+                         counts=team_counts, names=np.array(env.team_names[kt:]), **pairs.arrays(), **extra)
         t5 = time.perf_counter()
         stats.update(eval_s=t4 - t3, save_s=t5 - t4, iter_s=t5 - t0, time=time.time(),
                      games_per_s=stats["games"] / (t5 - t0), decisions_per_s_total=decisions / (t5 - t0),
@@ -577,7 +689,7 @@ def main(argv=None):
         log.flush()
         keys = ("it", "games", "games_per_s", "decisions_per_s", "act_s", "train_s", "iter_s", "act_gb", "train_gb", "loss",
                 "value_loss", "value_ev", "entropy", "entropy_norm", "kl_data", "clip_frac", "grad_clipped", "kept",
-                "mean_length", "ties", "teams/gamma", "teams/p_eff", "teams/nash_eff", "teams/q_avg_eff")
+                "mean_length", "ties", "exploit/score", "teams/gamma", "teams/p_eff", "teams/nash_eff", "teams/q_avg_eff")
         print(" ".join(f"{k}={stats[k]:.4g}" if isinstance(stats.get(k), float) else f"{k}={stats.get(k)}"
                        for k in keys if k in stats) + "".join(f" {k}={v:.3f}" for k, v in stats.items()
                                                if k.startswith("eval") and isinstance(v, float)), flush=True)

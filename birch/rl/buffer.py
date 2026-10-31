@@ -51,11 +51,14 @@ AT_CAP = ("drop", "draw", "bootstrap")
 
 
 class Buffer:
-    def __init__(self, max_lines: int, at_cap: str = "draw"):
+    def __init__(self, max_lines: int, at_cap: str = "draw", sides: int = 2):
+        """`sides`: the trajectories a game gives, 1 when only one side's
+        decisions are added (the exploiter run's)."""
         if at_cap not in AT_CAP:
             raise ValueError(f"at_cap must be one of {AT_CAP}, not {at_cap!r}")
         self.max_lines = max_lines
         self.at_cap = at_cap
+        self.sides = sides
         self.parts = []          # per step: dict of arrays
         self.size = 0            # decisions stored
         self.open = {}           # (battle, player) -> (game, [ids])
@@ -97,8 +100,8 @@ class Buffer:
         self.size += D
 
     def games(self) -> int:
-        """Finished games (two trajectories each) not yet taken."""
-        return len(self.done) // 2
+        """Finished games (`sides` trajectories each) not yet taken."""
+        return len(self.done) // self.sides
 
     def _columns(self):
         cat = {k: np.concatenate([p[k] for p in self.parts]) for k in self.parts[0]}

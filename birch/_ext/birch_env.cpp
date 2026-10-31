@@ -28,8 +28,10 @@
 //     the probability it was drawn with (-1 and 0 without a pool)
 // `picks` is one index per decision, into its choices.
 //
-// `set_team_weights(w)` sets the distribution new games draw teams from
-// (f64 [pool], normalized; uniform until set); `team_probs`, `team_counts`
+// `set_team_weights(w, role=-1)` sets the distribution new games draw teams
+// from (f64 [pool], normalized; uniform until set), role 0's, 1's or both's
+// (src/env.hpp: per seat, or per seat swapped in the odd battles after
+// `set_alternate(True)`); `team_probs` (role 0's; `team_probs_of(role)`), `team_counts`
 // (draws per team, both sides, since construction) and `team_names` are
 // properties.
 //
@@ -264,11 +266,19 @@ PYBIND11_MODULE(birch_env, m) {
            },
            py::arg("picks"))
       .def("set_team_weights",
-           [](Env& env, py::array_t<double, py::array::c_style | py::array::forcecast> w) {
+           [](Env& env, py::array_t<double, py::array::c_style | py::array::forcecast> w, int role) {
              if (w.ndim() != 1) throw std::invalid_argument("set_team_weights: one weight per team");
-             env.set_team_weights(std::vector<double>(w.data(), w.data() + w.size()));
+             env.set_team_weights(std::vector<double>(w.data(), w.data() + w.size()), role);
            },
-           py::arg("w"))
+           py::arg("w"), py::arg("role") = -1)
+      .def("set_alternate", &SelfPlay::set_alternate, py::arg("on"))
+      .def("team_probs_of",
+           [](const Env& env, int role) {
+             if (role < 0 || role > 1) throw std::invalid_argument("role is 0 or 1");
+             const auto& p = env.team_probs(role);
+             return py::array_t<double>(py::ssize_t(p.size()), p.data());
+           },
+           py::arg("role"))
       .def_property_readonly("team_probs",
                              [](const Env& env) {
                                const auto& p = env.team_probs();

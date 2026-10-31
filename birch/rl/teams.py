@@ -71,7 +71,14 @@ class Exp3:
         if len(result) == 0:
             return
         s = (result.astype(np.float64) + 1) / 2
-        reward = np.stack([s, 1 - s], 1)
+        self.update_rounds(team, prob, np.stack([s, 1 - s], 1))
+
+    def update_rounds(self, team: np.ndarray, prob: np.ndarray, reward: np.ndarray):
+        """Rounds of any shape: each team drawn, the probability it was drawn
+        with and its reward in [0, 1]. The exploiter run's (2026-10-30) has
+        one a game, the learner's side only."""
+        if team.size == 0:
+            return
         self.q_sum += team.size * self.softmax()
         np.add.at(self.log_w, team.ravel(), self.eta * (reward / prob).ravel())
         self.log_w -= self.log_w.max()  # only differences matter

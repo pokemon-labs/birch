@@ -74,4 +74,5 @@ $PY tests/py/test_teams.py
 $PY tests/py/test_metrics.py
 $PY tests/py/test_causal.py --device $device "$teams"
 $PY tests/py/test_resume.py "$teams"
+$PY tests/py/test_exploit.py "$teams" "$HOENN/teams/ou/spl-xiv.txt"
 echo "== setup ok ($device)"
