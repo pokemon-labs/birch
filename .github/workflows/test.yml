@@ -55,6 +55,7 @@ jobs:
         with:
           repository: pokemon-labs/hoenn
           path: hoenn
+      - run: ln -s "$GITHUB_WORKSPACE/hoenn" ~/hoenn
       - uses: actions/setup-node@v4
         with:
           node-version: 22
