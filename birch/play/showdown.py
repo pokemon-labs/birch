@@ -930,7 +930,8 @@ class Bot:
                 server.close()
 
     async def connect(self):
-        async with websockets.connect(ARENA_SERVER if self.arena else SERVER, max_size=None) as ws:
+        url = self.args.server_url or (ARENA_SERVER if self.arena else SERVER)
+        async with websockets.connect(url, max_size=None) as ws:
             self.ws = ws
             ticker = asyncio.get_running_loop().create_task(self.ticker())
             try:
@@ -968,6 +969,9 @@ def main():
     ap.add_argument("--login", default="", help="a file: the name, then the password (showdown)")
     ap.add_argument("--server", default="showdown", choices=["showdown", "arena"],
                     help="arena: pkmn.bot, as ARENA_BOT_NAME with the token ARENA_BOT_TOKEN")
+    ap.add_argument("--server-url", default="",
+                    help="another Showdown server's websocket URL (wss://HOST/showdown/websocket); "
+                         "logins still go through play.pokemonshowdown.com")
     ap.add_argument("--avatar", default="birch-gen3", help="the avatar set on login (empty: leave it)")
     ap.add_argument("--ladder", action="store_true",
                     help="queue for the gen3ou ladder, one game at a time, --ladder-delays minutes apart")
