@@ -19,7 +19,7 @@ const hoenn = path.join(os.homedir(), 'hoenn');
 const args = process.argv.slice(2);
 let showdown = path.join(hoenn, 'showdown');
 const si = args.indexOf('--showdown');
-if (si >= 0) showdown = args.splice(si, 2)[1];
+if (si >= 0) showdown = path.resolve(args.splice(si, 2)[1]);  // require() reads a bare relative path as a package
 const [N_SETS, N_TEAMS, SEED] = args.map(Number);
 const {Dex, toID} = require(path.join(showdown, 'dist/sim'));
 const {TeamValidator} = require(path.join(showdown, 'dist/sim/team-validator'));
