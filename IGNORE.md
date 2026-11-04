@@ -2,14 +2,6 @@
 
 ~~Use remaining box time to run test with crappy search vs raw~~
 
-Teambuilding in OU is probably paused for the time being. I think I would rather do it in Smogon 1v1 first 
-
-Are all programs python scripts? That answer should dictate how this repo is organized
-
-Sort nn/ out, group arch specific modules into folders and keep common stuff in nn/, move nn/ into src/
-
-Move nn/ tests into main tests dir. Rename tools/ to tests/ ?
-
 ~~Remove D network infra?~~
 
 ~~Needs cmake build system~~
