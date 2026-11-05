@@ -8,5 +8,4 @@ Birch's own teams; hoenn's sample teams are `~/hoenn/teams/ou/`.
     glegle merchant's pool and the axcs2b exploiter's.
 - `selfplay/`: the self-play training corpus.
   - `adv_ou_teams_showdown.txt`: 4,863 Gen 3 OU teams in Showdown's teambuilder backup format
-    (`train.py`'s team files), exported 2026-10-23. `README.md` is the export's own; its CSV and JSON
-    files aren't kept here.
+    (`train.py`'s team files), exported 2026-10-23. `README.md` describes it.

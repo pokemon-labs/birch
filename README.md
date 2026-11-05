@@ -23,7 +23,7 @@ tracker joining them. The design and the decisions behind it are in
 | --- | --- |
 | `src/` | The pipeline from the log and request to the net: `obs.hpp` (log messages), `bookkeeping.hpp` (state the log determines), `text_parser.hpp` (Showdown text to hoenn's log), `request_data.hpp`, `tokens.hpp` and `state_tokens.hpp` (the net's input), `env.hpp` (lockstep self-play), `client.hpp` (a Showdown room to the same input) |
 | `src/model/` | Pieces of the hidden-set model: item, ability and move domains, the fine stat model and spread sampler, learnsets, and a port of Showdown's team validator (`validator_data.hpp` is generated; don't read it) |
-| `birch/` | The Python package: `nets/` (the causal net: `causal_net.py`, `causal_actor.py`, and the line and update encoders in `policy.py`, `history_net.py`, `move_net.py`), `rl/` (`train.py`, `buffer.py`, `metrics.py`, `teams.py` for Exp3 and pair records), `eval/` (`agents.py`, `h2h.py`, `pairs.py`), `play/` (`showdown.py`, `botctl.py`), `_ext/` (the C++ bindings `birch_env.cpp` and `birch_client.cpp`). Run as `python -m birch.rl.train` from the repo root |
+| `birch/` | The Python package: `nets/` (the causal net: `causal_net.py`, `causal_actor.py`, and the line and update encoders in `policy.py`, `history_net.py`, `move_net.py`), `rl/` (`train.py`, `buffer.py`, `metrics.py`, `teams.py` for Exp3 and pair records), `eval/` (`agents.py`, `h2h.py`, `pairs.py`), `play/` (`showdown.py`, `botctl.py`), `_ext/` (the C++ bindings `birch_env.cpp`, `birch_client.cpp` and `birch_teams.cpp`). Run as `python -m birch.rl.train` from the repo root |
 | `tests/cpp/` | Checkers, each a standalone program that tests one header against hoenn or Showdown (`check_*.cpp`), and `fuzz_validator.cjs` |
 | `tests/py/` | The Python tests (`test_*.py`) |
 | `experiments/` | One-off C++ programs: `rollout_spreads`, `ban_resolution`, `check_divergence` |
@@ -51,7 +51,8 @@ g++-14 -std=c++20 -O2 -fopenmp -shared -fPIC $(python3 -m pybind11 --includes) \
 ```
 
 `box/setup.sh` builds both bindings and runs the core Python tests (not `test_agents` or `test_compile`).
-`birch/_ext/birch_client.cpp` builds the same way, for the bot.
+`birch/_ext/birch_client.cpp` builds the same way, for the bot, and
+`birch/_ext/birch_teams.cpp`, for stats on a team file.
 
 ## Where to start reading
 
