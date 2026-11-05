@@ -1,0 +1,232 @@
+<title>Feasible Spreads</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: one reading column, figures and wide equations scroll inside their own boxes. */
+:root {
+  --bg: #f6f7f9;
+  --fg: #1a1e27;
+  --muted: #5a6273;
+  --rule: #d9dde5;
+  --panel: #eceff4;
+  --accent: #2c4cc9;
+  --band: #c8891e;
+  --feas: #2c4cc9;
+  --display: "Bricolage Grotesque", "Helvetica Neue", Arial, sans-serif;
+  --body: "Source Serif 4", Georgia, "Times New Roman", serif;
+  --mono: "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #12151c; --fg: #e3e6ee; --muted: #9aa2b4; --rule: #2b3140;
+    --panel: #1b202a; --accent: #8ea4ff; --band: #e3a94a; --feas: #8ea4ff;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #12151c; --fg: #e3e6ee; --muted: #9aa2b4; --rule: #2b3140;
+  --panel: #1b202a; --accent: #8ea4ff; --band: #e3a94a; --feas: #8ea4ff;
+  color-scheme: dark;
+}
+body {
+  background: var(--bg); color: var(--fg);
+  font: 17px/1.62 var(--body);
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+}
+main { max-width: 42rem; margin: 0 auto; padding-block: 3rem 5rem; display: grid; gap: 0; }
+h1, h2, h3 { font-family: var(--display); text-wrap: balance; line-height: 1.15; }
+h1 { font-size: 2.4rem; font-weight: 700; margin: 0 0 .4rem; letter-spacing: -.01em; }
+h2 { font-size: 1.5rem; font-weight: 700; margin: 3rem 0 .6rem; padding-top: 1rem; border-top: 1px solid var(--rule); }
+h3 { font-size: 1.1rem; font-weight: 500; margin: 1.8rem 0 .3rem; }
+.sub { color: var(--muted); margin: 0 0 1rem; }
+.eyebrow { font: 500 .72rem/1 var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--accent); margin: 0 0 .7rem; }
+p { margin: .65rem 0; }
+code { font-family: var(--mono); font-size: .86em; background: var(--panel); padding: .05em .3em; border-radius: 3px; }
+ul, ol { padding-left: 1.3rem; margin: .5rem 0; }
+li { margin: .3rem 0; }
+.eq { overflow-x: auto; overflow-y: hidden; margin: .8rem 0; }
+mjx-container[display="true"] { margin: .9rem 0 !important; }
+mjx-container { color: var(--fg); }
+.note { color: var(--muted); font-size: .92rem; }
+figure { margin: 1.4rem 0; background: var(--panel); border-radius: 6px; padding: 1rem; }
+figure .scroll { overflow-x: auto; }
+figure svg { display: block; margin: 0 auto; max-width: 100%; height: auto; }
+figcaption { font-size: .9rem; color: var(--muted); margin-top: .6rem; }
+.tablewrap { overflow-x: auto; margin: 1rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: .93rem; }
+th, td { text-align: left; vertical-align: top; padding: .45rem .6rem; border-bottom: 1px solid var(--rule); }
+th { font-family: var(--display); font-weight: 500; font-size: .85rem; color: var(--muted); }
+td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.legend { display: flex; flex-wrap: wrap; gap: .4rem 1.2rem; font: .82rem var(--mono); color: var(--muted); justify-content: center; margin-top: .4rem; }
+.sw { display: inline-block; width: .9em; height: .9em; vertical-align: -.1em; margin-right: .35em; border-radius: 2px; }
+</style>
+
+<main>
+<p class="eyebrow">birch2 · stat aux · 2026-10-19</p>
+<h1>Feasible Spreads</h1>
+<p class="sub">Working out which EV spreads an opposing Pokémon could still have, from what's happened in the battle so far.</p>
+
+<h2>The problem</h2>
+<p>birch2 is a bot for Gen 3 singles on Pokémon Showdown. To pick a move it plays out possible futures of the battle, and to do that it needs a complete opposing team: every Pokémon's moves, item, ability, nature, IVs and EVs. Most of that is hidden. The species shows up on switch-in, and moves, items and abilities show up as they're used, but natures, IVs and EVs never appear in the battle at all.</p>
+<p>They do leave traces, though. A Pokémon that takes a hit and loses 40% has a different amount of bulk from one that loses 60%. A Pokémon that moves before us is at least as fast as we are. This doc is about turning traces like those into a precise answer to one question: <strong>which EV spreads are still possible for this Pokémon?</strong> The bot can then fill in the hidden parts with guesses that never contradict what it has already seen.</p>
+<p>Throughout, "we" are one player and "the foe" is the opponent. We know our own team completely. On the foe's side we only see what the battle shows us, and two things about that matter here:</p>
+<ul>
+  <li>When the foe hits us, we see exactly how much HP we lost.</li>
+  <li>When we hit the foe, we only see its HP bar as a percentage, rounded up to a whole number.</li>
+</ul>
+
+<h2>EVs and points</h2>
+<p>Every Pokémon has up to 510 EVs to spread over its six stats, at most 255 in any one. In Gen 3, with base stat \(B\), level \(L\), IV between 0 and 31, and nature multiplier \(N\) (1.1 for the stat the nature raises, 0.9 for the one it lowers, 1 otherwise), the stats are</p>
+<div class="eq">$$\mathrm{HP} = \left\lfloor \frac{(2B + IV + \lfloor EV/4 \rfloor)\, L}{100} \right\rfloor + L + 10$$</div>
+<div class="eq">$$\mathrm{Atk} = \left\lfloor \left( \left\lfloor \frac{(2B + IV + \lfloor EV/4 \rfloor)\, L}{100} \right\rfloor + 5 \right) N \right\rfloor$$</div>
+<p>and Def, SpA, SpD and Spe work like Atk. (\(\lfloor x \rfloor\) means round down.)</p>
+<p>EVs only ever enter as \(\lfloor EV/4 \rfloor\). 252 and 255 EVs give the same stat, and so do 4 and 7. So we lose nothing by counting in <strong>points</strong> instead, where one point is 4 EVs. Each stat gets 0 to 63 points, and the 510 EV limit becomes 127 points in total.</p>
+<p>From here on, lower case names are points and capitalized names are stats. The six point values are \(\text{hp}, \text{atk}, \text{def}, \text{spa}, \text{spd}, \text{spe}\), each between 0 and 63, adding up to at most 127. HP, Atk and so on are the stats they produce. At level 100 the formulas become</p>
+<div class="eq">$$\mathrm{HP} = 2B + IV + 110 + \text{hp}, \qquad \mathrm{Atk} = \lfloor (2B + IV + 5 + \text{atk})\, N \rfloor$$</div>
+<p>The thing to notice is that each stat depends only on its own points, and more points always means a higher stat.</p>
+
+<h2>Damage</h2>
+<p>Leaving out the rounding, Gen 3 damage is</p>
+<div class="eq">$$\text{dmg} = r \cdot M \cdot \left( k \cdot \frac{\mathrm{Atk}}{\mathrm{Def}} + 2 \right)$$</div>
+<p>where Atk is the attacker's and Def is the defender's. For special moves it's SpA and SpD instead; in Gen 3 the move's type decides which (Fire, Water, Grass, Electric, Ice, Psychic, Dragon and Dark are special). The other pieces:</p>
+<ul>
+  <li>\(r\) is the random roll. Every hit is multiplied by a random number from 0.85 to 1.</li>
+  <li>\(k\) collects everything known that applies before the +2: the attacker's level, the move's power, burn, Reflect and Light Screen, weather.</li>
+  <li>\(M\) collects everything applied after: a critical hit, STAB, type effectiveness.</li>
+</ul>
+<p>Items and abilities that boost a stat, like Choice Band (Atk × 1.5) or Huge Power (Atk × 2), multiply the stat itself.</p>
+
+<h2>Why we fix everything else first</h2>
+<p>Suppose a foe's Earthquake does more damage than we expected. That could mean 252 Atk EVs with an Adamant nature. It could also mean Choice Band with no Atk EVs at all. The same damage says very different things about the EVs depending on the item, nature, ability and IVs. So the EVs only make sense to talk about once those are fixed.</p>
+<p>We call the combination of those four things a <strong>key</strong>:</p>
+<ul>
+  <li><strong>Ability:</strong> one of the species' one or two possible abilities.</li>
+  <li><strong>Item:</strong> most items, like Leftovers or berries, don't change stats or damage, and they all count as one case here. The ones that do are Choice Band, the type boosters (Charcoal, Magnet, Mystic Water and so on, which boost moves of one type by 10%), Macho Brace (halves Speed), Quick Claw (sometimes lets the holder move first), and a few species items like Thick Club for Marowak and Soul Dew for Latios and Latias. That's about 24 cases.</li>
+  <li><strong>Nature:</strong> one of 25.</li>
+  <li><strong>IVs:</strong> we assume each IV is either 31 (the usual) or 0, which gives 64 combinations across six stats. Sets built for a particular Hidden Power type often use IV 30 in a few stats; we treat 30 as 31, which is off by one stat point.</li>
+</ul>
+<p>That's at most 2 × 24 × 25 × 64 = 76,800 keys per Pokémon. Under one key, every multiplier in the formulas above is a known number, and the only unknowns left are the six point values.</p>
+
+<h2>The feasible region</h2>
+<p>Until the last section, we'll pretend points can be any real number from 0 to 63, not just whole numbers. The real game uses whole numbers and rounds at every step, which makes the possible values patchy. Treating them as continuous lets us talk about ranges and shapes instead, and the ideas carry over.</p>
+<p>Before we've seen anything, every allocation of points is possible:</p>
+<div class="eq">$$P = \Big\{ (\text{hp}, \text{atk}, \text{def}, \text{spa}, \text{spd}, \text{spe}) \in [0, 63]^6 \;:\; \text{hp} + \text{atk} + \text{def} + \text{spa} + \text{spd} + \text{spe} \le 127 \Big\}$$</div>
+<p>In words: six numbers, each from 0 to 63, adding up to at most 127. Geometrically it's a six-dimensional box with one corner sliced off by the 127 limit. A shape like that, cut out by flat walls, is called a polytope.</p>
+<p>Each thing we see in the battle rules out some of these allocations. An allocation is <strong>feasible</strong> under a key if, with that key, it could have produced everything we've seen so far. The set of feasible allocations is the key's <strong>feasible region</strong>. It starts as all of \(P\) and only ever shrinks.</p>
+<p>For each foe Pokémon we keep every key it could have, each with its own feasible region. When a key's region becomes empty, no EV spread at all explains the battle under that key, so the key is ruled out. This is how items and natures get revealed indirectly. If a Heracross hits harder than any spread could with Leftovers, every Leftovers key dies, and what's left is Choice Band (or Guts, if it was statused). Keeping whole keys, rather than a separate list of possible items and a separate list of possible abilities, matters because the survivors can depend on each other: "Choice Band, but only if the ability is Swarm" is something only the combined list can say.</p>
+
+<h2>What we observe</h2>
+<p>Three kinds of event tell us about points:</p>
+<ol>
+  <li><strong>Turn order</strong> tells us about spe.</li>
+  <li><strong>The foe hitting us</strong> tells us about atk or spa.</li>
+  <li><strong>Us hitting the foe</strong> tells us about hp and def together, or hp and spd together.</li>
+</ol>
+
+<h3>1. Turn order</h3>
+<p>We know our own Speed exactly. If the foe uses a move of the same priority as ours and goes first, its Speed is at least ours. If it goes second, its Speed is at most ours. (Equal Speeds are a coin flip, so either order is possible on a tie.) Since Spe goes up with spe, each of these becomes a lower or an upper limit on spe. Under a Quick Claw key, going first doesn't count, since it might have been the Claw.</p>
+
+<h3>2. The foe hits us</h3>
+<p>We see exactly how much HP we lost, and we know everything on our side: our Def, SpD and HP, our stat boosts, the weather and screens, and whether it was a critical hit. What we don't know is the roll and the foe's Atk (or SpA, for a special move).</p>
+<p>Higher Atk means more damage. So the atk values that could have produced this damage, with some roll between 0.85 and 1, form a range: \(a \le \text{atk} \le b\). The low end is the atk that does this damage on the highest roll, and the high end the atk that does it on the lowest roll. A second hit gives a second range, and atk has to be in both.</p>
+<p>Taken together, observations of types 1 and 2 just give a range for each of atk, spa and spe, which narrows as the battle goes on.</p>
+
+<h3>3. We hit the foe</h3>
+<p>This one is harder, for two reasons. We only see the foe's HP as a percentage, and that percentage depends on two unknowns at once: its Def and its max HP. Losing 30% could mean low Def and lots of HP, or high Def and little HP.</p>
+<p>First, what the percentage tells us. Showdown shows the foe's HP as \(\lceil 100 \cdot \text{current HP} / \mathrm{HP} \rceil\) percent, rounded up, and caps it at 99 unless the foe is at full. So a bar showing 57% means the current HP is somewhere between 56% and 57% of max HP. If a hit takes the bar from 80% to 57%, the true damage was somewhere between 22% and 24% of max HP. Call those two fractions \(f_{lo}\) and \(f_{hi}\). From full HP the starting point is known exactly, so the range is half as wide.</p>
+<p>The hit is possible when some roll between 0.85 and 1 gives a damage inside that range:</p>
+<div class="eq">$$0.85 \cdot M \left( k\,\frac{\mathrm{Atk}}{\mathrm{Def}} + 2 \right) \le f_{hi} \cdot \mathrm{HP} \quad\text{and}\quad M \left( k\,\frac{\mathrm{Atk}}{\mathrm{Def}} + 2 \right) \ge f_{lo} \cdot \mathrm{HP}$$</div>
+<p>This time Atk is ours, so it's known, and Def and HP are the foe's. The +2 is small, and if we drop it the two conditions rearrange to</p>
+<div class="eq">$$a \le \mathrm{HP} \cdot \mathrm{Def} \le b, \qquad a = \frac{0.85\, M k\, \mathrm{Atk}}{f_{hi}}, \quad b = \frac{M k\, \mathrm{Atk}}{f_{lo}}$$</div>
+<p>So one hit doesn't limit HP or Def on its own, only their product. Plotted with hp across and def up, that's a curved band from top left to bottom right: more HP means less Def is needed to take the same percentage. A special hit gives the same kind of band for hp and spd. Every new hit adds another band, and the feasible region is whatever is inside all of them.</p>
+<p>Hits in a row can also be added up. Between heals the foe's actual HP carries over from one hit to the next, so if three hits take it from 100% to 31%, the three damages together are 69% to 70% of max HP. That's one band covering all three hits, and it's still only about 1% wide no matter how many hits it covers. Leftovers recovery and other known fractions of max HP (poison, Spikes, sandstorm) just shift that total. A string of hits that mixes physical and special moves would tie hp, def and spd together in one condition, so for now we start a new string whenever the move category changes.</p>
+
+<h3>Putting it together</h3>
+<p>Under one key, the feasible region is:</p>
+<ul>
+  <li>a range each for atk, spa and spe;</li>
+  <li>for each value of hp, a range for def and a range for spd, set by the bands;</li>
+  <li>all six under the 127 limit. The limit is the only thing that ties the stats to each other: more points in Atk means fewer left over for bulk.</li>
+</ul>
+<p>The figure shows the hp/def part. Say atk, spa and spe together use 57 points. That leaves \(C = 127 - 57 = 70\) for hp, def and spd, so hp + def can be at most 70 (with spd at 0).</p>
+
+<figure>
+  <div class="scroll">
+  <svg viewBox="0 0 400 370" width="400" height="370" role="img" aria-label="A square with hp across and def up, a curved band from upper left to lower right, and a dashed line hp plus def equals 70 that cuts off the band's lower-right end">
+    <rect x="48" y="16" width="327.6" height="327.6" fill="none" stroke="var(--muted)" stroke-width="1"/>
+    <polygon points=FEAS fill="var(--feas)" fill-opacity="0.45" stroke="none"/>
+    <polygon points=CUT fill="var(--band)" fill-opacity="0.35" stroke="none"/>
+    <polyline points=LO fill="none" stroke="var(--band)" stroke-width="1.6"/>
+    <polyline points=HI fill="none" stroke="var(--band)" stroke-width="1.6"/>
+    <line x1="84.4" y1="16" x2="375.6" y2="307.2" stroke="var(--fg)" stroke-width="1.4" stroke-dasharray="5 4"/>
+    <g font-family="JetBrains Mono, monospace" font-size="11" fill="var(--muted)">
+      <text x="48" y="358" text-anchor="middle">0</text>
+      <text x="375.6" y="358" text-anchor="middle">63</text>
+      <text x="211.8" y="358" text-anchor="middle">hp</text>
+      <text x="40" y="347.6" text-anchor="end">0</text>
+      <text x="40" y="20" text-anchor="end">63</text>
+      <text x="16" y="180" text-anchor="middle" transform="rotate(-90 16 180)">def</text>
+    </g>
+    <g font-family="JetBrains Mono, monospace" font-size="11" fill="var(--fg)">
+      <text x="160" y="56" text-anchor="start">hp + def = 70</text>
+    </g>
+  </svg>
+  </div>
+  <div class="legend">
+    <span><span class="sw" style="background: var(--feas); opacity: .6"></span>feasible</span>
+    <span><span class="sw" style="background: var(--band); opacity: .5"></span>fits the hits, but over the 127 limit</span>
+  </div>
+  <figcaption>A foe with base 100 HP and Def and IV 31, after hits that pin HP × Def to within ±4%. The orange curves are the band's edges. With 70 points left for bulk, the dashed line cuts off the band's lower-right end, where hp and def are both too high to afford.</figcaption>
+</figure>
+
+<p>As hits pile up the region keeps shrinking. If it disappears completely, the key is ruled out.</p>
+
+<h2>Back to whole numbers</h2>
+<p>In the real game points are whole numbers, damage is rounded down at almost every step, and the roll isn't any number from 0.85 to 1 but one of 16 values: 85%, 86%, ..., 100%. That changes what one hit allows. Once damage is around 100 HP or more, the 16 rolls all give different numbers. So for each atk value, only 16 exact damages are possible, and the atk values that match what we saw have gaps between them, like the teeth of a comb.</p>
+<p>So instead of a range, each stat under each key keeps a list of which of the 64 point values (0 to 63) are still possible, stored as a 64-bit mask. A band becomes, for each hp value, a list of the def values still possible. Everything from the continuous picture carries over, with lists of allowed values in place of ranges.</p>
+<p>Keeping the gaps is worth it. Over 5,000 simulated games, keeping exact lists left the foe's Atk at 28.0% of the values it could have had at the start; keeping only ranges left 31.6%.</p>
+
+<h3>Counting and sampling</h3>
+<p>Two things the bot needs from all this:</p>
+<ul>
+  <li><strong>How many spreads are left.</strong> This measures how much we know. Under one key with no evidence, there are 6,137,312,896 whole-number spreads (six values 0 to 63, adding up to at most 127).</li>
+  <li><strong>A random spread from the ones left</strong>, each equally likely, to fill in the foe's team when the bot plays out a possible future.</li>
+</ul>
+<p>Listing all billions of spreads one by one is too slow, but we never have to. The count goes in three steps:</p>
+<ol>
+  <li>For atk, spa and spe together, count how many allowed combinations use 0 points in total, how many use 1, and so on up to 127.</li>
+  <li>Do the same for def and spd, separately for each of the 128 possible hp values (64 point values for each of the two IVs), since the bands make def and spd depend on hp.</li>
+  <li>Pair them up so that everything stays within 127 points.</li>
+</ol>
+<p>Sampling uses the same tables. Pick hp with probability proportional to how many full spreads start with that hp value, then def given hp, and so on through the stats. Each choice is weighted by how many ways it can still be completed, so every feasible spread comes out equally likely.</p>
+
+<h3>How long it takes</h3>
+<p>The time for one Pokémon covers every ability, item and nature it could have, including all 64 IV combinations for each. Metagross, for example, has one ability, 21 items that matter in OU and 25 natures: 525 combinations.</p>
+<div class="tablewrap">
+<table>
+  <thead><tr><th>Case</th><th>per combination</th><th>whole Pokémon (525 combinations)</th></tr></thead>
+  <tbody>
+    <tr><td>today: only the foe's hits on us are used</td><td class="num">22 µs</td><td class="num">11 ms</td></tr>
+    <tr><td>once our hits on the foe are used too</td><td class="num">273 µs</td><td class="num">143 ms</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h3>Next: tracking exact HP</h3>
+<p>The roughly ±1% from a string of hits is all the percentages give if we only compare the first and last bar. We can do better by following the foe's exact HP. For each possible combination of max HP and Def, keep the set of exact HP values the foe could be at right now, and update it after every hit and every heal. If the set ever goes empty, that combination is ruled out. Following max HP, Def and SpD together also lets a string of hits mix physical and special moves.</p>
+
+<h2>In the code</h2>
+<ul>
+  <li><code>src/stat_aux.hpp</code>: <code>StatAux</code> holds one Pokémon's 64-bit masks, one per stat and key (<code>EVPoints</code>). <code>hit_taken</code> handles observation 2.</li>
+  <li><code>SpreadMasks</code> counts and samples. The hp/def and hp/spd lists are its <code>Grid</code>s.</li>
+  <li><code>hit_dealt</code> (observation 3, with exact HP) and <code>speed</code> (observation 1) aren't written yet.</li>
+  <li><code>tools/check_spreads.cpp</code> checks the count and the sampler against brute force.</li>
+</ul>
+</main>
+
+<script>
+window.MathJax = { tex: { inlineMath: [["\\(", "\\)"]], displayMath: [["$$", "$$"]] }, svg: { fontCache: "global" } };
+</script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/mathjax/3.2.2/es5/tex-svg.min.js"></script>

@@ -1,0 +1,232 @@
+<title>Feasible Spreads</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: one reading column, figures and wide equations scroll inside their own boxes. */
+:root {
+  --bg: #f6f7f9;
+  --fg: #1a1e27;
+  --muted: #5a6273;
+  --rule: #d9dde5;
+  --panel: #eceff4;
+  --accent: #2c4cc9;
+  --band: #c8891e;
+  --feas: #2c4cc9;
+  --display: "Bricolage Grotesque", "Helvetica Neue", Arial, sans-serif;
+  --body: "Source Serif 4", Georgia, "Times New Roman", serif;
+  --mono: "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #12151c; --fg: #e3e6ee; --muted: #9aa2b4; --rule: #2b3140;
+    --panel: #1b202a; --accent: #8ea4ff; --band: #e3a94a; --feas: #8ea4ff;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #12151c; --fg: #e3e6ee; --muted: #9aa2b4; --rule: #2b3140;
+  --panel: #1b202a; --accent: #8ea4ff; --band: #e3a94a; --feas: #8ea4ff;
+  color-scheme: dark;
+}
+body {
+  background: var(--bg); color: var(--fg);
+  font: 17px/1.62 var(--body);
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+}
+main { max-width: 42rem; margin: 0 auto; padding-block: 3rem 5rem; display: grid; gap: 0; }
+h1, h2, h3 { font-family: var(--display); text-wrap: balance; line-height: 1.15; }
+h1 { font-size: 2.4rem; font-weight: 700; margin: 0 0 .4rem; letter-spacing: -.01em; }
+h2 { font-size: 1.5rem; font-weight: 700; margin: 3rem 0 .6rem; padding-top: 1rem; border-top: 1px solid var(--rule); }
+h3 { font-size: 1.1rem; font-weight: 500; margin: 1.8rem 0 .3rem; }
+.sub { color: var(--muted); margin: 0 0 1rem; }
+.eyebrow { font: 500 .72rem/1 var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--accent); margin: 0 0 .7rem; }
+p { margin: .65rem 0; }
+code { font-family: var(--mono); font-size: .86em; background: var(--panel); padding: .05em .3em; border-radius: 3px; }
+ul, ol { padding-left: 1.3rem; margin: .5rem 0; }
+li { margin: .3rem 0; }
+.eq { overflow-x: auto; overflow-y: hidden; margin: .8rem 0; }
+mjx-container[display="true"] { margin: .9rem 0 !important; }
+mjx-container { color: var(--fg); }
+.note { color: var(--muted); font-size: .92rem; }
+figure { margin: 1.4rem 0; background: var(--panel); border-radius: 6px; padding: 1rem; }
+figure .scroll { overflow-x: auto; }
+figure svg { display: block; margin: 0 auto; max-width: 100%; height: auto; }
+figcaption { font-size: .9rem; color: var(--muted); margin-top: .6rem; }
+.tablewrap { overflow-x: auto; margin: 1rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: .93rem; }
+th, td { text-align: left; vertical-align: top; padding: .45rem .6rem; border-bottom: 1px solid var(--rule); }
+th { font-family: var(--display); font-weight: 500; font-size: .85rem; color: var(--muted); }
+td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.legend { display: flex; flex-wrap: wrap; gap: .4rem 1.2rem; font: .82rem var(--mono); color: var(--muted); justify-content: center; margin-top: .4rem; }
+.sw { display: inline-block; width: .9em; height: .9em; vertical-align: -.1em; margin-right: .35em; border-radius: 2px; }
+</style>
+
+<main>
+<p class="eyebrow">birch2 · stat aux · 2026-10-19</p>
+<h1>Feasible Spreads</h1>
+<p class="sub">Working out which EV spreads an opposing Pokémon could still have, from what's happened in the battle so far.</p>
+
+<h2>The problem</h2>
+<p>birch2 is a bot for Gen 3 singles on Pokémon Showdown. To pick a move it plays out possible futures of the battle, and to do that it needs a complete opposing team: every Pokémon's moves, item, ability, nature, IVs and EVs. Most of that is hidden. The species shows up on switch-in, and moves, items and abilities show up as they're used, but natures, IVs and EVs never appear in the battle at all.</p>
+<p>They do leave traces, though. A Pokémon that takes a hit and loses 40% has a different amount of bulk from one that loses 60%. A Pokémon that moves before us is at least as fast as we are. This doc is about turning traces like those into a precise answer to one question: <strong>which EV spreads are still possible for this Pokémon?</strong> The bot can then fill in the hidden parts with guesses that never contradict what it has already seen.</p>
+<p>Throughout, "we" are one player and "the foe" is the opponent. We know our own team completely. On the foe's side we only see what the battle shows us, and two things about that matter here:</p>
+<ul>
+  <li>When the foe hits us, we see exactly how much HP we lost.</li>
+  <li>When we hit the foe, we only see its HP bar as a percentage, rounded up to a whole number.</li>
+</ul>
+
+<h2>EVs and points</h2>
+<p>Every Pokémon has up to 510 EVs to spread over its six stats, at most 255 in any one. In Gen 3, with base stat \(B\), level \(L\), IV between 0 and 31, and nature multiplier \(N\) (1.1 for the stat the nature raises, 0.9 for the one it lowers, 1 otherwise), the stats are</p>
+<div class="eq">$$\mathrm{HP} = \left\lfloor \frac{(2B + IV + \lfloor EV/4 \rfloor)\, L}{100} \right\rfloor + L + 10$$</div>
+<div class="eq">$$\mathrm{Atk} = \left\lfloor \left( \left\lfloor \frac{(2B + IV + \lfloor EV/4 \rfloor)\, L}{100} \right\rfloor + 5 \right) N \right\rfloor$$</div>
+<p>and Def, SpA, SpD and Spe work like Atk. (\(\lfloor x \rfloor\) means round down.)</p>
+<p>EVs only ever enter as \(\lfloor EV/4 \rfloor\). 252 and 255 EVs give the same stat, and so do 4 and 7. So we lose nothing by counting in <strong>points</strong> instead, where one point is 4 EVs. Each stat gets 0 to 63 points, and the 510 EV limit becomes 127 points in total.</p>
+<p>From here on, lower case names are points and capitalized names are stats. The six point values are \(\text{hp}, \text{atk}, \text{def}, \text{spa}, \text{spd}, \text{spe}\), each between 0 and 63, adding up to at most 127. HP, Atk and so on are the stats they produce. At level 100 the formulas become</p>
+<div class="eq">$$\mathrm{HP} = 2B + IV + 110 + \text{hp}, \qquad \mathrm{Atk} = \lfloor (2B + IV + 5 + \text{atk})\, N \rfloor$$</div>
+<p>The thing to notice is that each stat depends only on its own points, and more points always means a higher stat.</p>
+
+<h2>Damage</h2>
+<p>Leaving out the rounding, Gen 3 damage is</p>
+<div class="eq">$$\text{dmg} = r \cdot M \cdot \left( k \cdot \frac{\mathrm{Atk}}{\mathrm{Def}} + 2 \right)$$</div>
+<p>where Atk is the attacker's and Def is the defender's. For special moves it's SpA and SpD instead; in Gen 3 the move's type decides which (Fire, Water, Grass, Electric, Ice, Psychic, Dragon and Dark are special). The other pieces:</p>
+<ul>
+  <li>\(r\) is the random roll. Every hit is multiplied by a random number from 0.85 to 1.</li>
+  <li>\(k\) collects everything known that applies before the +2: the attacker's level, the move's power, burn, Reflect and Light Screen, weather.</li>
+  <li>\(M\) collects everything applied after: a critical hit, STAB, type effectiveness.</li>
+</ul>
+<p>Items and abilities that boost a stat, like Choice Band (Atk × 1.5) or Huge Power (Atk × 2), multiply the stat itself.</p>
+
+<h2>Why we fix everything else first</h2>
+<p>Suppose a foe's Earthquake does more damage than we expected. That could mean 252 Atk EVs with an Adamant nature. It could also mean Choice Band with no Atk EVs at all. The same damage says very different things about the EVs depending on the item, nature, ability and IVs. So the EVs only make sense to talk about once those are fixed.</p>
+<p>We call the combination of those four things a <strong>key</strong>:</p>
+<ul>
+  <li><strong>Ability:</strong> one of the species' one or two possible abilities.</li>
+  <li><strong>Item:</strong> most items, like Leftovers or berries, don't change stats or damage, and they all count as one case here. The ones that do are Choice Band, the type boosters (Charcoal, Magnet, Mystic Water and so on, which boost moves of one type by 10%), Macho Brace (halves Speed), Quick Claw (sometimes lets the holder move first), and a few species items like Thick Club for Marowak and Soul Dew for Latios and Latias. That's about 24 cases.</li>
+  <li><strong>Nature:</strong> one of 25.</li>
+  <li><strong>IVs:</strong> we assume each IV is either 31 (the usual) or 0, which gives 64 combinations across six stats. Sets built for a particular Hidden Power type often use IV 30 in a few stats; we treat 30 as 31, which is off by one stat point.</li>
+</ul>
+<p>That's at most 2 × 24 × 25 × 64 = 76,800 keys per Pokémon. Under one key, every multiplier in the formulas above is a known number, and the only unknowns left are the six point values.</p>
+
+<h2>The feasible region</h2>
+<p>Until the last section, we'll pretend points can be any real number from 0 to 63, not just whole numbers. The real game uses whole numbers and rounds at every step, which makes the possible values patchy. Treating them as continuous lets us talk about ranges and shapes instead, and the ideas carry over.</p>
+<p>Before we've seen anything, every allocation of points is possible:</p>
+<div class="eq">$$P = \Big\{ (\text{hp}, \text{atk}, \text{def}, \text{spa}, \text{spd}, \text{spe}) \in [0, 63]^6 \;:\; \text{hp} + \text{atk} + \text{def} + \text{spa} + \text{spd} + \text{spe} \le 127 \Big\}$$</div>
+<p>In words: six numbers, each from 0 to 63, adding up to at most 127. Geometrically it's a six-dimensional box with one corner sliced off by the 127 limit. A shape like that, cut out by flat walls, is called a polytope.</p>
+<p>Each thing we see in the battle rules out some of these allocations. An allocation is <strong>feasible</strong> under a key if, with that key, it could have produced everything we've seen so far. The set of feasible allocations is the key's <strong>feasible region</strong>. It starts as all of \(P\) and only ever shrinks.</p>
+<p>For each foe Pokémon we keep every key it could have, each with its own feasible region. When a key's region becomes empty, no EV spread at all explains the battle under that key, so the key is ruled out. This is how items and natures get revealed indirectly. If a Heracross hits harder than any spread could with Leftovers, every Leftovers key dies, and what's left is Choice Band (or Guts, if it was statused). Keeping whole keys, rather than a separate list of possible items and a separate list of possible abilities, matters because the survivors can depend on each other: "Choice Band, but only if the ability is Swarm" is something only the combined list can say.</p>
+
+<h2>What we observe</h2>
+<p>Three kinds of event tell us about points:</p>
+<ol>
+  <li><strong>Turn order</strong> tells us about spe.</li>
+  <li><strong>The foe hitting us</strong> tells us about atk or spa.</li>
+  <li><strong>Us hitting the foe</strong> tells us about hp and def together, or hp and spd together.</li>
+</ol>
+
+<h3>1. Turn order</h3>
+<p>We know our own Speed exactly. If the foe uses a move of the same priority as ours and goes first, its Speed is at least ours. If it goes second, its Speed is at most ours. (Equal Speeds are a coin flip, so either order is possible on a tie.) Since Spe goes up with spe, each of these becomes a lower or an upper limit on spe. Under a Quick Claw key, going first doesn't count, since it might have been the Claw.</p>
+
+<h3>2. The foe hits us</h3>
+<p>We see exactly how much HP we lost, and we know everything on our side: our Def, SpD and HP, our stat boosts, the weather and screens, and whether it was a critical hit. What we don't know is the roll and the foe's Atk (or SpA, for a special move).</p>
+<p>Higher Atk means more damage. So the atk values that could have produced this damage, with some roll between 0.85 and 1, form a range: \(a \le \text{atk} \le b\). The low end is the atk that does this damage on the highest roll, and the high end the atk that does it on the lowest roll. A second hit gives a second range, and atk has to be in both.</p>
+<p>Taken together, observations of types 1 and 2 just give a range for each of atk, spa and spe, which narrows as the battle goes on.</p>
+
+<h3>3. We hit the foe</h3>
+<p>This one is harder, for two reasons. We only see the foe's HP as a percentage, and that percentage depends on two unknowns at once: its Def and its max HP. Losing 30% could mean low Def and lots of HP, or high Def and little HP.</p>
+<p>First, what the percentage tells us. Showdown shows the foe's HP as \(\lceil 100 \cdot \text{current HP} / \mathrm{HP} \rceil\) percent, rounded up, and caps it at 99 unless the foe is at full. So a bar showing 57% means the current HP is somewhere between 56% and 57% of max HP. If a hit takes the bar from 80% to 57%, the true damage was somewhere between 22% and 24% of max HP. Call those two fractions \(f_{lo}\) and \(f_{hi}\). From full HP the starting point is known exactly, so the range is half as wide.</p>
+<p>The hit is possible when some roll between 0.85 and 1 gives a damage inside that range:</p>
+<div class="eq">$$0.85 \cdot M \left( k\,\frac{\mathrm{Atk}}{\mathrm{Def}} + 2 \right) \le f_{hi} \cdot \mathrm{HP} \quad\text{and}\quad M \left( k\,\frac{\mathrm{Atk}}{\mathrm{Def}} + 2 \right) \ge f_{lo} \cdot \mathrm{HP}$$</div>
+<p>This time Atk is ours, so it's known, and Def and HP are the foe's. The +2 is small, and if we drop it the two conditions rearrange to</p>
+<div class="eq">$$a \le \mathrm{HP} \cdot \mathrm{Def} \le b, \qquad a = \frac{0.85\, M k\, \mathrm{Atk}}{f_{hi}}, \quad b = \frac{M k\, \mathrm{Atk}}{f_{lo}}$$</div>
+<p>So one hit doesn't limit HP or Def on its own, only their product. Plotted with hp across and def up, that's a curved band from top left to bottom right: more HP means less Def is needed to take the same percentage. A special hit gives the same kind of band for hp and spd. Every new hit adds another band, and the feasible region is whatever is inside all of them.</p>
+<p>Hits in a row can also be added up. Between heals the foe's actual HP carries over from one hit to the next, so if three hits take it from 100% to 31%, the three damages together are 69% to 70% of max HP. That's one band covering all three hits, and it's still only about 1% wide no matter how many hits it covers. Leftovers recovery and other known fractions of max HP (poison, Spikes, sandstorm) just shift that total. A string of hits that mixes physical and special moves would tie hp, def and spd together in one condition, so for now we start a new string whenever the move category changes.</p>
+
+<h3>Putting it together</h3>
+<p>Under one key, the feasible region is:</p>
+<ul>
+  <li>a range each for atk, spa and spe;</li>
+  <li>for each value of hp, a range for def and a range for spd, set by the bands;</li>
+  <li>all six under the 127 limit. The limit is the only thing that ties the stats to each other: more points in Atk means fewer left over for bulk.</li>
+</ul>
+<p>The figure shows the hp/def part. Say atk, spa and spe together use 57 points. That leaves \(C = 127 - 57 = 70\) for hp, def and spd, so hp + def can be at most 70 (with spd at 0).</p>
+
+<figure>
+  <div class="scroll">
+  <svg viewBox="0 0 400 370" width="400" height="370" role="img" aria-label="A square with hp across and def up, a curved band from upper left to lower right, and a dashed line hp plus def equals 70 that cuts off the band's lower-right end">
+    <rect x="48" y="16" width="327.6" height="327.6" fill="none" stroke="var(--muted)" stroke-width="1"/>
+    <polygon points="48.0,24.1 48.8,24.8 49.6,25.5 50.5,26.3 51.3,27.0 52.1,27.7 52.9,28.4 53.7,29.1 54.6,29.8 55.4,30.5 56.2,31.2 57.0,31.9 57.9,32.7 58.7,33.4 59.5,34.1 60.3,34.8 61.1,35.5 62.0,36.2 62.8,36.9 63.6,37.6 64.4,38.3 65.2,39.0 66.1,39.7 66.9,40.4 67.7,41.1 68.5,41.8 69.3,42.5 70.2,43.2 71.0,43.9 71.8,44.6 72.6,45.3 73.5,46.0 74.3,46.7 75.1,47.4 75.9,48.1 76.7,48.8 77.6,49.5 78.4,50.2 79.2,50.9 80.0,51.5 80.8,52.2 81.7,52.9 82.5,53.6 83.3,54.3 84.1,55.0 84.9,55.7 85.8,56.4 86.6,57.1 87.4,57.7 88.2,58.4 89.1,59.1 89.9,59.8 90.7,60.5 91.5,61.2 92.3,61.8 93.2,62.5 94.0,63.2 94.8,63.9 95.6,64.6 96.4,65.2 97.3,65.9 98.1,66.6 98.9,67.3 99.7,68.0 100.5,68.6 101.4,69.3 102.2,70.0 103.0,70.7 103.8,71.3 104.7,72.0 105.5,72.7 106.3,73.3 107.1,74.0 107.9,74.7 108.8,75.4 109.6,76.0 110.4,76.7 111.2,77.4 112.0,78.0 112.9,78.7 113.7,79.4 114.5,80.0 115.3,80.7 116.1,81.4 117.0,82.0 117.8,82.7 118.6,83.3 119.4,84.0 120.3,84.7 121.1,85.3 121.9,86.0 122.7,86.6 123.5,87.3 124.4,88.0 125.2,88.6 126.0,89.3 126.8,89.9 127.6,90.6 128.5,91.3 129.3,91.9 130.1,92.6 130.9,93.2 131.7,93.9 132.6,94.5 133.4,95.2 134.2,95.8 135.0,96.5 135.9,97.1 136.7,97.8 137.5,98.4 138.3,99.1 139.1,99.7 140.0,100.4 140.8,101.0 141.6,101.7 142.4,102.3 143.2,103.0 144.1,103.6 144.9,104.2 145.7,104.9 146.5,105.5 147.3,106.2 148.2,106.8 149.0,107.5 149.8,108.1 150.6,108.7 151.5,109.4 152.3,110.0 153.1,110.7 153.9,111.3 154.7,111.9 155.6,112.6 156.4,113.2 157.2,113.8 158.0,114.5 158.8,115.1 159.7,115.7 160.5,116.4 161.3,117.0 162.1,117.6 162.9,118.3 163.8,118.9 164.6,119.5 165.4,120.2 166.2,120.8 167.1,121.4 167.9,122.1 168.7,122.7 169.5,123.3 170.3,123.9 171.2,124.6 172.0,125.2 172.8,125.8 173.6,126.4 174.4,127.1 175.3,127.7 176.1,128.3 176.9,128.9 177.7,129.6 178.5,130.2 179.4,130.8 180.2,131.4 181.0,132.0 181.8,132.7 182.7,133.3 183.5,133.9 184.3,134.5 185.1,135.1 185.9,135.7 186.8,136.4 187.6,137.0 188.4,137.6 189.2,138.2 190.0,138.8 190.9,139.4 191.7,140.0 192.5,140.7 193.3,141.3 194.1,141.9 195.0,142.5 195.8,143.1 196.6,143.7 197.4,144.3 198.3,144.9 199.1,145.5 199.9,146.1 200.7,146.8 201.5,147.4 202.4,148.0 203.2,148.6 204.0,149.2 204.8,149.8 205.6,150.4 206.5,151.0 207.3,151.6 208.1,152.2 208.9,152.8 209.7,153.4 210.6,154.0 211.4,154.6 212.2,155.2 213.0,155.8 213.9,156.4 214.7,157.0 215.5,157.6 216.3,158.2 217.1,158.8 218.0,159.4 218.8,160.0 219.6,160.6 220.4,161.2 221.2,161.8 222.1,162.4 222.9,163.0 223.7,163.6 224.5,164.1 225.3,164.7 226.2,165.3 227.0,165.9 227.8,166.5 228.6,167.1 229.5,167.7 230.3,168.3 231.1,168.9 231.9,169.5 232.7,170.0 233.6,170.6 234.4,171.2 235.2,171.8 236.0,172.4 236.8,173.0 237.7,173.6 238.5,174.1 239.3,174.7 240.1,175.3 240.9,175.9 241.8,176.5 242.6,177.1 243.4,177.6 244.2,178.2 245.1,178.8 245.9,179.4 246.7,180.0 247.5,180.5 248.3,181.1 249.2,181.7 250.0,182.3 250.8,182.9 251.6,183.4 252.4,184.0 253.3,184.9 254.1,185.7 254.9,186.5 255.7,187.3 256.5,188.1 257.4,189.0 258.2,189.8 259.0,190.6 259.8,191.4 260.7,192.3 261.5,193.1 262.3,193.9 263.1,194.7 263.9,195.5 264.8,196.4 265.6,197.2 266.4,198.0 267.2,198.8 268.0,199.6 268.9,200.5 269.7,201.3 270.5,202.1 271.3,202.9 272.1,203.7 273.0,204.6 273.8,205.4 274.6,206.2 275.4,207.0 276.3,207.9 277.1,208.7 277.9,209.5 278.7,210.3 279.5,211.1 280.4,212.0 281.2,212.8 282.0,213.6 282.8,214.4 283.6,215.2 284.5,216.1 285.3,216.9 286.1,217.7 286.9,218.5 287.7,219.3 288.6,220.2 289.4,221.0 290.2,221.8 291.0,222.6 291.9,223.5 292.7,224.3 293.5,225.1 294.3,225.9 295.1,226.7 296.0,227.6 296.8,228.4 297.6,229.2 298.4,230.0 299.2,230.8 300.1,231.7 300.9,232.5 301.7,233.3 302.5,234.1 303.3,234.9 304.2,235.8 305.0,236.6 305.8,237.4 306.6,238.2 307.5,239.1 308.3,239.9 309.1,240.7 309.9,241.5 310.7,242.3 311.6,243.2 312.4,244.0 313.2,244.8 314.0,245.6 314.8,246.4 315.7,247.3 316.5,248.1 317.3,248.9 318.1,249.7 318.9,250.5 319.8,251.4 320.6,252.2 321.4,253.0 322.2,253.8 323.1,254.7 323.9,255.5 324.7,256.3 325.5,257.1 326.3,257.9 327.2,258.8 328.0,259.6 328.8,260.4 329.6,261.2 330.4,262.0 331.3,262.9 332.1,263.7 332.9,264.5 333.7,265.3 334.5,266.1 335.4,267.0 336.2,267.8 337.0,268.6 337.8,269.4 338.7,270.3 339.5,271.1 340.3,271.9 341.1,272.7 341.9,273.5 342.8,274.4 343.6,275.2 344.4,276.0 345.2,276.8 346.0,277.6 346.9,278.5 347.7,279.3 348.5,280.1 349.3,280.9 350.1,281.7 351.0,282.6 351.8,283.4 352.6,284.2 353.4,285.0 354.3,285.9 355.1,286.7 355.9,287.5 356.7,288.3 357.5,289.1 358.4,290.0 359.2,290.8 360.0,291.6 360.8,292.4 361.6,293.2 362.5,294.1 363.3,294.9 364.1,295.7 364.9,296.5 365.7,297.3 366.6,298.2 367.4,299.0 368.2,299.8 369.0,300.6 369.9,301.5 370.7,302.3 371.5,303.1 372.3,303.9 373.1,304.7 374.0,305.6 374.8,306.4 375.6,307.2 375.6,343.6 374.8,343.6 374.0,343.6 373.1,343.6 372.3,343.6 371.5,343.6 370.7,343.6 369.9,343.6 369.0,343.6 368.2,343.6 367.4,343.6 366.6,343.6 365.7,343.6 364.9,343.6 364.1,343.6 363.3,343.6 362.5,343.6 361.6,343.6 360.8,343.6 360.0,343.6 359.2,343.6 358.4,343.6 357.5,343.6 356.7,343.6 355.9,343.6 355.1,343.6 354.3,343.6 353.4,343.6 352.6,343.6 351.8,343.6 351.0,343.6 350.1,343.6 349.3,343.6 348.5,343.6 347.7,343.6 346.9,343.6 346.0,343.6 345.2,343.6 344.4,343.6 343.6,343.6 342.8,343.6 341.9,343.6 341.1,343.6 340.3,343.6 339.5,343.6 338.7,343.6 337.8,343.6 337.0,343.2 336.2,342.7 335.4,342.2 334.5,341.7 333.7,341.2 332.9,340.7 332.1,340.2 331.3,339.7 330.4,339.3 329.6,338.8 328.8,338.3 328.0,337.8 327.2,337.3 326.3,336.8 325.5,336.3 324.7,335.8 323.9,335.3 323.1,334.8 322.2,334.3 321.4,333.8 320.6,333.3 319.8,332.8 318.9,332.3 318.1,331.8 317.3,331.3 316.5,330.8 315.7,330.3 314.8,329.8 314.0,329.3 313.2,328.8 312.4,328.3 311.6,327.8 310.7,327.3 309.9,326.8 309.1,326.3 308.3,325.8 307.5,325.3 306.6,324.8 305.8,324.3 305.0,323.8 304.2,323.3 303.3,322.8 302.5,322.3 301.7,321.8 300.9,321.3 300.1,320.8 299.2,320.3 298.4,319.8 297.6,319.3 296.8,318.7 296.0,318.2 295.1,317.7 294.3,317.2 293.5,316.7 292.7,316.2 291.9,315.7 291.0,315.2 290.2,314.7 289.4,314.2 288.6,313.6 287.7,313.1 286.9,312.6 286.1,312.1 285.3,311.6 284.5,311.1 283.6,310.6 282.8,310.0 282.0,309.5 281.2,309.0 280.4,308.5 279.5,308.0 278.7,307.5 277.9,306.9 277.1,306.4 276.3,305.9 275.4,305.4 274.6,304.9 273.8,304.4 273.0,303.8 272.1,303.3 271.3,302.8 270.5,302.3 269.7,301.7 268.9,301.2 268.0,300.7 267.2,300.2 266.4,299.7 265.6,299.1 264.8,298.6 263.9,298.1 263.1,297.6 262.3,297.0 261.5,296.5 260.7,296.0 259.8,295.4 259.0,294.9 258.2,294.4 257.4,293.9 256.5,293.3 255.7,292.8 254.9,292.3 254.1,291.7 253.3,291.2 252.4,290.7 251.6,290.1 250.8,289.6 250.0,289.1 249.2,288.6 248.3,288.0 247.5,287.5 246.7,286.9 245.9,286.4 245.1,285.9 244.2,285.3 243.4,284.8 242.6,284.3 241.8,283.7 240.9,283.2 240.1,282.7 239.3,282.1 238.5,281.6 237.7,281.0 236.8,280.5 236.0,280.0 235.2,279.4 234.4,278.9 233.6,278.3 232.7,277.8 231.9,277.3 231.1,276.7 230.3,276.2 229.5,275.6 228.6,275.1 227.8,274.5 227.0,274.0 226.2,273.4 225.3,272.9 224.5,272.4 223.7,271.8 222.9,271.3 222.1,270.7 221.2,270.2 220.4,269.6 219.6,269.1 218.8,268.5 218.0,268.0 217.1,267.4 216.3,266.9 215.5,266.3 214.7,265.8 213.9,265.2 213.0,264.7 212.2,264.1 211.4,263.5 210.6,263.0 209.7,262.4 208.9,261.9 208.1,261.3 207.3,260.8 206.5,260.2 205.6,259.7 204.8,259.1 204.0,258.5 203.2,258.0 202.4,257.4 201.5,256.9 200.7,256.3 199.9,255.7 199.1,255.2 198.3,254.6 197.4,254.1 196.6,253.5 195.8,252.9 195.0,252.4 194.1,251.8 193.3,251.2 192.5,250.7 191.7,250.1 190.9,249.5 190.0,249.0 189.2,248.4 188.4,247.8 187.6,247.3 186.8,246.7 185.9,246.1 185.1,245.6 184.3,245.0 183.5,244.4 182.7,243.9 181.8,243.3 181.0,242.7 180.2,242.1 179.4,241.6 178.5,241.0 177.7,240.4 176.9,239.8 176.1,239.3 175.3,238.7 174.4,238.1 173.6,237.5 172.8,237.0 172.0,236.4 171.2,235.8 170.3,235.2 169.5,234.7 168.7,234.1 167.9,233.5 167.1,232.9 166.2,232.3 165.4,231.8 164.6,231.2 163.8,230.6 162.9,230.0 162.1,229.4 161.3,228.8 160.5,228.3 159.7,227.7 158.8,227.1 158.0,226.5 157.2,225.9 156.4,225.3 155.6,224.7 154.7,224.1 153.9,223.6 153.1,223.0 152.3,222.4 151.5,221.8 150.6,221.2 149.8,220.6 149.0,220.0 148.2,219.4 147.3,218.8 146.5,218.2 145.7,217.6 144.9,217.1 144.1,216.5 143.2,215.9 142.4,215.3 141.6,214.7 140.8,214.1 140.0,213.5 139.1,212.9 138.3,212.3 137.5,211.7 136.7,211.1 135.9,210.5 135.0,209.9 134.2,209.3 133.4,208.7 132.6,208.1 131.7,207.5 130.9,206.9 130.1,206.3 129.3,205.7 128.5,205.1 127.6,204.5 126.8,203.9 126.0,203.2 125.2,202.6 124.4,202.0 123.5,201.4 122.7,200.8 121.9,200.2 121.1,199.6 120.3,199.0 119.4,198.4 118.6,197.8 117.8,197.2 117.0,196.5 116.1,195.9 115.3,195.3 114.5,194.7 113.7,194.1 112.9,193.5 112.0,192.9 111.2,192.2 110.4,191.6 109.6,191.0 108.8,190.4 107.9,189.8 107.1,189.2 106.3,188.5 105.5,187.9 104.7,187.3 103.8,186.7 103.0,186.0 102.2,185.4 101.4,184.8 100.5,184.2 99.7,183.6 98.9,182.9 98.1,182.3 97.3,181.7 96.4,181.1 95.6,180.4 94.8,179.8 94.0,179.2 93.2,178.5 92.3,177.9 91.5,177.3 90.7,176.7 89.9,176.0 89.1,175.4 88.2,174.8 87.4,174.1 86.6,173.5 85.8,172.9 84.9,172.2 84.1,171.6 83.3,171.0 82.5,170.3 81.7,169.7 80.8,169.1 80.0,168.4 79.2,167.8 78.4,167.1 77.6,166.5 76.7,165.9 75.9,165.2 75.1,164.6 74.3,163.9 73.5,163.3 72.6,162.6 71.8,162.0 71.0,161.4 70.2,160.7 69.3,160.1 68.5,159.4 67.7,158.8 66.9,158.1 66.1,157.5 65.2,156.8 64.4,156.2 63.6,155.5 62.8,154.9 62.0,154.2 61.1,153.6 60.3,152.9 59.5,152.3 58.7,151.6 57.9,151.0 57.0,150.3 56.2,149.7 55.4,149.0 54.6,148.4 53.7,147.7 52.9,147.0 52.1,146.4 51.3,145.7 50.5,145.1 49.6,144.4 48.8,143.7 48.0,143.1" fill="var(--feas)" fill-opacity="0.45" stroke="none"/>
+    <polygon points="252.4,184.0 253.3,184.6 254.1,185.2 254.9,185.7 255.7,186.3 256.5,186.9 257.4,187.4 258.2,188.0 259.0,188.6 259.8,189.2 260.7,189.7 261.5,190.3 262.3,190.9 263.1,191.4 263.9,192.0 264.8,192.6 265.6,193.2 266.4,193.7 267.2,194.3 268.0,194.9 268.9,195.4 269.7,196.0 270.5,196.6 271.3,197.1 272.1,197.7 273.0,198.2 273.8,198.8 274.6,199.4 275.4,199.9 276.3,200.5 277.1,201.1 277.9,201.6 278.7,202.2 279.5,202.7 280.4,203.3 281.2,203.9 282.0,204.4 282.8,205.0 283.6,205.5 284.5,206.1 285.3,206.7 286.1,207.2 286.9,207.8 287.7,208.3 288.6,208.9 289.4,209.4 290.2,210.0 291.0,210.5 291.9,211.1 292.7,211.7 293.5,212.2 294.3,212.8 295.1,213.3 296.0,213.9 296.8,214.4 297.6,215.0 298.4,215.5 299.2,216.1 300.1,216.6 300.9,217.2 301.7,217.7 302.5,218.3 303.3,218.8 304.2,219.4 305.0,219.9 305.8,220.4 306.6,221.0 307.5,221.5 308.3,222.1 309.1,222.6 309.9,223.2 310.7,223.7 311.6,224.3 312.4,224.8 313.2,225.3 314.0,225.9 314.8,226.4 315.7,227.0 316.5,227.5 317.3,228.0 318.1,228.6 318.9,229.1 319.8,229.7 320.6,230.2 321.4,230.7 322.2,231.3 323.1,231.8 323.9,232.3 324.7,232.9 325.5,233.4 326.3,234.0 327.2,234.5 328.0,235.0 328.8,235.6 329.6,236.1 330.4,236.6 331.3,237.2 332.1,237.7 332.9,238.2 333.7,238.8 334.5,239.3 335.4,239.8 336.2,240.3 337.0,240.9 337.8,241.4 338.7,241.9 339.5,242.5 340.3,243.0 341.1,243.5 341.9,244.0 342.8,244.6 343.6,245.1 344.4,245.6 345.2,246.1 346.0,246.7 346.9,247.2 347.7,247.7 348.5,248.2 349.3,248.8 350.1,249.3 351.0,249.8 351.8,250.3 352.6,250.9 353.4,251.4 354.3,251.9 355.1,252.4 355.9,252.9 356.7,253.5 357.5,254.0 358.4,254.5 359.2,255.0 360.0,255.5 360.8,256.1 361.6,256.6 362.5,257.1 363.3,257.6 364.1,258.1 364.9,258.6 365.7,259.2 366.6,259.7 367.4,260.2 368.2,260.7 369.0,261.2 369.9,261.7 370.7,262.2 371.5,262.7 372.3,263.3 373.1,263.8 374.0,264.3 374.8,264.8 375.6,265.3 375.6,307.2 374.8,306.4 374.0,305.6 373.1,304.7 372.3,303.9 371.5,303.1 370.7,302.3 369.9,301.5 369.0,300.6 368.2,299.8 367.4,299.0 366.6,298.2 365.7,297.3 364.9,296.5 364.1,295.7 363.3,294.9 362.5,294.1 361.6,293.2 360.8,292.4 360.0,291.6 359.2,290.8 358.4,290.0 357.5,289.1 356.7,288.3 355.9,287.5 355.1,286.7 354.3,285.9 353.4,285.0 352.6,284.2 351.8,283.4 351.0,282.6 350.1,281.7 349.3,280.9 348.5,280.1 347.7,279.3 346.9,278.5 346.0,277.6 345.2,276.8 344.4,276.0 343.6,275.2 342.8,274.4 341.9,273.5 341.1,272.7 340.3,271.9 339.5,271.1 338.7,270.3 337.8,269.4 337.0,268.6 336.2,267.8 335.4,267.0 334.5,266.1 333.7,265.3 332.9,264.5 332.1,263.7 331.3,262.9 330.4,262.0 329.6,261.2 328.8,260.4 328.0,259.6 327.2,258.8 326.3,257.9 325.5,257.1 324.7,256.3 323.9,255.5 323.1,254.7 322.2,253.8 321.4,253.0 320.6,252.2 319.8,251.4 318.9,250.5 318.1,249.7 317.3,248.9 316.5,248.1 315.7,247.3 314.8,246.4 314.0,245.6 313.2,244.8 312.4,244.0 311.6,243.2 310.7,242.3 309.9,241.5 309.1,240.7 308.3,239.9 307.5,239.1 306.6,238.2 305.8,237.4 305.0,236.6 304.2,235.8 303.3,234.9 302.5,234.1 301.7,233.3 300.9,232.5 300.1,231.7 299.2,230.8 298.4,230.0 297.6,229.2 296.8,228.4 296.0,227.6 295.1,226.7 294.3,225.9 293.5,225.1 292.7,224.3 291.9,223.5 291.0,222.6 290.2,221.8 289.4,221.0 288.6,220.2 287.7,219.3 286.9,218.5 286.1,217.7 285.3,216.9 284.5,216.1 283.6,215.2 282.8,214.4 282.0,213.6 281.2,212.8 280.4,212.0 279.5,211.1 278.7,210.3 277.9,209.5 277.1,208.7 276.3,207.9 275.4,207.0 274.6,206.2 273.8,205.4 273.0,204.6 272.1,203.7 271.3,202.9 270.5,202.1 269.7,201.3 268.9,200.5 268.0,199.6 267.2,198.8 266.4,198.0 265.6,197.2 264.8,196.4 263.9,195.5 263.1,194.7 262.3,193.9 261.5,193.1 260.7,192.3 259.8,191.4 259.0,190.6 258.2,189.8 257.4,189.0 256.5,188.1 255.7,187.3 254.9,186.5 254.1,185.7 253.3,184.9 252.4,184.0" fill="var(--band)" fill-opacity="0.35" stroke="none"/>
+    <polyline points="48.0,143.1 48.8,143.7 49.6,144.4 50.5,145.1 51.3,145.7 52.1,146.4 52.9,147.0 53.7,147.7 54.6,148.4 55.4,149.0 56.2,149.7 57.0,150.3 57.9,151.0 58.7,151.6 59.5,152.3 60.3,152.9 61.1,153.6 62.0,154.2 62.8,154.9 63.6,155.5 64.4,156.2 65.2,156.8 66.1,157.5 66.9,158.1 67.7,158.8 68.5,159.4 69.3,160.1 70.2,160.7 71.0,161.4 71.8,162.0 72.6,162.6 73.5,163.3 74.3,163.9 75.1,164.6 75.9,165.2 76.7,165.9 77.6,166.5 78.4,167.1 79.2,167.8 80.0,168.4 80.8,169.1 81.7,169.7 82.5,170.3 83.3,171.0 84.1,171.6 84.9,172.2 85.8,172.9 86.6,173.5 87.4,174.1 88.2,174.8 89.1,175.4 89.9,176.0 90.7,176.7 91.5,177.3 92.3,177.9 93.2,178.5 94.0,179.2 94.8,179.8 95.6,180.4 96.4,181.1 97.3,181.7 98.1,182.3 98.9,182.9 99.7,183.6 100.5,184.2 101.4,184.8 102.2,185.4 103.0,186.0 103.8,186.7 104.7,187.3 105.5,187.9 106.3,188.5 107.1,189.2 107.9,189.8 108.8,190.4 109.6,191.0 110.4,191.6 111.2,192.2 112.0,192.9 112.9,193.5 113.7,194.1 114.5,194.7 115.3,195.3 116.1,195.9 117.0,196.5 117.8,197.2 118.6,197.8 119.4,198.4 120.3,199.0 121.1,199.6 121.9,200.2 122.7,200.8 123.5,201.4 124.4,202.0 125.2,202.6 126.0,203.2 126.8,203.9 127.6,204.5 128.5,205.1 129.3,205.7 130.1,206.3 130.9,206.9 131.7,207.5 132.6,208.1 133.4,208.7 134.2,209.3 135.0,209.9 135.9,210.5 136.7,211.1 137.5,211.7 138.3,212.3 139.1,212.9 140.0,213.5 140.8,214.1 141.6,214.7 142.4,215.3 143.2,215.9 144.1,216.5 144.9,217.1 145.7,217.6 146.5,218.2 147.3,218.8 148.2,219.4 149.0,220.0 149.8,220.6 150.6,221.2 151.5,221.8 152.3,222.4 153.1,223.0 153.9,223.6 154.7,224.1 155.6,224.7 156.4,225.3 157.2,225.9 158.0,226.5 158.8,227.1 159.7,227.7 160.5,228.3 161.3,228.8 162.1,229.4 162.9,230.0 163.8,230.6 164.6,231.2 165.4,231.8 166.2,232.3 167.1,232.9 167.9,233.5 168.7,234.1 169.5,234.7 170.3,235.2 171.2,235.8 172.0,236.4 172.8,237.0 173.6,237.5 174.4,238.1 175.3,238.7 176.1,239.3 176.9,239.8 177.7,240.4 178.5,241.0 179.4,241.6 180.2,242.1 181.0,242.7 181.8,243.3 182.7,243.9 183.5,244.4 184.3,245.0 185.1,245.6 185.9,246.1 186.8,246.7 187.6,247.3 188.4,247.8 189.2,248.4 190.0,249.0 190.9,249.5 191.7,250.1 192.5,250.7 193.3,251.2 194.1,251.8 195.0,252.4 195.8,252.9 196.6,253.5 197.4,254.1 198.3,254.6 199.1,255.2 199.9,255.7 200.7,256.3 201.5,256.9 202.4,257.4 203.2,258.0 204.0,258.5 204.8,259.1 205.6,259.7 206.5,260.2 207.3,260.8 208.1,261.3 208.9,261.9 209.7,262.4 210.6,263.0 211.4,263.5 212.2,264.1 213.0,264.7 213.9,265.2 214.7,265.8 215.5,266.3 216.3,266.9 217.1,267.4 218.0,268.0 218.8,268.5 219.6,269.1 220.4,269.6 221.2,270.2 222.1,270.7 222.9,271.3 223.7,271.8 224.5,272.4 225.3,272.9 226.2,273.4 227.0,274.0 227.8,274.5 228.6,275.1 229.5,275.6 230.3,276.2 231.1,276.7 231.9,277.3 232.7,277.8 233.6,278.3 234.4,278.9 235.2,279.4 236.0,280.0 236.8,280.5 237.7,281.0 238.5,281.6 239.3,282.1 240.1,282.7 240.9,283.2 241.8,283.7 242.6,284.3 243.4,284.8 244.2,285.3 245.1,285.9 245.9,286.4 246.7,286.9 247.5,287.5 248.3,288.0 249.2,288.6 250.0,289.1 250.8,289.6 251.6,290.1 252.4,290.7 253.3,291.2 254.1,291.7 254.9,292.3 255.7,292.8 256.5,293.3 257.4,293.9 258.2,294.4 259.0,294.9 259.8,295.4 260.7,296.0 261.5,296.5 262.3,297.0 263.1,297.6 263.9,298.1 264.8,298.6 265.6,299.1 266.4,299.7 267.2,300.2 268.0,300.7 268.9,301.2 269.7,301.7 270.5,302.3 271.3,302.8 272.1,303.3 273.0,303.8 273.8,304.4 274.6,304.9 275.4,305.4 276.3,305.9 277.1,306.4 277.9,306.9 278.7,307.5 279.5,308.0 280.4,308.5 281.2,309.0 282.0,309.5 282.8,310.0 283.6,310.6 284.5,311.1 285.3,311.6 286.1,312.1 286.9,312.6 287.7,313.1 288.6,313.6 289.4,314.2 290.2,314.7 291.0,315.2 291.9,315.7 292.7,316.2 293.5,316.7 294.3,317.2 295.1,317.7 296.0,318.2 296.8,318.7 297.6,319.3 298.4,319.8 299.2,320.3 300.1,320.8 300.9,321.3 301.7,321.8 302.5,322.3 303.3,322.8 304.2,323.3 305.0,323.8 305.8,324.3 306.6,324.8 307.5,325.3 308.3,325.8 309.1,326.3 309.9,326.8 310.7,327.3 311.6,327.8 312.4,328.3 313.2,328.8 314.0,329.3 314.8,329.8 315.7,330.3 316.5,330.8 317.3,331.3 318.1,331.8 318.9,332.3 319.8,332.8 320.6,333.3 321.4,333.8 322.2,334.3 323.1,334.8 323.9,335.3 324.7,335.8 325.5,336.3 326.3,336.8 327.2,337.3 328.0,337.8 328.8,338.3 329.6,338.8 330.4,339.3 331.3,339.7 332.1,340.2 332.9,340.7 333.7,341.2 334.5,341.7 335.4,342.2 336.2,342.7 337.0,343.2" fill="none" stroke="var(--band)" stroke-width="1.6"/>
+    <polyline points="48.0,24.1 48.8,24.8 49.6,25.5 50.5,26.3 51.3,27.0 52.1,27.7 52.9,28.4 53.7,29.1 54.6,29.8 55.4,30.5 56.2,31.2 57.0,31.9 57.9,32.7 58.7,33.4 59.5,34.1 60.3,34.8 61.1,35.5 62.0,36.2 62.8,36.9 63.6,37.6 64.4,38.3 65.2,39.0 66.1,39.7 66.9,40.4 67.7,41.1 68.5,41.8 69.3,42.5 70.2,43.2 71.0,43.9 71.8,44.6 72.6,45.3 73.5,46.0 74.3,46.7 75.1,47.4 75.9,48.1 76.7,48.8 77.6,49.5 78.4,50.2 79.2,50.9 80.0,51.5 80.8,52.2 81.7,52.9 82.5,53.6 83.3,54.3 84.1,55.0 84.9,55.7 85.8,56.4 86.6,57.1 87.4,57.7 88.2,58.4 89.1,59.1 89.9,59.8 90.7,60.5 91.5,61.2 92.3,61.8 93.2,62.5 94.0,63.2 94.8,63.9 95.6,64.6 96.4,65.2 97.3,65.9 98.1,66.6 98.9,67.3 99.7,68.0 100.5,68.6 101.4,69.3 102.2,70.0 103.0,70.7 103.8,71.3 104.7,72.0 105.5,72.7 106.3,73.3 107.1,74.0 107.9,74.7 108.8,75.4 109.6,76.0 110.4,76.7 111.2,77.4 112.0,78.0 112.9,78.7 113.7,79.4 114.5,80.0 115.3,80.7 116.1,81.4 117.0,82.0 117.8,82.7 118.6,83.3 119.4,84.0 120.3,84.7 121.1,85.3 121.9,86.0 122.7,86.6 123.5,87.3 124.4,88.0 125.2,88.6 126.0,89.3 126.8,89.9 127.6,90.6 128.5,91.3 129.3,91.9 130.1,92.6 130.9,93.2 131.7,93.9 132.6,94.5 133.4,95.2 134.2,95.8 135.0,96.5 135.9,97.1 136.7,97.8 137.5,98.4 138.3,99.1 139.1,99.7 140.0,100.4 140.8,101.0 141.6,101.7 142.4,102.3 143.2,103.0 144.1,103.6 144.9,104.2 145.7,104.9 146.5,105.5 147.3,106.2 148.2,106.8 149.0,107.5 149.8,108.1 150.6,108.7 151.5,109.4 152.3,110.0 153.1,110.7 153.9,111.3 154.7,111.9 155.6,112.6 156.4,113.2 157.2,113.8 158.0,114.5 158.8,115.1 159.7,115.7 160.5,116.4 161.3,117.0 162.1,117.6 162.9,118.3 163.8,118.9 164.6,119.5 165.4,120.2 166.2,120.8 167.1,121.4 167.9,122.1 168.7,122.7 169.5,123.3 170.3,123.9 171.2,124.6 172.0,125.2 172.8,125.8 173.6,126.4 174.4,127.1 175.3,127.7 176.1,128.3 176.9,128.9 177.7,129.6 178.5,130.2 179.4,130.8 180.2,131.4 181.0,132.0 181.8,132.7 182.7,133.3 183.5,133.9 184.3,134.5 185.1,135.1 185.9,135.7 186.8,136.4 187.6,137.0 188.4,137.6 189.2,138.2 190.0,138.8 190.9,139.4 191.7,140.0 192.5,140.7 193.3,141.3 194.1,141.9 195.0,142.5 195.8,143.1 196.6,143.7 197.4,144.3 198.3,144.9 199.1,145.5 199.9,146.1 200.7,146.8 201.5,147.4 202.4,148.0 203.2,148.6 204.0,149.2 204.8,149.8 205.6,150.4 206.5,151.0 207.3,151.6 208.1,152.2 208.9,152.8 209.7,153.4 210.6,154.0 211.4,154.6 212.2,155.2 213.0,155.8 213.9,156.4 214.7,157.0 215.5,157.6 216.3,158.2 217.1,158.8 218.0,159.4 218.8,160.0 219.6,160.6 220.4,161.2 221.2,161.8 222.1,162.4 222.9,163.0 223.7,163.6 224.5,164.1 225.3,164.7 226.2,165.3 227.0,165.9 227.8,166.5 228.6,167.1 229.5,167.7 230.3,168.3 231.1,168.9 231.9,169.5 232.7,170.0 233.6,170.6 234.4,171.2 235.2,171.8 236.0,172.4 236.8,173.0 237.7,173.6 238.5,174.1 239.3,174.7 240.1,175.3 240.9,175.9 241.8,176.5 242.6,177.1 243.4,177.6 244.2,178.2 245.1,178.8 245.9,179.4 246.7,180.0 247.5,180.5 248.3,181.1 249.2,181.7 250.0,182.3 250.8,182.9 251.6,183.4 252.4,184.0 253.3,184.6 254.1,185.2 254.9,185.7 255.7,186.3 256.5,186.9 257.4,187.4 258.2,188.0 259.0,188.6 259.8,189.2 260.7,189.7 261.5,190.3 262.3,190.9 263.1,191.4 263.9,192.0 264.8,192.6 265.6,193.2 266.4,193.7 267.2,194.3 268.0,194.9 268.9,195.4 269.7,196.0 270.5,196.6 271.3,197.1 272.1,197.7 273.0,198.2 273.8,198.8 274.6,199.4 275.4,199.9 276.3,200.5 277.1,201.1 277.9,201.6 278.7,202.2 279.5,202.7 280.4,203.3 281.2,203.9 282.0,204.4 282.8,205.0 283.6,205.5 284.5,206.1 285.3,206.7 286.1,207.2 286.9,207.8 287.7,208.3 288.6,208.9 289.4,209.4 290.2,210.0 291.0,210.5 291.9,211.1 292.7,211.7 293.5,212.2 294.3,212.8 295.1,213.3 296.0,213.9 296.8,214.4 297.6,215.0 298.4,215.5 299.2,216.1 300.1,216.6 300.9,217.2 301.7,217.7 302.5,218.3 303.3,218.8 304.2,219.4 305.0,219.9 305.8,220.4 306.6,221.0 307.5,221.5 308.3,222.1 309.1,222.6 309.9,223.2 310.7,223.7 311.6,224.3 312.4,224.8 313.2,225.3 314.0,225.9 314.8,226.4 315.7,227.0 316.5,227.5 317.3,228.0 318.1,228.6 318.9,229.1 319.8,229.7 320.6,230.2 321.4,230.7 322.2,231.3 323.1,231.8 323.9,232.3 324.7,232.9 325.5,233.4 326.3,234.0 327.2,234.5 328.0,235.0 328.8,235.6 329.6,236.1 330.4,236.6 331.3,237.2 332.1,237.7 332.9,238.2 333.7,238.8 334.5,239.3 335.4,239.8 336.2,240.3 337.0,240.9 337.8,241.4 338.7,241.9 339.5,242.5 340.3,243.0 341.1,243.5 341.9,244.0 342.8,244.6 343.6,245.1 344.4,245.6 345.2,246.1 346.0,246.7 346.9,247.2 347.7,247.7 348.5,248.2 349.3,248.8 350.1,249.3 351.0,249.8 351.8,250.3 352.6,250.9 353.4,251.4 354.3,251.9 355.1,252.4 355.9,252.9 356.7,253.5 357.5,254.0 358.4,254.5 359.2,255.0 360.0,255.5 360.8,256.1 361.6,256.6 362.5,257.1 363.3,257.6 364.1,258.1 364.9,258.6 365.7,259.2 366.6,259.7 367.4,260.2 368.2,260.7 369.0,261.2 369.9,261.7 370.7,262.2 371.5,262.7 372.3,263.3 373.1,263.8 374.0,264.3 374.8,264.8 375.6,265.3" fill="none" stroke="var(--band)" stroke-width="1.6"/>
+    <line x1="84.4" y1="16" x2="375.6" y2="307.2" stroke="var(--fg)" stroke-width="1.4" stroke-dasharray="5 4"/>
+    <g font-family="JetBrains Mono, monospace" font-size="11" fill="var(--muted)">
+      <text x="48" y="358" text-anchor="middle">0</text>
+      <text x="375.6" y="358" text-anchor="middle">63</text>
+      <text x="211.8" y="358" text-anchor="middle">hp</text>
+      <text x="40" y="347.6" text-anchor="end">0</text>
+      <text x="40" y="20" text-anchor="end">63</text>
+      <text x="16" y="180" text-anchor="middle" transform="rotate(-90 16 180)">def</text>
+    </g>
+    <g font-family="JetBrains Mono, monospace" font-size="11" fill="var(--fg)">
+      <text x="160" y="56" text-anchor="start">hp + def = 70</text>
+    </g>
+  </svg>
+  </div>
+  <div class="legend">
+    <span><span class="sw" style="background: var(--feas); opacity: .6"></span>feasible</span>
+    <span><span class="sw" style="background: var(--band); opacity: .5"></span>fits the hits, but over the 127 limit</span>
+  </div>
+  <figcaption>A foe with base 100 HP and Def and IV 31, after hits that pin HP × Def to within ±4%. The orange curves are the band's edges. With 70 points left for bulk, the dashed line cuts off the band's lower-right end, where hp and def are both too high to afford.</figcaption>
+</figure>
+
+<p>As hits pile up the region keeps shrinking. If it disappears completely, the key is ruled out.</p>
+
+<h2>Back to whole numbers</h2>
+<p>In the real game points are whole numbers, damage is rounded down at almost every step, and the roll isn't any number from 0.85 to 1 but one of 16 values: 85%, 86%, ..., 100%. That changes what one hit allows. Once damage is around 100 HP or more, the 16 rolls all give different numbers. So for each atk value, only 16 exact damages are possible, and the atk values that match what we saw have gaps between them, like the teeth of a comb.</p>
+<p>So instead of a range, each stat under each key keeps a list of which of the 64 point values (0 to 63) are still possible, stored as a 64-bit mask. A band becomes, for each hp value, a list of the def values still possible. Everything from the continuous picture carries over, with lists of allowed values in place of ranges.</p>
+<p>Keeping the gaps is worth it. Over 5,000 simulated games, keeping exact lists left the foe's Atk at 28.0% of the values it could have had at the start; keeping only ranges left 31.6%.</p>
+
+<h3>Counting and sampling</h3>
+<p>Two things the bot needs from all this:</p>
+<ul>
+  <li><strong>How many spreads are left.</strong> This measures how much we know. Under one key with no evidence, there are 6,137,312,896 whole-number spreads (six values 0 to 63, adding up to at most 127).</li>
+  <li><strong>A random spread from the ones left</strong>, each equally likely, to fill in the foe's team when the bot plays out a possible future.</li>
+</ul>
+<p>Listing all billions of spreads one by one is too slow, but we never have to. The count goes in three steps:</p>
+<ol>
+  <li>For atk, spa and spe together, count how many allowed combinations use 0 points in total, how many use 1, and so on up to 127.</li>
+  <li>Do the same for def and spd, separately for each of the 128 possible hp values (64 point values for each of the two IVs), since the bands make def and spd depend on hp.</li>
+  <li>Pair them up so that everything stays within 127 points.</li>
+</ol>
+<p>Sampling uses the same tables. Pick hp with probability proportional to how many full spreads start with that hp value, then def given hp, and so on through the stats. Each choice is weighted by how many ways it can still be completed, so every feasible spread comes out equally likely.</p>
+
+<h3>How long it takes</h3>
+<p>The time for one Pokémon covers every ability, item and nature it could have, including all 64 IV combinations for each. Metagross, for example, has one ability, 21 items that matter in OU and 25 natures: 525 combinations.</p>
+<div class="tablewrap">
+<table>
+  <thead><tr><th>Case</th><th>per combination</th><th>whole Pokémon (525 combinations)</th></tr></thead>
+  <tbody>
+    <tr><td>today: only the foe's hits on us are used</td><td class="num">22 µs</td><td class="num">11 ms</td></tr>
+    <tr><td>once our hits on the foe are used too</td><td class="num">273 µs</td><td class="num">143 ms</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h3>Next: tracking exact HP</h3>
+<p>The roughly ±1% from a string of hits is all the percentages give if we only compare the first and last bar. We can do better by following the foe's exact HP. For each possible combination of max HP and Def, keep the set of exact HP values the foe could be at right now, and update it after every hit and every heal. If the set ever goes empty, that combination is ruled out. Following max HP, Def and SpD together also lets a string of hits mix physical and special moves.</p>
+
+<h2>In the code</h2>
+<ul>
+  <li><code>src/stat_aux.hpp</code>: <code>StatAux</code> holds one Pokémon's 64-bit masks, one per stat and key (<code>EVPoints</code>). <code>hit_taken</code> handles observation 2.</li>
+  <li><code>SpreadMasks</code> counts and samples. The hp/def and hp/spd lists are its <code>Grid</code>s.</li>
+  <li><code>hit_dealt</code> (observation 3, with exact HP) and <code>speed</code> (observation 1) aren't written yet.</li>
+  <li><code>tools/check_spreads.cpp</code> checks the count and the sampler against brute force.</li>
+</ul>
+</main>
+
+<script>
+window.MathJax = { tex: { inlineMath: [["\\(", "\\)"]], displayMath: [["$$", "$$"]] }, svg: { fontCache: "global" } };
+</script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/mathjax/3.2.2/es5/tex-svg.min.js"></script>

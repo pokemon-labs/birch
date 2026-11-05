@@ -10,8 +10,8 @@ Birch's code is under `src/` (C++ headers), `birch/` (Python,
 (`view.hpp`, `format.hpp`, `damage.hpp`, `teams/ou/`, `src/data/`,
 `docs/RL.md`, hoenn's own `CLAUDE.md`).
 
-`main` restarted on 2026-10-20; the earlier work is the local branch
-`feasible-spreads-doc` (`docs/tracker_notes.md` has the reference notes).
+`main` restarted on 2026-10-20; from the earlier work, `docs/tracker_notes.md`
+has the reference notes and `docs/feasible_spreads/` the feasible spreads doc.
 
 Each header's top comment and each checker's header say what it does and
 what it skips; this file holds only decisions and pointers. Everything
