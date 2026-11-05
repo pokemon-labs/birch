@@ -1,9 +1,15 @@
 """Stats on the self-play corpus, teams/selfplay/adv_ou_teams_showdown.txt, so
-the numbers can always be had again:
+the numbers can always be had again, and a sandbox for new ones:
 
-    python -m birch.corpus_stats [--top N]
+    python -m birch.corpus_stats [--top N]      print them
+    python -i -m birch.corpus_stats --top 0     then stay in Python
 
-Each stat is a function of the teams from `load`; each report prints one.
+The second leaves `teams` (from `load`) and `stats` (from `compute`) in the
+session, with everything here. From other code, `from birch import
+corpus_stats`. A stat is a function of the teams returning plain data (a
+Counter when it counts something), added to STATS; `compute` gives a dict of
+them all by name. Nothing here prints but `report`.
+
 Build birch_teams first (birch/_ext/birch_teams.cpp).
 """
 
@@ -28,6 +34,13 @@ def species(team: dict) -> list[str]:
     return [s["species"] for s in team["sets"]]
 
 
+def all_sets(teams: list[dict]) -> list[dict]:
+    """Every set in one flat list, each with its team's `folder` and `team`
+    (its name) and its `slot` (0 the lead)."""
+    return [{**s, "folder": t["folder"], "team": t["name"], "slot": i}
+            for t in teams for i, s in enumerate(t["sets"])]
+
+
 def sixes(teams: list[dict]) -> collections.Counter:
     """Teams per six: the species in any order, as a sorted tuple."""
     return collections.Counter(tuple(sorted(species(t))) for t in teams)
@@ -39,30 +52,38 @@ def led_sixes(teams: list[dict]) -> collections.Counter:
     return collections.Counter((species(t)[0], tuple(sorted(species(t)[1:]))) for t in teams)
 
 
-def report_counts(title: str, counts: collections.Counter, show, top: int):
-    total = sum(counts.values())
-    once = sum(1 for n in counts.values() if n == 1)
-    print(f"{title}: {len(counts):,} distinct of {total:,} teams, {once:,} seen once")
-    for key, n in counts.most_common(top):
-        print(f"  {n:5,}  {show(key)}")
+STATS = {"sixes": sixes, "led_sixes": led_sixes}
 
 
-def report_sixes(teams: list[dict], top: int):
-    report_counts("Sixes, unordered", sixes(teams), " / ".join, top)
-    report_counts("Sixes, with lead", led_sixes(teams), lambda k: f"{k[0]} | {' / '.join(k[1])}", top)
+def compute(teams: list[dict]) -> dict:
+    return {name: stat(teams) for name, stat in STATS.items()}
 
 
-REPORTS = [report_sixes]
+def show(key) -> str:
+    """A Counter's key as text: a tuple of names joined by " / ", a nested
+    one's parts by " | "."""
+    if isinstance(key, str):
+        return key
+    if all(isinstance(k, str) for k in key):
+        return " / ".join(key)
+    return " | ".join(show(k) for k in key)
 
 
-def main():
+def report(stats: dict, top: int = 10):
+    for name, value in stats.items():
+        if not isinstance(value, collections.Counter):
+            print(f"{name}: {value}")
+            continue
+        once = sum(1 for n in value.values() if n == 1)
+        print(f"{name}: {len(value):,} distinct of {value.total():,}, {once:,} seen once")
+        for key, n in value.most_common(top):
+            print(f"  {n:5,}  {show(key)}")
+
+
+if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--top", type=int, default=10, help="the most common rows to print per stat")
     args = ap.parse_args()
     teams = load()
-    for report in REPORTS:
-        report(teams, args.top)
-
-
-if __name__ == "__main__":
-    main()
+    stats = compute(teams)
+    report(stats, args.top)
