@@ -80,14 +80,14 @@ from dataclasses import dataclass, field
 import numpy as np
 import torch
 
-from birch._ext import birch_env  # noqa: E402
-from birch.nets.causal_actor import make_actor  # noqa: E402
-from birch.nets.causal_net import CausalPolicy, DeviceData, learner_forward, make_net  # noqa: E402
-from birch.eval.agents import NetAgent, load_policy, make_agent, match, subset  # noqa: E402
-from birch.rl.buffer import Buffer, minibatches, returns_and_advantages, split  # noqa: E402
-from birch.nets.policy import CHOICES, SIZES  # noqa: E402
-from birch.rl import metrics  # noqa: E402
-from birch.rl import teams  # noqa: E402
+from birch._ext import birch_env
+from birch.nets.causal_actor import make_actor
+from birch.nets.causal_net import CausalPolicy, DeviceData, learner_forward, make_net
+from birch.eval.agents import NetAgent, load_policy, make_agent, match, subset
+from birch.rl.buffer import Buffer, minibatches, returns_and_advantages, split
+from birch.nets.policy import CHOICES, SIZES
+from birch.rl import metrics
+from birch.rl import teams
 
 @dataclass
 class Config:
@@ -638,7 +638,7 @@ def main(argv=None):
         stats = learner.train(data, rng)
         t2 = time.perf_counter()
         train_gb = peak_gb(learner.dev)
-        r = data.reward[::1]
+        r = data.reward
         env_now = env.stats
         d_env = {k: env_now[k] - env_before[k] for k in env_now}
         env_before = env_now

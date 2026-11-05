@@ -31,8 +31,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from birch.nets.move_net import ACTIVE_MOVES, REQUEST_TOKENS  # noqa: E402
-from birch.nets.policy import CHOICES, SIZES, Policy, PolicyConfig, buckets, targets  # noqa: E402
+from birch.nets.move_net import ACTIVE_MOVES, REQUEST_TOKENS
+from birch.nets.policy import CHOICES, SIZES, Policy, PolicyConfig, buckets, targets
 
 # src/state_tokens.hpp's layout
 SIDE_CONDITIONS = 7

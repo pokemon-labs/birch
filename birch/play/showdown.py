@@ -122,9 +122,9 @@ import numpy as np
 import torch
 import websockets
 
-from birch._ext import birch_client  # noqa: E402
-from birch.nets.causal_actor import make_actor  # noqa: E402
-from birch.eval.agents import load_policy  # noqa: E402
+from birch._ext import birch_client
+from birch.nets.causal_actor import make_actor
+from birch.eval.agents import load_policy
 
 SERVER = "wss://sim3.psim.us/showdown/websocket"
 LOGIN = "https://play.pokemonshowdown.com/api/login"
@@ -1019,7 +1019,7 @@ def main():
            if bot.schedule else "")
         + (f", control on 127.0.0.1:{args.control_port}" if args.control_port else "")
         + (f"; stopping after {args.games} games" if args.games else ""))
-    while True:  # reconnect; battles in progress are lost to the server's timer
+    while True:  # reconnect; the server sends open battles again, which the client rejoins
         try:
             asyncio.run(bot.run())
             if bot.done:

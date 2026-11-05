@@ -16,7 +16,7 @@ feeds it the Client's output.
 - MaxDamage: the move with the highest expected damage score against the
   foe's active Pokémon, from the request and the log alone (below).
 
-`match(env_factory, a, b, battles, seed)` plays `a` against `b`: `a` is P1
+`match(env_factory, a, b, battles)` plays `a` against `b`: `a` is P1
 in the even battles and P2 in the odd ones; each battle's first game
 counts. `make_agent(name, ...)` turns an anchor name into an agent:
 "random", "maxdamage", or a checkpoint path.
@@ -26,10 +26,10 @@ counts. `make_agent(name, ...)` turns an anchor name into an agent:
 import numpy as np
 import torch
 
-from birch._ext import birch_env  # noqa: E402
-from birch.nets.causal_actor import make_actor  # noqa: E402
-from birch.nets.causal_net import make_net  # noqa: E402
-from birch.nets.policy import SIZES  # noqa: E402
+from birch._ext import birch_env
+from birch.nets.causal_actor import make_actor
+from birch.nets.causal_net import make_net
+from birch.nets.policy import SIZES
 
 # request field layout (src/tokens.hpp's encode)
 HEADER, ACTIVE_MOVE, SIDE = 9, 4, 23

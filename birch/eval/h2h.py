@@ -12,9 +12,9 @@ import argparse
 
 import torch
 
-from birch._ext import birch_env  # noqa: E402
-from birch.rl import metrics  # noqa: E402
-from birch.eval.agents import NetAgent, load_policy, match  # noqa: E402
+from birch._ext import birch_env
+from birch.rl import metrics
+from birch.eval.agents import NetAgent, load_policy, match
 
 
 def main():

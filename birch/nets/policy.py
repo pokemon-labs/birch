@@ -18,8 +18,8 @@ import numpy as np
 import torch
 import torch.nn as nn
 
-from birch.nets.history_net import HistoryConfig, HistoryNet  # noqa: E402
-from birch.nets.move_net import ACTIVE_MOVES  # noqa: E402
+from birch.nets.history_net import HistoryConfig, HistoryNet
+from birch.nets.move_net import ACTIVE_MOVES
 
 CHOICES = 9  # hoenn's MAX_CHOICES
 

@@ -1,4 +1,4 @@
-// The gen3 singles formats, each setting its banlist (CLAUDE.md, "Decided").
+// The gen3 singles formats, each setting its banlist.
 
 #pragma once
 

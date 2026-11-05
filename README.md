@@ -10,9 +10,8 @@ battle log, and the `|request|` (its legal choices and its own side). In
 training, both come from a true hoenn battle; on the ladder, from
 Showdown's text. Everything between them and the net is in `src/`.
 
-Work in progress. Self-play training runs on a 4090: the HistoryNet
-learned to beat random and the MaxDamage baseline, and a smaller causal
-net is training now. A draft bot plays the policy on Showdown. The model
+Work in progress. Self-play training runs on a 4090, on the causal net
+(`birch/nets/causal_net.py`). A draft bot plays the policy on Showdown. The model
 that infers the foe's hidden sets has its parts (`src/model/`) but no
 tracker joining them. The design and the decisions behind it are in
 [CLAUDE.md](CLAUDE.md).

@@ -16,8 +16,8 @@ recomputes everything.
 import numpy as np
 import torch
 
-from birch.nets.causal_net import CausalPolicy, summarize_grouped  # noqa: E402
-from birch.nets.policy import CHOICES, pad_chunks  # noqa: E402
+from birch.nets.causal_net import CausalPolicy, summarize_grouped
+from birch.nets.policy import CHOICES, pad_chunks
 
 
 class CausalActor:

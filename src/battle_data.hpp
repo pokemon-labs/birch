@@ -83,11 +83,6 @@ struct BattleData {
   bool asked[2];
   std::vector<Token> chunk[2];
   bool track = false;
-  // With `trace`, the game's omniscient log bytes, update after update
-  // (trace_ends[i] is update i's end), for printing one game.
-  bool trace = false;
-  std::vector<uint8_t> trace_log;
-  std::vector<size_t> trace_ends;
   Bookkeeping bk[2];
   std::vector<std::vector<Obs>> history[2];
 
@@ -102,8 +97,6 @@ struct BattleData {
     writer = {buffer.data(), buffer.size(), 0};
     options = Logged{hoenn::protocol::fixed_log(writer), {}, {}};
     for (auto& c : chunk) c.clear();
-    trace_log.clear();
-    trace_ends.clear();
     view[0] = {hoenn::Player::P1};
     view[1] = {hoenn::Player::P2};
     if (track) {
@@ -174,10 +167,6 @@ struct BattleData {
   void advance(hoenn::Choice c1, hoenn::Choice c2) {
     writer.reset();
     result = hoenn::update(battle, c1, c2, options);
-    if (trace) {
-      trace_log.insert(trace_log.end(), buffer.data(), buffer.data() + writer.pos);
-      trace_ends.push_back(trace_log.size());
-    }
     for (hoenn::Player p : {hoenn::Player::P1, hoenn::Player::P2}) {
       std::array<uint8_t, hoenn::protocol::MAX_LOG_SIZE> copy;
       std::memcpy(copy.data(), buffer.data(), writer.pos);
