@@ -12,8 +12,9 @@
 //
 // A set is a dict of display names: `species`, `item` ("" for none), `ability`,
 // `nature`, `moves` (1-4, Hidden Power without its type), `hidden_power` (the
-// type from the IVs, None without the move), and `evs` and `ivs`, dicts by stat
-// (hp, atk, def, spa, spd, spe), `level` and `happiness`, with hoenn's defaults
+// type from the IVs, None without the move), `evs`, `ivs` and `stats` (hoenn's
+// computed stats), dicts by stat (hp, atk, def, spa, spd, spe), and `level` and
+// `happiness`, with hoenn's defaults
 // filled in: EVs 0, IVs 31, or the Hidden Power type's standard ones, a missing
 // nature Hardy, an inferred ability. Gender's left out, as the parser draws it
 // when the export doesn't say; so are nicknames, which it drops. No legality
@@ -76,6 +77,7 @@ py::dict set_dict(const hoenn::helpers::Pokemon& p) {
   d["hidden_power"] = hidden_power;
   d["evs"] = spread(p.evs);
   d["ivs"] = spread(p.ivs);
+  d["stats"] = spread(hoenn::calc_stats(p.species, p.nature, p.ivs, p.evs, p.level));
   d["level"] = p.level;
   d["happiness"] = p.happiness;
   return d;

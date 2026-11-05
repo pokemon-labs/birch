@@ -64,7 +64,22 @@ def sets(teams: list[dict]) -> collections.Counter:
     return collections.Counter(set_key(s) for t in teams for s in t["sets"])
 
 
-STATS = {"sixes": sixes, "led_sixes": led_sixes, "sets": sets}
+def stat_vector(s: dict) -> tuple:
+    """The computed stats: (HP, Atk, Def, SpA, SpD, Spe)."""
+    return tuple(s["stats"][k] for k in ("hp", "atk", "def", "spa", "spd", "spe"))
+
+
+def set_spreads(teams: list[dict]) -> dict:
+    """`sets` with what set_key leaves out: each set_key's stat_vectors, with
+    teams per vector. Natures, EVs and IVs that give the same stats are one."""
+    out = collections.defaultdict(collections.Counter)
+    for t in teams:
+        for s in t["sets"]:
+            out[set_key(s)][stat_vector(s)] += 1
+    return dict(out)
+
+
+STATS = {"sixes": sixes, "led_sixes": led_sixes, "sets": sets, "set_spreads": set_spreads}
 
 
 def compute(teams: list[dict]) -> dict:
@@ -76,6 +91,8 @@ def show(key) -> str:
     one's parts by " | "."""
     if isinstance(key, str):
         return key
+    if all(isinstance(k, int) for k in key):
+        return "/".join(map(str, key))
     if all(isinstance(k, str) for k in key):
         return " / ".join(key)
     return " | ".join(show(k) for k in key)
@@ -83,6 +100,14 @@ def show(key) -> str:
 
 def report(stats: dict, top: int = 10):
     for name, value in stats.items():
+        if isinstance(value, dict) and not isinstance(value, collections.Counter):
+            # Counters by key: the biggest keys, each with its most common entry.
+            inner = sum(len(c) for c in value.values())
+            print(f"{name}: {len(value):,} keys, {inner:,} distinct entries under them")
+            for key, c in sorted(value.items(), key=lambda kv: -kv[1].total())[:top]:
+                entry, n = c.most_common(1)[0]
+                print(f"  {c.total():5,}  {len(c):4,} entries, top {n:,} {show(entry)}  {show(key)}")
+            continue
         if not isinstance(value, collections.Counter):
             print(f"{name}: {value}")
             continue

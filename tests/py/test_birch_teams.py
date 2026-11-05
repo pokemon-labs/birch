@@ -63,6 +63,7 @@ def small():
     assert mence["moves"] == ["Hidden Power", "Earthquake"] and mence["hidden_power"] == "Flying"
     assert mence["evs"] == dict(hp=4, atk=252, **{"def": 0}, spa=0, spd=0, spe=252)
     assert mence["ivs"]["spe"] == 31 and mence["ivs"]["hp"] == 30, mence["ivs"]
+    assert tuple(mence["stats"].values()) == (331, 368, 195, 229, 195, 328), mence["stats"]
     assert lax["item"] == "" and lax["nature"] == "Hardy" and lax["hidden_power"] is None
     assert lax["level"] == 100 and lax["happiness"] == 255
 
