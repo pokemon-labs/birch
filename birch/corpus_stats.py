@@ -52,7 +52,19 @@ def led_sixes(teams: list[dict]) -> collections.Counter:
     return collections.Counter((species(t)[0], tuple(sorted(species(t)[1:]))) for t in teams)
 
 
-STATS = {"sixes": sixes, "led_sixes": led_sixes}
+def set_key(s: dict) -> tuple:
+    """A set without its spread: (species, item, ability, sorted moves), a
+    Hidden Power with its type. Nature, EVs, IVs, level, happiness don't count."""
+    moves = [f"Hidden Power {s['hidden_power']}" if m == "Hidden Power" else m for m in s["moves"]]
+    return s["species"], s["item"], s["ability"], tuple(sorted(moves))
+
+
+def sets(teams: list[dict]) -> collections.Counter:
+    """Teams per set_key (Species Clause: a team has at most one copy)."""
+    return collections.Counter(set_key(s) for t in teams for s in t["sets"])
+
+
+STATS = {"sixes": sixes, "led_sixes": led_sixes, "sets": sets}
 
 
 def compute(teams: list[dict]) -> dict:
