@@ -105,7 +105,19 @@ own. A probability shows as "net/used" when the one the pick was drawn from
 (2026-10-28) names a choice only if the log had shown it when the decision
 was made (a Pokémon that has appeared, a move the active one has used;
 client.revealed); the others are just "move" or "switch". `full` names
-every choice, `off` (the default) says nothing."""
+every choice, `off` (the default) says nothing.
+
+Team requests (`--team-request [N]`, the user's ask, 2026-11-05; N 1 by
+default, 0 off; not on the arena, whose pending team /vtm would replace): at
+each game's start the bot offers to play the foe's team. A pokepaste link
+from the foe, the room's other player as its |player| line names them (a
+spectator's link is ignored), is read until the room is left: the first team
+that parses, or 3 bad links. Every team Showdown's /vtm passes is taken, joke
+teams too (the user's: no blocking teams): it goes ahead of the pool, oldest
+first, for its next N games, and is kept in GAMES_DIR/proffered.tsv over
+restarts. birch/play/team_request.py has the parsing, and why no player's text
+can reach /utm or the chat. Events:
+`team_request` {room, user, team, ahead}."""
 
 import argparse
 import asyncio
@@ -125,6 +137,7 @@ import websockets
 from birch._ext import birch_client  # noqa: E402
 from birch.nets.causal_actor import make_actor  # noqa: E402
 from birch.eval.agents import load_policy  # noqa: E402
+from birch.play import team_request  # noqa: E402
 
 SERVER = "wss://sim3.psim.us/showdown/websocket"
 LOGIN = "https://play.pokemonshowdown.com/api/login"
@@ -140,6 +153,8 @@ QUIT_AFTER = 2  # seconds after the last game ends (and --leave-after) before th
 TICK = 15  # seconds between checks whether the schedule's next challenge is due
 CHALLENGE_RETRY = 60  # seconds after a challenge before another goes
 MODES = ("auto", "propose", "manual")
+TEAM_TRIES = 3  # bad pokepaste links a foe gets in a game
+VET_TIMEOUT = 30  # seconds /vtm's answer may take
 
 
 def to_id(s):
@@ -558,6 +573,14 @@ class Bot:
         self.ladder_team = "?"  # the pool team the last search went with
         self.ladder_i = 0  # the next requeue's place in --ladder-delays
         self.requeue = None  # the pending requeue's handle
+        self.proffered = None  # the foes' teams (--team-request)
+        if args.team_request:
+            self.proffered = team_request.Proffered(os.path.join(args.games_dir, "proffered.tsv"), args.team_request)
+        self.heard = {}  # room -> what --team-request knows of it, until it's left
+        self.vet_queue = []  # teams waiting for /vtm, one at a time
+        self.vetting = None  # the team /vtm is checking
+        self.vet_timer = None
+        self.tasks = set()  # running fetches, kept from the garbage collector
 
     def game_index(self, game):
         for i, row in enumerate(self.schedule):
@@ -619,10 +642,122 @@ class Bot:
         say(room or "global", ">", shown)
         asyncio.get_running_loop().create_task(self.ws.send(f"{room}|{text}"))
 
+    def next_team(self):
+        """The oldest proffered team, else a random pool team: (name, packed)."""
+        head = self.proffered.head() if self.proffered else None
+        return (head["name"], head["packed"]) if head else self.pool[self.rng.integers(len(self.pool))]
+
+    def hear(self, room, body):
+        """--team-request's reading of a battle room: the foe, the game's
+        start and the foe's chat. Only these server lines name a sender, and
+        a player's text can't start a line."""
+        st = self.heard.setdefault(room, {"foe": None, "offered": False, "tries": 0, "busy": False, "done": False})
+        for line in body.split("\n"):
+            p = line.split("|")
+            tag = p[1] if len(p) > 1 else ""
+            if tag == "deinit":
+                self.heard.pop(room, None)
+                return
+            if tag == "player" and len(p) > 3 and p[3] and to_id(p[3]) != to_id(self.args.name):
+                st["foe"] = to_id(p[3])
+            elif tag == "start" and not st["offered"]:
+                st["offered"] = True
+                n = self.args.team_request
+                games = "game" if n == 1 else f"{n} games"
+                self.send(room, f"If you paste a pokepaste link, I'll add the team to my pool and use it "
+                                f"for my next {games}.")
+            elif tag == "c" and len(p) > 3:
+                self.heard_chat(room, st, p[2], "|".join(p[3:]))
+            elif tag == "c:" and len(p) > 4:
+                self.heard_chat(room, st, p[3], "|".join(p[4:]))
+
+    def heard_chat(self, room, st, who, text):
+        if st["foe"] is None or to_id(who) != st["foe"] or st["done"] or st["busy"]:
+            return
+        paste = team_request.find_link(text)
+        if paste is None:
+            return
+        st["tries"] += 1
+        st["busy"] = True
+        say(room, "team request: paste", paste, "from", st["foe"])
+        task = asyncio.get_running_loop().create_task(self.proffer(room, st, paste))
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+
+    def reply(self, room, text):
+        if room in self.heard:  # the room may be gone by the time a fetch is done
+            self.send(room, text)
+
+    async def proffer(self, room, st, paste):
+        """Fetches and parses a paste; a team that parses goes to /vtm."""
+        try:
+            text = await asyncio.to_thread(team_request.fetch, paste)
+            sets = await asyncio.to_thread(team_request.read_team, text, FORMAT)
+            packed = team_request.pack(sets)
+        except team_request.TeamError as e:
+            say(room, "team request failed:", repr(e.why)[:200])
+            self.refused(room, st, "I couldn't read that paste as a Gen 3 team.")
+            return
+        except Exception as e:  # noqa: BLE001
+            say(room, "team request failed:", repr(e)[:200])
+            self.refused(room, st, "I couldn't fetch that paste.")
+            return
+        self.vet_queue.append({"room": room, "st": st, "paste": paste, "packed": packed,
+                               "species": [s["species"] for s in sets]})
+        self.vet_next()
+
+    def refused(self, room, st, why):
+        st["busy"] = False
+        st["done"] = st["tries"] >= TEAM_TRIES
+        self.reply(room, why)
+
+    def vet_next(self):
+        """Sends the next team to /vtm. /utm replaces the team for the next
+        battle, but queue() and accept() send theirs right before they use it."""
+        if self.vetting is None and self.vet_queue:
+            self.vetting = self.vet_queue.pop(0)
+            self.send("", f"/utm {self.vetting['packed']}")
+            self.send("", f"/vtm {FORMAT}")
+            self.vet_timer = asyncio.get_running_loop().call_later(VET_TIMEOUT, self.vetted, "")
+
+    def vetted(self, popup):
+        """/vtm's popup ("" when it never came). Returns whether it was one;
+        any other popup leaves the wait running."""
+        v = self.vetting
+        if v is None:
+            return False
+        ok = "Your team is valid" in popup
+        rejected = "Your team was rejected" in popup
+        if popup and not ok and not rejected and "limited to" not in popup:
+            return False
+        self.vetting = None
+        self.vet_timer.cancel()
+        room, st = v["room"], v["st"]
+        if ok:
+            ahead = self.proffered.add(st["foe"], v["paste"], v["packed"])
+            st["busy"], st["done"] = False, True
+            n = self.args.team_request
+            games = "game" if n == 1 else f"{n} games"
+            teams = "team" if ahead == 1 else "teams"
+            when = f"my next {games}" if not ahead else f"{n} game{'' if n == 1 else 's'}, after the {ahead} {teams} ahead of it"
+            self.reply(room, f"Got it: {', '.join(v['species'])}. I'll play it for {when}.")
+            say(room, "team request: accepted", v["paste"], "from", st["foe"], "; ahead:", ahead)
+            self.emit("team_request", room=room, user=st["foe"], team=v["paste"], ahead=ahead)
+        elif rejected:
+            # the server's reasons name only what we packed, the parser's names
+            reasons = [r[2:] for r in popup.split("||") if r.startswith("- ")]
+            say(room, "team request: rejected:", reasons)
+            self.refused(room, st, "That team isn't legal in Gen 3 OU: " + (reasons[0][:200] if reasons else "no reason given"))
+        else:
+            say(room, "team request: no answer from /vtm:", popup[:200])
+            self.refused(room, st, "The server wouldn't check your team just now, try again in a bit.")
+        self.vet_next()
+        return True
+
     def accept(self, user):
         # a fresh account on a datacenter address may not challenge, but may
         # accept; /utm sets the team for the next battle
-        name, packed = self.pool[self.rng.integers(len(self.pool))]
+        name, packed = self.next_team()
         self.team_for[to_id(user)] = name
         say("accepting", user, "with", name)
         self.send("", f"/utm {packed}")
@@ -665,7 +800,7 @@ class Bot:
         self.requeue = None
         if not self.args.ladder or not self.named or self.searching or self.battles or not self.room_for_more():
             return
-        self.ladder_team, packed = self.pool[self.rng.integers(len(self.pool))]
+        self.ladder_team, packed = self.next_team()
         say("ladder: searching", FORMAT, "with", self.ladder_team)
         self.send("", f"/utm {packed}")
         self.send("", f"/search {FORMAT}")
@@ -740,6 +875,8 @@ class Bot:
                 self.challenged(user, fmt)
         elif tag == "popup":
             say("popup:", "|".join(p[2:])[:300])
+            if self.vetted("|".join(p[2:])):
+                return
             if "already challenging" in line:
                 self.challenge_to = True  # one of ours is still pending
             # a refused search (a rejected team, a blocked address): try again in a minute
@@ -758,6 +895,8 @@ class Bot:
                 self.challenged(p[2].strip(), p[4][len("/challenge "):])
 
     def room_message(self, room, body):
+        if self.proffered and room.startswith("battle-"):
+            self.hear(room, body)
         if room not in self.battles:
             if "|init|battle" not in body:
                 return  # a battle we left
@@ -770,6 +909,8 @@ class Bot:
             if self.arena:
                 team = self.arena_team
             say("battle", room, title, "| team:", team)
+            if self.proffered:
+                self.proffered.played(team)
             self.battles[room] = Battle(self, room)
             self.battles[room].title = title
             self.battles[room].foe = foes[0] if foes else None
@@ -996,6 +1137,8 @@ def main():
                     help="say each decision's policy and P(win) in the room; redacted: unshown choices "
                          "as just move or switch")
     ap.add_argument("--chat-top", type=int, default=4, help="the most probable choices the chat line names")
+    ap.add_argument("--team-request", type=int, nargs="?", const=1, default=0, metavar="N",
+                    help="offer to play the foe's pokepaste team for N games (1 without N; 0: off)")
     ap.add_argument("--control-port", type=int, default=0, help="the harness's port on 127.0.0.1 (0: none)")
     ap.add_argument("--mode", default="auto", choices=MODES, help="how new battles decide")
     ap.add_argument("--deadline", type=float, default=60.0,
@@ -1006,6 +1149,8 @@ def main():
     if args.server == "arena":
         if args.schedule:
             ap.error("the arena pairs bots itself: no --schedule")
+        if args.team_request:
+            ap.error("no --team-request on the arena: /vtm would replace the pending team")
         args.name, args.password = os.environ["ARENA_BOT_NAME"], os.environ["ARENA_BOT_TOKEN"]
     elif args.login:
         args.name, args.password = open(args.login).read().split("\n")[:2]
@@ -1028,6 +1173,8 @@ def main():
         except Exception:  # noqa: BLE001
             say("connection failed:", traceback.format_exc())
         bot.battles.clear()
+        bot.heard.clear()
+        bot.vet_queue, bot.vetting = [], None
         bot.named = False
         bot.challenge_game = bot.challenge_sent = bot.challenge_to = None
         time.sleep(ARENA_RECONNECT if args.server == "arena" else RECONNECT)
