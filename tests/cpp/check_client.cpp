@@ -165,7 +165,7 @@ void view_names(const hoenn::format::Names& names, const hoenn::protocol::View& 
 }
 
 struct Counts {
-  uint64_t games = 0, decisions = 0, forced = 0, errors = 0, tokens = 0, capped = 0;
+  uint64_t games = 0, decisions = 0, forced = 0, errors = 0, tokens = 0, capped = 0, struggles = 0;
   std::map<std::string, uint64_t> failures;
   std::map<std::string, uint64_t> unknown;
   int printed = 0;
@@ -349,6 +349,14 @@ struct Game {
         if (k > 1) n->decisions++;
         else n->forced++;
         const hoenn::Choice c = options[std::uniform_int_distribution<uint8_t>(0, k - 1)(*rng)];
+        const RequestData& asked = d.request[size_t(p)];
+        if (c == hoenn::Choice::move(0) && asked.kind == RequestData::Move_ && asked.active.locked &&
+            asked.active.moves[0].id == hoenn::Move::Struggle) {
+          // Its own message, to this side alone (sim/side.ts chooseMove).
+          deliver(p, std::string("|-activate|p") + (p == hoenn::Player::P1 ? "1" : "2") + "a: " +
+                         names.nickname[size_t(p)][0] + "|move: Struggle\n");
+          n->struggles++;
+        }
         switch (d.choose(p, c)) {
         case BattleData::Error:
           n->errors++;
@@ -412,6 +420,7 @@ int main(int argc, char** argv) {
     std::printf("  %-50s %llu\n", what.c_str(), (unsigned long long)count);
     total += count;
   }
+  std::printf("%llu Struggles\n", (unsigned long long)n.struggles);
   std::printf("%llu games failed\n", (unsigned long long)total);
   return total ? 1 : 0;
 }

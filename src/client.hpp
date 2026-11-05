@@ -14,7 +14,7 @@
 //
 // - The lines: those the TextParser reads; `player` lines name the sides
 //   (for `win`); the rest (chat, timer, `upkeep`, `-message`, `-hint`, the
-//   header) are skipped, and a skipped tag not on the known list is kept in
+//   header, our own Struggle's `-activate`) are skipped, and a skipped tag not on the known list is kept in
 //   `unknown` for the driver to log. Each message is parsed on its own, as
 //   one update.
 // - The names: our side's nicknames by party position, from the first
@@ -204,6 +204,9 @@ class Client {
       if (line.empty() || line[0] != '|') continue;
       const std::vector<std::string_view> p = detail::fields(line);
       const std::string_view tag = p[1];
+      // Sent only to the side that struggles, outside the log (sim/side.ts
+      // chooseMove, gen <= 4), so training never sees it.
+      if (tag == "-activate" && p.size() == 4 && p[3] == "move: Struggle") continue;
       // A rejoin's |init| message replays the whole log; each update in it
       // starts with a `t:` line, as each live message does, so it splits
       // into the live updates (after `start`: the header has one too).
