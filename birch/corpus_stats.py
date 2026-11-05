@@ -17,6 +17,8 @@ import argparse
 import collections
 import os
 
+import numpy as np
+
 from birch._ext import birch_teams
 
 CORPUS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "teams", "selfplay",
@@ -79,7 +81,36 @@ def set_spreads(teams: list[dict]) -> dict:
     return dict(out)
 
 
-STATS = {"sixes": sixes, "led_sixes": led_sixes, "sets": sets, "set_spreads": set_spreads}
+def unit(vectors) -> np.ndarray:
+    """Stat vectors scaled to L2 norm 1 (rows), so a dot product is their
+    cosine similarity."""
+    v = np.asarray(vectors, dtype=np.float64)
+    return v / np.linalg.norm(v, axis=-1, keepdims=True)
+
+
+def variety(spreads: collections.Counter) -> float:
+    """How far apart a set's spreads are: the angle, in degrees, whose cosine
+    is the mean similarity of two different copies drawn at random, so spreads
+    weigh by their counts and a lone oddity barely moves it. With m the mean
+    unit vector over the n copies, the mean over all n^2 ordered pairs is
+    m . m; dropping each copy's pairing with itself (similarity 1) gives
+    (n m . m - 1) / (n - 1). 0 for a single copy."""
+    n = spreads.total()
+    if n < 2:
+        return 0.0
+    m = (np.array(list(spreads.values()))[:, None] * unit(list(spreads))).sum(0) / n
+    return float(np.degrees(np.arccos(min(1.0, (n * (m @ m) - 1) / (n - 1)))))
+
+
+def set_variety(teams: list[dict], min_copies: int = 20) -> dict:
+    """Each set_key with at least `min_copies` copies and its `variety`, the
+    most varied first. Few copies make variety noise."""
+    v = {k: variety(c) for k, c in set_spreads(teams).items() if c.total() >= min_copies}
+    return dict(sorted(v.items(), key=lambda kv: -kv[1]))
+
+
+STATS = {"sixes": sixes, "led_sixes": led_sixes, "sets": sets, "set_spreads": set_spreads,
+         "set_variety": set_variety}
 
 
 def compute(teams: list[dict]) -> dict:
@@ -100,6 +131,11 @@ def show(key) -> str:
 
 def report(stats: dict, top: int = 10):
     for name, value in stats.items():
+        if isinstance(value, dict) and all(isinstance(v, float) for v in value.values()):
+            print(f"{name}: {len(value):,} keys")
+            for key, x in list(value.items())[:top]:
+                print(f"  {x:7.3f}  {show(key)}")
+            continue
         if isinstance(value, dict) and not isinstance(value, collections.Counter):
             # Counters by key: the biggest keys, each with its most common entry.
             inner = sum(len(c) for c in value.values())
