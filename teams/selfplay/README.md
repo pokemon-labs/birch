@@ -15,7 +15,7 @@ Sizes: 4,863 teams of 6.
 
 `adv_ou_teams_showdown.txt` has all teams in Showdown teambuilder backup format. In the Teambuilder,
 choose Backup/Restore, paste, then Save. Folders are the source names below. For stats in Python, see
-`birch/_ext/birch_teams.cpp`.
+`birch/corpus_stats.py` (`python -m birch.corpus_stats`).
 
 ## Sources
 
