@@ -31,7 +31,13 @@ advantage filter, one epoch, an EMA of the weights. The differences:
     own pool through the env's two team distributions: the learner's is
     Exp3 over the team files, one round a game; the target's is fixed, its
     softmax over `target_teams` from `target_team_npz`'s log_w (uniform
-    without one) mixed with `target_team_gamma` of uniform. `init` starts
+    without one) mixed with `target_team_gamma` of uniform. Several
+    targets (2026-11-07): target i plays the battle pairs 2j, 2j + 1 with
+    j = i mod n, so each gets an equal share of the games, with its own
+    actor (any checkpoint; sizes may differ) and its own fixed distribution
+    over the one shared `target_teams` pool (one `target_team_npz` each, or
+    one for all); the learner keeps one Exp3, scored against all targets
+    together, and exploit/score_i is the score against target i. `init` starts
     from a checkpoint's weights, EMA and optimizer, at iteration 0 with no
     trained decisions (the schedules start over; the user's, 2026-10-30). teams{it}.npz is the learner's
     Exp3, its pairs (learner team, target team) from the learner's side,
@@ -111,14 +117,15 @@ class Config:
     team_gamma_tau: float = 3e6
     team_gamma_decay: float = 0.5
     team_eta: float = 0.0
-    # the exploiter run (see the top): the frozen opponent, a checkpoint or a
-    # policy file (config and weights), and which of its weights; its pool,
-    # its log-weights over that pool (a teams{it}.npz, or a checkpoint's Exp3)
-    # and the uniform mixed in
-    target: str = ""
+    # the exploiter run (see the top): the frozen opponents, checkpoints or
+    # policy files (config and weights), and which of their weights; their
+    # shared pool, their log-weights over that pool (teams{it}.npz files or
+    # checkpoints' Exp3: one per target, or one for all) and the uniform
+    # mixed in
+    target: list = field(default_factory=list)
     target_weights: str = "ema"
     target_teams: list = field(default_factory=list)
-    target_team_npz: str = ""
+    target_team_npz: list = field(default_factory=list)
     target_team_gamma: float = 0.05
     # start from this checkpoint (not a resume: iteration 0, Exp3 fresh)
     init: str = ""
@@ -392,6 +399,24 @@ class Learner:
         self.decisions = 0
 
 
+def target_team_probs(path, kt, names, gamma):
+    """A target's fixed team distribution over its pool of `kt` teams
+    (`names`): the softmax of a teams{it}.npz's or a checkpoint's Exp3
+    log-weights ("" uniform) mixed with `gamma` of uniform."""
+    e = teams.Exp3(kt, gamma)  # never updated: fixed
+    if path.endswith(".pt"):  # a checkpoint's Exp3: only the pool size can be checked
+        log_w = torch.load(path, map_location="cpu", weights_only=False)["exp3"]["log_w"]
+        if len(log_w) != kt:
+            raise ValueError(f"{path}'s Exp3 has {len(log_w)} teams, --target_teams {kt}")
+        e.log_w = np.asarray(log_w, np.float64).copy()
+    elif path:
+        z = np.load(path)
+        if list(z["names"]) != names:
+            raise ValueError(f"{path}'s names don't match --target_teams")
+        e.log_w = np.asarray(z["log_w"], np.float64).copy()
+    return e.probs()
+
+
 def latest_checkpoint(run):
     its = [int(m.group(1)) for f in os.listdir(run) if (m := re.fullmatch(r"ckpt(\d+)\.pt", f))]
     if not its:
@@ -523,22 +548,34 @@ def main(argv=None):
     exp3 = teams.Exp3(k, cfg.team_gamma, cfg.team_eta, cfg.team_gamma_floor,
                       cfg.team_gamma_tau, cfg.team_gamma_decay) if cfg.teams else None
     if exploit:
-        target_exp3 = teams.Exp3(kt, cfg.target_team_gamma)  # never updated: fixed
-        if cfg.target_team_npz.endswith(".pt"):  # a checkpoint's Exp3: only the pool size can be checked
-            log_w = torch.load(cfg.target_team_npz, map_location="cpu", weights_only=False)["exp3"]["log_w"]
-            if len(log_w) != kt:
-                raise ValueError(f"{cfg.target_team_npz}'s Exp3 has {len(log_w)} teams, --target_teams {kt}")
-            target_exp3.log_w = np.asarray(log_w, np.float64).copy()
-        elif cfg.target_team_npz:
-            z = np.load(cfg.target_team_npz)
-            if list(z["names"]) != target_names:
-                raise ValueError(f"{cfg.target_team_npz}'s names don't match --target_teams")
-            target_exp3.log_w = np.asarray(z["log_w"], np.float64).copy()
-        env.set_team_weights(np.r_[target_exp3.probs(), np.zeros(k)], role=1)
-        target = load_policy(cfg.target, cfg.device, cfg.target_weights)
-        target_actor = make_actor(target, cfg.battles, cfg.device, amp=cfg.amp, graphs=cfg.graphs)
-        print(f"exploiting {cfg.target} ({cfg.target_weights}): learner pool {k}, target pool {kt}, "
-              f"target p_eff {np.exp(teams.entropy(target_exp3.probs())):.1f}")
+        # target i plays battles 2j and 2j + 1 for j = i mod n, drawing from
+        # env role 1 + i (src/env.hpp's set_opponents)
+        nt = len(cfg.target)
+        npz = cfg.target_team_npz * nt if len(cfg.target_team_npz) == 1 else cfg.target_team_npz
+        if npz and len(npz) != nt:
+            raise ValueError(f"{len(cfg.target_team_npz)} --target_team_npz for {nt} targets: give one per target, one, or none")
+        if cfg.battles % (2 * nt):
+            print(f"warning: {cfg.battles} battles don't split evenly over {nt} targets' battle pairs")
+        target_probs = [target_team_probs(f, kt, target_names, cfg.target_team_gamma) for f in npz or [""] * nt]
+        env.set_opponents(nt)
+        for i, p in enumerate(target_probs):
+            env.set_team_weights(np.r_[p, np.zeros(k)], role=1 + i)
+        target_actors = []
+        for i, path in enumerate(cfg.target):
+            net = load_policy(path, cfg.device, cfg.target_weights)
+            # each target sees only its own battles, renumbered from 0 (target_rows)
+            target_actors.append(make_actor(net, 2 * -(-cfg.battles // (2 * nt)), cfg.device, amp=cfg.amp,
+                                            graphs=cfg.graphs))
+            print(f"exploiting target {i} {path} ({cfg.target_weights}, {type(net).__name__} "
+                  f"{sum(q.numel() for q in net.parameters()) / 1e6:.2f}M): target pool {kt}, "
+                  f"p_eff {np.exp(teams.entropy(target_probs[i])):.1f}")
+        print(f"learner pool {k}")
+
+    def target_rows(battle):
+        """Each decision's target, and its battle in that target's own
+        numbering (battle pairs 2j, 2j + 1 with j = i mod n become pair j // n)."""
+        pair = battle.astype(np.int64) >> 1
+        return pair % nt, (pair // nt) * 2 + (battle & 1)
 
     def eval_env(battles):
         """An eval's env: in the exploiter run, the learner's side draws from
@@ -548,8 +585,10 @@ def main(argv=None):
             return env_factory(battles, cfg.seed + 10**6 + learner.it)
         e = env_factory(battles, cfg.seed + 10**6 + learner.it, cfg.target_teams + cfg.teams)
         e.set_alternate(True)
+        e.set_opponents(nt)  # the anchor on target i's teams in target i's battles
         e.set_team_weights(np.r_[np.zeros(kt), exp3.probs()], role=0)
-        e.set_team_weights(np.r_[target_exp3.probs(), np.zeros(k)], role=1)
+        for i, p in enumerate(target_probs):
+            e.set_team_weights(np.r_[p, np.zeros(k)], role=1 + i)
         return e
 
     def set_weights():
@@ -615,7 +654,17 @@ def main(argv=None):
                 mine = (obs["battle"] & 1) == obs["player"]
                 ours, theirs = subset(obs, np.flatnonzero(mine)), subset(obs, np.flatnonzero(~mine))
                 picks = np.zeros(len(obs["n"]), np.uint8)
-                picks[~mine] = target_actor.act(theirs)[0]
+                if nt == 1:
+                    picks[~mine] = target_actors[0].act(theirs)[0]
+                else:
+                    rows = np.flatnonzero(~mine)
+                    which, local = target_rows(theirs["battle"])
+                    for i, actor_i in enumerate(target_actors):
+                        sel = np.flatnonzero(which == i)
+                        if len(sel):
+                            o = subset(theirs, sel)
+                            o["battle"] = local[sel].astype(o["battle"].dtype)
+                            picks[rows[sel]] = actor_i.act(o)[0]
                 picks[mine], logp, value = actor.act(ours)
                 tb = time.perf_counter()
                 buffer.add(ours, picks[mine], logp, value)
@@ -656,6 +705,12 @@ def main(argv=None):
             # the learner's games against the target this iteration
             w, t, l = int((r == 1).sum()), int((r == 0).sum()), int((r == -1).sum())
             stats.update({"exploit/score": (w + t / 2) / max(1, len(r)), "exploit/wtl": [w, t, l]})
+            if nt > 1:
+                which = target_rows(data.battle)[0]
+                for i in range(nt):
+                    ri = r[which == i]
+                    w, t, l = int((ri == 1).sum()), int((ri == 0).sum()), int((ri == -1).sum())
+                    stats.update({f"exploit/score_{i}": (w + t / 2) / max(1, len(ri)), f"exploit/wtl_{i}": [w, t, l]})
         team_counts = counts_before + env.team_counts[kt:] if exp3 is not None else None
         if exp3 is not None:
             stats.update(teams.summary(exp3, team_counts))
@@ -688,7 +743,7 @@ def main(argv=None):
         log.flush()
         keys = ("it", "games", "games_per_s", "decisions_per_s", "act_s", "train_s", "iter_s", "act_gb", "train_gb", "loss",
                 "value_loss", "value_ev", "entropy", "entropy_norm", "kl_data", "clip_frac", "grad_clipped", "kept",
-                "mean_length", "ties", "exploit/score", "teams/gamma", "teams/p_eff", "teams/nash_eff", "teams/q_avg_eff")
+                "mean_length", "ties", "exploit/score", *(f"exploit/score_{i}" for i in range(nt if exploit else 0)), "teams/gamma", "teams/p_eff", "teams/nash_eff", "teams/q_avg_eff")
         print(" ".join(f"{k}={stats[k]:.4g}" if isinstance(stats.get(k), float) else f"{k}={stats.get(k)}"
                        for k in keys if k in stats) + "".join(f" {k}={v:.3f}" for k, v in stats.items()
                                                if k.startswith("eval") and isinstance(v, float)), flush=True)

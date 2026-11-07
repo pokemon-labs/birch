@@ -45,6 +45,7 @@ class Data:
     player: np.ndarray    # [G] 0 P1, 1 P2
     state: np.ndarray = None  # [N, STATE_FIELDS], with the env's `state`
     truncated: np.ndarray = None  # [G] bool: capped under "bootstrap", `reward` unused
+    battle: np.ndarray = None     # [G] the env battle it was played in
 
 
 AT_CAP = ("drop", "draw", "bootstrap")
@@ -62,7 +63,7 @@ class Buffer:
         self.parts = []          # per step: dict of arrays
         self.size = 0            # decisions stored
         self.open = {}           # (battle, player) -> (game, [ids])
-        self.done = []           # (ids, reward, player, truncated)
+        self.done = []           # (ids, reward, player, truncated, battle)
         self.columns = COLUMNS_SAVED  # plus "state" once a decision has one
 
     def end(self, obs):
@@ -74,7 +75,7 @@ class Buffer:
             for p, sign in ((0, 1), (1, -1)):
                 t = self.open.pop((b, p), None)
                 if t is not None and t[0] == g and t[1] and not (c and self.at_cap == "drop"):
-                    self.done.append((t[1], sign * r, p, bool(c) and self.at_cap == "bootstrap"))
+                    self.done.append((t[1], sign * r, p, bool(c) and self.at_cap == "bootstrap", b))
 
     def add(self, obs, pick, logp, value):
         D = len(obs["n"])
@@ -120,16 +121,18 @@ class Buffer:
     def take(self) -> Data:
         """The finished trajectories; the store keeps only the open ones."""
         cat = self._columns()
-        ids = np.array([i for t, _, _, _ in self.done for i in t], dtype=np.int64)
-        length = np.array([len(t) for t, _, _, _ in self.done], dtype=np.int64)
-        reward = np.array([r for _, r, _, _ in self.done], dtype=np.int64)
-        player = np.array([p for _, _, p, _ in self.done], dtype=np.int64)
-        truncated = np.array([u for _, _, _, u in self.done], dtype=bool)
+        ids = np.array([i for t, *_ in self.done for i in t], dtype=np.int64)
+        length = np.array([len(t) for t, *_ in self.done], dtype=np.int64)
+        reward = np.array([d[1] for d in self.done], dtype=np.int64)
+        player = np.array([d[2] for d in self.done], dtype=np.int64)
+        truncated = np.array([d[3] for d in self.done], dtype=bool)
+        battle = np.array([d[4] for d in self.done], dtype=np.int64)
         g = self._gather(cat, ids)
         data = Data(tokens=g["tokens"], offsets=np.r_[0, np.cumsum(g["lengths"])].astype(np.int64),
                     request=g["request"], choices=g["choices"], n=g["n"], pick=g["pick"], logp=g["logp"],
                     value=g["value"], start=np.r_[0, np.cumsum(length)[:-1]].astype(np.int64),
-                    length=length, reward=reward, player=player, state=g.get("state"), truncated=truncated)
+                    length=length, reward=reward, player=player, state=g.get("state"), truncated=truncated,
+                    battle=battle)
         # Compact: renumber the open trajectories' decisions from 0.
         keep = np.array([i for _, t in self.open.values() for i in t], dtype=np.int64)
         if len(keep):

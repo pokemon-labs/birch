@@ -1,9 +1,0 @@
--std=c++20
--Wall
--Wextra
--Wpedantic
--Isrc
--I/home/user/hoenn/src
--Itests/cpp
--I/usr/include/python3.14
--I/usr/lib/python3/dist-packages/pybind11/include

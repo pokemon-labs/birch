@@ -23,7 +23,11 @@
 // 2026-10-30, the exploiter run): role 0 draws P1's team and role 1 P2's,
 // or, with `set_alternate(true)`, the other way round in the odd battles, so
 // an agent that plays P1 in the even battles and P2 in the odd ones always
-// draws from role 0's.
+// draws from role 0's. With `set_opponents(n)` (2026-11-07, the exploiter
+// run against several targets) there are n opponent roles, 1 to n: battle
+// b's other seat draws from role 1 + (b / 2) % n's (`opponent_role(b)`), so
+// battles 2i and 2i + 1, the agent's P1 and P2 games, share an opponent;
+// n 1 (the default) is the two roles above.
 // With `max_turns`, a battle still going as turn max_turns + 1 starts ends
 // as a tie with `capped` set, as Showdown's turn limit is (turn 1000 played,
 // data.hpp's MAX_TURNS); the trainer's `at_cap` decides what it counts as
@@ -155,14 +159,14 @@ class SelfPlay {
   // steps.
   void set_team_weights(const std::vector<double>& w, int role = -1) {
     if (w.size() != teams_.size()) throw std::invalid_argument("one weight per team");
-    if (role < -1 || role > 1) throw std::invalid_argument("role is -1, 0 or 1");
+    if (role < -1 || role >= int(prob_.size())) throw std::invalid_argument("role is -1 or 0 to opponents()");
     double total = 0;
     for (double x : w) {
       if (!(x >= 0)) throw std::invalid_argument("weights must be nonnegative");
       total += x;
     }
     if (!teams_.empty() && !(total > 0)) throw std::invalid_argument("weights sum to 0");
-    for (int r = 0; r < 2; r++) {
+    for (int r = 0; r < int(prob_.size()); r++) {
       if (role != -1 && role != r) continue;
       prob_[r].resize(w.size());
       cdf_[r].resize(w.size());
@@ -175,12 +179,23 @@ class SelfPlay {
     }
   }
   void set_alternate(bool on) { alternate_ = on; }
+  // n opponent roles (see the top); a new role starts as role 1's
+  // distribution. Call between steps.
+  void set_opponents(size_t n) {
+    if (n < 1) throw std::invalid_argument("at least one opponent role");
+    const std::vector<double> p = prob_[1], c = cdf_[1]; // copies: resize may move them
+    prob_.resize(n + 1, p);
+    cdf_.resize(n + 1, c);
+  }
+  size_t opponents() const { return prob_.size() - 1; }
+  // Battle `b`'s opponent role, 1 to opponents().
+  int opponent_role(size_t b) const { return 1 + int((b / 2) % opponents()); }
   // Appends teams to the pool, with weight 0; returns the first's index.
   // Call between steps.
   size_t add_teams(std::vector<hoenn::Team> teams) {
     const size_t first = teams_.size();
     for (hoenn::Team& t : teams) teams_.push_back(std::move(t));
-    for (int r = 0; r < 2; r++) {
+    for (size_t r = 0; r < prob_.size(); r++) {
       const double last = cdf_[r].empty() ? 0 : cdf_[r].back();
       prob_[r].resize(teams_.size(), 0);
       cdf_[r].resize(teams_.size(), last);
@@ -295,7 +310,7 @@ class SelfPlay {
   std::vector<hoenn::Team> teams_;
   uint16_t max_turns_;
   bool state_;
-  std::array<std::vector<double>, 2> prob_, cdf_; // per role
+  std::vector<std::vector<double>> prob_ = std::vector<std::vector<double>>(2), cdf_ = prob_; // per role
   bool alternate_ = false;
   bool idle_when_empty_ = false;
   std::vector<uint8_t> idle_ = std::vector<uint8_t>(size_, 0); // waiting for a scheduled game
@@ -346,7 +361,7 @@ class SelfPlay {
       return;
     }
     for (size_t s = 0; s < 2; s++) {
-      const int role = int(s ^ (alternate_ ? b & 1 : 0));
+      const int role = int(s ^ (alternate_ ? b & 1 : 0)) == 0 ? 0 : opponent_role(b);
       const size_t i = draw(sh, role);
       t.index[s] = int32_t(i);
       t.prob[s] = prob_[role][i];

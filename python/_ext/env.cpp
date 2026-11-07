@@ -28,7 +28,9 @@
 // `set_team_weights(w, role=-1)` sets the distribution new games draw teams
 // from (f64 [pool], normalized; uniform until set), role 0's, 1's or both's
 // (src/env.hpp: per seat, or per seat swapped in the odd battles after
-// `set_alternate(True)`); `team_probs` (role 0's; `team_probs_of(role)`), `team_counts`
+// `set_alternate(True)`; `set_opponents(n)` makes roles 1 to n, battle b's
+// other seat drawing from `opponent_role(b)` = 1 + (b // 2) % n); `team_probs`
+// (role 0's; `team_probs_of(role)`), `team_counts`
 // (draws per team, both sides, since construction) and `team_names` are
 // properties.
 //
@@ -277,10 +279,13 @@ PYBIND11_MODULE(_env, m) {
            },
            py::arg("w"), py::arg("role") = -1)
       .def("set_alternate", &SelfPlay::set_alternate, py::arg("on"))
+      .def("set_opponents", &SelfPlay::set_opponents, py::arg("n"))
+      .def_property_readonly("opponents", &SelfPlay::opponents)
+      .def("opponent_role", &SelfPlay::opponent_role, py::arg("battle"))
       .def("set_keep_after", &SelfPlay::set_keep_after, py::arg("on"))
       .def("team_probs_of",
            [](const Env& env, int role) {
-             if (role < 0 || role > 1) throw std::invalid_argument("role is 0 or 1");
+             if (role < 0 || size_t(role) > env.opponents()) throw std::invalid_argument("role is 0 to opponents");
              const auto& p = env.team_probs(role);
              return py::array_t<double>(py::ssize_t(p.size()), p.data());
            },
