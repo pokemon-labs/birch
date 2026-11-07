@@ -401,7 +401,7 @@ def latest_checkpoint(run):
 
 def code_version():
     """The birch and hoenn commits this process runs: each checkout's COMMIT
-    file (box/push.sh writes them; the box has no .git), else git, with
+    file (tools/box/push.sh writes them; the box has no .git), else git, with
     "-dirty" for uncommitted changes; None if neither says. hoenn is $HOENN,
     else ~/hoenn."""
     birch = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))

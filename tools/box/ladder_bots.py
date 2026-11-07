@@ -1,6 +1,6 @@
 """How many bots are in a Showdown ladder's top 500, from the box:
 
-    python box/ladder_bots.py gen1ou
+    python tools/box/ladder_bots.py gen1ou
 
 The ladder's users come from pokemonshowdown.com/ladder/{format}.json; a user
 is a bot iff /users/{userid}.json has group 10. A user with no page (404,

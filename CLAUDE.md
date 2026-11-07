@@ -5,8 +5,8 @@ built on hoenn, the header-only Gen III engine at `~/hoenn`; hoenn's `src/`
 is the include path (`#include "data.hpp"` is `~/hoenn/src/data.hpp`).
 Birch's code is under `src/` (C++ headers), `python/` (Python,
 the package `birch`, `pip install -e .` into `~/oak/.venv`,
-`python -m birch.rl.train`), `tests/cpp/`, `tests/py/`, `experiments/`,
-`codegen/` and `box/`, and team pools under `teams/ladder/` and
+`python -m birch.rl.train`), `tests/cpp/`, `tests/py/`, `tools/experiments/`,
+`tools/codegen/` and `tools/box/`, and team pools under `teams/ladder/` and
 `teams/selfplay/` (README's "Layout"). Any other path is hoenn's
 (`view.hpp`, `format.hpp`, `damage.hpp`, `teams/ou/`, `src/data/`,
 `docs/RL.md`, hoenn's own `CLAUDE.md`).
@@ -159,7 +159,7 @@ The GPU is the bound, so only the env is C++.
 - **Eval**: `python/eval/agents.py` anchors that see only what a player
   sees (`MaxDamage`, `NetAgent`); read `eval_net/`, not the lagging EMA.
   Head-to-head by hand: `python -m birch.eval.h2h`.
-- Runs go to the HF repo `opencover/birch-runs` (`box/hf_sync.sh`); get
+- Runs go to the HF repo `opencover/birch-runs` (`tools/box/hf_sync.sh`); get
   results with `hf download`. The ladder bot is "birch's brew".
 
 ## Search
@@ -179,7 +179,7 @@ The GPU is the bound, so only the env is C++.
   sets, what counts as failure.
 - **Divergence test** (**draft** details): worlds differing in one field;
   the first turn no try matches is a divergence the model must rule out.
-  `experiments/check_divergence.cpp`.
+  `tools/experiments/check_divergence.cpp`.
 - Checkers in `tests/cpp/` must stay at 0 failures. CI
   (`.github/workflows/test.yml`) runs them against hoenn's latest main,
   plus `tests/py` on CPU. Torch is in `~/oak/.venv` locally.

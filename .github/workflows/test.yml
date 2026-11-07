@@ -29,7 +29,7 @@ jobs:
           repository: pokemon-labs/hoenn
           path: hoenn
       - run: ln -s "$GITHUB_WORKSPACE/hoenn" ~/hoenn
-      # Every program in tests/cpp/ and experiments/ (the experiments are
+      # Every program in tests/cpp/ and tools/experiments/ (the experiments are
       # built, not run).
       - run: cmake -S . -B build -DCMAKE_CXX_COMPILER=$CXX && cmake --build build -j 4
       - run: build/check_text_parser 20000 1

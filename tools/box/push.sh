@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Copies birch and hoenn to a rented box and runs box/setup.sh there
+# Copies birch and hoenn to a rented box and runs tools/box/setup.sh there
 # (2026-10-23). From the laptop, in birch:
 #
-#   box/push.sh root@HOST PORT      # Vast's "ssh -p PORT root@HOST"
-#   box/push.sh local DIR           # a rehearsal: copy into DIR, set up there
+#   tools/box/push.sh root@HOST PORT      # Vast's "ssh -p PORT root@HOST"
+#   tools/box/push.sh local DIR           # a rehearsal: copy into DIR, set up there
 #
 # birch goes as its working tree (tracked and untracked files, not ignored
 # ones, so uncommitted work goes too); hoenn as its tracked files, and only
@@ -49,4 +49,4 @@ env_vars=""
 for v in PY CXX JOBS TORCH_INDEX; do
   [ -n "${!v:-}" ] && env_vars+="$v=$(printf %q "${!v}") "
 done
-run "cd $root/birch && ${env_vars}HOENN=$root/hoenn bash box/setup.sh"
+run "cd $root/birch && ${env_vars}HOENN=$root/hoenn bash tools/box/setup.sh"

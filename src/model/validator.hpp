@@ -3,7 +3,7 @@
 // gen 3 left out: Pokémon GO, Dream World, Virtual Console, tradebacks, Hidden
 // Abilities, Bottle Caps, Mints, HM transfers, formats with their own hooks.
 // The data (learnset sources, events, the formats' rule tables) is generated
-// by codegen/gen_validator_data.cjs into validator_data.hpp.
+// by tools/codegen/gen_validator_data.cjs into validator_data.hpp.
 //
 // A set is legal if Showdown's validateSet returns no problems; we return the
 // first problem we find, or nullptr. Like Showdown, validation normalizes the

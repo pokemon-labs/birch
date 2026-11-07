@@ -3,7 +3,7 @@
 # ask): python/play/showdown.py with human-paced settings, on the box, in
 # birch, with a policy (a checkpoint's EMA) and the account's login file:
 #
-#   box/run_glegle.sh POLICY LOGIN [ARGS...]    # e.g. --games 5 --ladder-delays 0.25
+#   tools/box/run_glegle.sh POLICY LOGIN [ARGS...]    # e.g. --games 5 --ladder-delays 0.25
 #
 #   - answers 2-5 s after each request, 1-2 s once the last P(win) is
 #     under 0.1;
@@ -18,7 +18,7 @@
 # PY (default /venv/main/bin/python).
 set -uo pipefail
 [ $# -ge 2 ] || { sed -n 2,19p "$0"; exit 2; }
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 POLICY=$1 LOGIN=$2; shift 2
 PY=${PY:-/venv/main/bin/python}
 GLEGLE=${GLEGLE:-$HOME/glegle}

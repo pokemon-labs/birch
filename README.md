@@ -25,9 +25,9 @@ tracker joining them. The design and the decisions behind it are in
 | `python/` | The Python package: `nn/` (the nets: `encoders.py` shared by every architecture, `causal.py` the causal net with its learner and actor, `choice_history.py` a stub; the layouts from `_ext/nn.cpp`), `rl/` (`train.py`, `buffer.py`, `metrics.py`, `teams.py` for Exp3 and pair records), `eval/` (`agents.py`, `h2h.py`, `pairs.py`), `play/` (`showdown.py`, `botctl.py`), `_ext/` (the C++ bindings: `core.cpp`, the top level `birch` with hoenn's battle, data and team files, its `FIELD` macro in `fields.hpp`, and `env.cpp`, `client.cpp`, `nn.cpp`, re-exported by `env.py`, `client.py` and `nn/`). Run as `python -m birch.rl.train` from the repo root |
 | `tests/cpp/` | Checkers, each a standalone program that tests one header against hoenn or Showdown (`check_*.cpp`), and `fuzz_validator.cjs` |
 | `tests/py/` | The Python tests (`test_*.py`) |
-| `experiments/` | One-off C++ programs: `rollout_spreads`, `ban_resolution`, `check_divergence` |
-| `codegen/` | Node scripts that generate `src/model/learnsets.hpp` and `validator_data.hpp` from Showdown |
-| `box/` | Scripts for a rented GPU box |
+| `tools/experiments/` | One-off C++ programs: `rollout_spreads`, `ban_resolution`, `check_divergence` |
+| `tools/codegen/` | Node scripts that generate `src/model/learnsets.hpp` and `validator_data.hpp` from Showdown |
+| `tools/box/` | Scripts for a rented GPU box |
 | `teams/` | Team pools (`teams/README.md`): `ladder/` for the Showdown bots, `selfplay/` the training corpus |
 | `docs/` | Notes on prior work (Ataraxos, Metamon), the training survey, old tracker notes, the feasible spreads doc |
 
@@ -51,7 +51,7 @@ cmake --build build --target _core _env _client _nn
 
 Python edits and new files apply at once; after changing C++, rebuild the bindings.
 
-`box/setup.sh` does this and runs the core Python tests (not `test_agents` or `test_compile`).
+`tools/box/setup.sh` does this and runs the core Python tests (not `test_agents` or `test_compile`).
 
 ## Where to start reading
 

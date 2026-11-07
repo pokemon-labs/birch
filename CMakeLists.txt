@@ -18,11 +18,11 @@ target_compile_options(birch INTERFACE -Wall -Wextra -Wpedantic)
 find_package(Threads REQUIRED)
 find_package(OpenMP)
 
-# The checkers (tests/cpp/) and experiments (experiments/): one standalone
+# The checkers (tests/cpp/) and experiments (tools/experiments/): one standalone
 # program per file.
 file(GLOB BIRCH_PROGRAMS CONFIGURE_DEPENDS
      ${CMAKE_CURRENT_SOURCE_DIR}/tests/cpp/*.cpp
-     ${CMAKE_CURRENT_SOURCE_DIR}/experiments/*.cpp)
+     ${CMAKE_CURRENT_SOURCE_DIR}/tools/experiments/*.cpp)
 foreach(src ${BIRCH_PROGRAMS})
   get_filename_component(name ${src} NAME_WE)
   add_executable(${name} ${src})

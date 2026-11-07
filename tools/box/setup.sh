@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Sets up a box for training and checks it (2026-10-23). Run from birch
-# (box/push.sh does): installs what's missing, builds the bindings against
+# (tools/box/push.sh does): installs what's missing, builds the bindings against
 # $HOENN with CMake, installs birch into $PY (`pip install -e .`, so run
 # everything with that Python), records the GPU, and runs the tests. Writes
 # everything it prints to runs/setup.log too.
@@ -13,7 +13,7 @@
 #   JOBS     parallel compiles (default: 1, safe on a small machine)
 #   HOENN    hoenn's checkout (default: ../hoenn)
 set -euo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 mkdir -p runs
 exec > >(tee runs/setup.log) 2>&1
 

@@ -26,7 +26,7 @@
 // Stat-caused divergences (Choice Band's damage) fail until the stat model
 // is wired in (CLAUDE.md: stat tracking comes last).
 //
-//   g++ -std=c++20 -O2 -I ~/hoenn/src -I src -I tests/cpp experiments/check_divergence.cpp
+//   g++ -std=c++20 -O2 -I ~/hoenn/src -I src -I tests/cpp tools/experiments/check_divergence.cpp
 //   ./a.out [games [seed [tries [teams dir]]]] [--verbose]
 
 #include <algorithm>
