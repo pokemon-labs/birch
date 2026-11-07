@@ -274,6 +274,13 @@ class SelfPlay {
     return n;
   }
   const std::vector<Shard>& shards() const { return shards_; }
+  // Battle `b`, for search (rollouts.hpp).
+  const BattleData& battle(size_t b) const { return battles_[b]; }
+  // Every battle keeps its Bookkeeping after each update (`keep_after`),
+  // from its next game on.
+  void set_keep_after(bool on) {
+    for (size_t b = 0; b < size_; b++) battles_[b].keep_after = on;
+  }
   size_t size() const { return size_; }
   int threads() const { return threads_; }
   bool state() const { return state_; }

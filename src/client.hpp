@@ -250,6 +250,12 @@ class Client {
       detail::bad_request("side changed");
     }
     req = read(v);
+    const hoenn::Volatiles& own = bk_.battle.side(viewer_).active.volatiles;
+    for (uint8_t k = 0; k < req.size; k++) {
+      if (req.side[k].active && (own.transformed || own.mimicked)) continue;
+      if (req.side[k].hp == 0) continue;
+      std::copy(req.side[k].moves, req.side[k].moves + 4, base_moves_[party_[k]].begin());
+    }
     encode(req, fields.data());
     n = choices(req, options);
     return req.kind != RequestData::Wait;
@@ -296,6 +302,16 @@ class Client {
     return out;
   }
   const hoenn::format::Names& names() const { return names_; }
+  // For search (rollouts.hpp): the Bookkeeping now, every update as Obs, the
+  // Bookkeeping after each, and the last request's Pokémon's party positions.
+  const Bookkeeping& bookkeeping() const { return bk_; }
+  const std::vector<std::vector<Obs>>& history() const { return history_; }
+  const std::vector<Bookkeeping>& after() const { return after_; }
+  const std::array<uint8_t, 6>& party() const { return party_; }
+  // Each party position's own moves: the last request's, but for the active
+  // under Transform or Mimic, whose request shows those, and the fainted, whose
+  // requests keep showing Mimic's move.
+  const std::array<std::array<hoenn::Move, 4>, 6>& base_moves() const { return base_moves_; }
 
   // The tokens since the driver last took them: every update parsed since.
   std::vector<Token> tokens;
@@ -318,10 +334,12 @@ class Client {
   std::array<uint8_t, 2> teamsize_{6, 6};
   Bookkeeping bk_{teamsize_};
   std::vector<std::vector<Obs>> history_;
+  std::vector<Bookkeeping> after_;
   // Our side's max HP by party position, for "0 fnt".
   std::array<uint16_t, 6> max_hp_{};
   // The last request's Pokémon's party positions, by request position.
   std::array<uint8_t, 6> party_{};
+  std::array<std::array<hoenn::Move, 4>, 6> base_moves_{};
 
   // Our nicknames, by party position: the first request's order with our
   // switch-ins held so far undone. A request lists the side in its current
@@ -413,6 +431,7 @@ class Client {
       std::vector<Obs> obs = split(bytes);
       bk_.update(obs, history_);
       history_.push_back(std::move(obs));
+      after_.push_back(bk_);
     }
     pending_.clear();
   }
