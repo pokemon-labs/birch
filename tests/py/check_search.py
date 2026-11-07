@@ -17,10 +17,10 @@ import tempfile
 import numpy as np
 import torch
 
-from birch._ext import birch_env
+import birch.env
 from birch.eval.agents import ACTIVE_MOVE, F_SPECIES, HEADER, SIDE, SIDE0, load_policy, subset
 from birch.eval.search_h2h import split_teams
-from birch.nets.causal_actor import CausalActor
+from birch.nn.causal import CausalActor
 from birch.search import Search, SearchConfig
 
 
@@ -60,7 +60,7 @@ def main():
     net = load_policy(ckpt, dev)
     pool, games = split_teams("teams/ladder/hank.txt", tempfile.mkdtemp(prefix="check_search_"))
     search = Search(net, [pool], dev, SearchConfig(budget=32, reps=1, depth=3), threads=4)
-    env = birch_env.SelfPlay(B, seed=3, teams=[games], max_turns=300, shards=min(B, 16), threads=4,
+    env = birch.env.SelfPlay(B, seed=3, teams=[games], max_turns=300, shards=min(B, 16), threads=4,
                                 state=net.c.state)
     env.set_keep_after(True)
     ours, theirs = CausalActor(net, B, dev), CausalActor(net, B, dev)

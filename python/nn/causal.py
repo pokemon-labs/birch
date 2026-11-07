@@ -1,20 +1,19 @@
-"""The small causal net ("cs", 2026-10-26), a faster successor to the
-HistoryNet (run D's net, removed 2026-10-30) for training on one 4090 (the
-user's ask: under 5M parameters, the same input; a causal history encoder,
-the user's idea).
+"""The causal net ("cs", 2026-10-26), the default architecture: a faster
+successor to the HistoryNet (run D's net, removed 2026-10-30) for training
+on one 4090 (the user's ask: under 5M parameters, the same input; a causal
+history encoder, the user's idea).
 
-  1. LineEncoder and UpdateEncoder as the HistoryNet's: one summary per
+  1. LineEncoder and UpdateEncoder (python/nn/encoders.py): one summary per
      update, from the update's lines and the request that ends it.
   2. History: `causal_depth` pre-LN layers over a player's summaries, each
      attending to itself and the `window - 1` before it, with learned
      positions by decision index in the game. Causal, so the actor keeps
      each layer's keys and values per (battle, player) and a decision costs
-     one new position (python/nets/causal_actor.py); the learner runs one pass per
-     trajectory.
-  3. Decision block: `depth` layers over [value, the history's output, the
-     11 request tokens, and with `state` the 9 bookkeeping tokens
-     (src/state_tokens.hpp: the field, the two actives, the foe's 6
-     Pokémon)], then the Policy's heads.
+     one new position; the learner runs one pass per trajectory.
+  3. Decision block (`history_encoder`, the checkpoints' name): `depth`
+     layers over [value, the history's output, the 11 request tokens, and
+     with `state` the 9 bookkeeping tokens (src/state_tokens.hpp: the field,
+     the two actives, the foe's 6 Pokémon)], then the heads.
   4. Value: W/D/L logits, (loss, draw, win) (the user's, 2026-10-27: draws
      happen in stall against stall), by cross-entropy against TD(lambda)
      returns over the distribution (python/rl/buffer.py).
@@ -22,6 +21,9 @@ the user's idea).
 Measured on the 4090 (2026-10-26, D's data, 2048 games): the learner 2.4 s
 an iteration against the HistoryNet's 8.2 s; the actor 130k decisions/s
 CUDA-graphed at 8192 battles against 26k.
+
+Sections: Net (CausalConfig, CausalPolicy, SIZES), Learner (DeviceData,
+learner_forward), Actor (CausalActor).
 """
 
 from dataclasses import dataclass
@@ -31,17 +33,10 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from birch.nets.move_net import ACTIVE_MOVES, REQUEST_TOKENS
-from birch.nets.policy import CHOICES, SIZES, Policy, PolicyConfig, buckets, targets
+from birch.nn import (ACTIVE_FIELDS, ACTIVE_MOVES, CHOICES, FIELD_FIELDS, MON_FIELDS, REQUEST_TOKENS,
+                      SIDE_CONDITIONS, STATE_FLAGS, STATE_TOKENS)
+from birch.nn.encoders import Config, Encoders, buckets, pad_chunks, targets, transformer
 
-# src/state_tokens.hpp's layout
-SIDE_CONDITIONS = 7
-FIELD_FIELDS = 4 + 2 * SIDE_CONDITIONS
-STATE_FLAGS = 18
-ACTIVE_FIELDS = 1 + 2 + 7 + 4 + 2 + 14 + 2
-MON_FIELDS = 11
-STATE_FIELDS = FIELD_FIELDS + 2 * ACTIVE_FIELDS + 6 * MON_FIELDS
-STATE_TOKENS = 1 + 2 + 6
 TYPES = 32  # past hoenn's Type count
 
 # lines per update are padded up to one of these (the learner's shapes stay
@@ -49,8 +44,11 @@ TYPES = 32  # past hoenn's Type count
 LINE_EDGES = (8, 16, 32)
 
 
+# ---------------------------------------------------------------- Net
+
+
 @dataclass
-class CausalConfig(PolicyConfig):
+class CausalConfig(Config):
     d: int = 256
     heads: int = 4
     ff: int = 768
@@ -63,6 +61,13 @@ class CausalConfig(PolicyConfig):
     window: int = 32        # a decision attends to itself and the 31 before
     max_pos: int = 256      # decision index in the game, clamped
     state: bool = True
+
+
+SIZES = {
+    "cs": CausalConfig(),  # the measured default
+    "cs2": CausalConfig(depth=5, causal_depth=4),  # CS2 (the user, 2026-10-27)
+    "cs_tiny": CausalConfig(d=32, heads=2, ff=64, field_d=8, line_ff=32, window=6),  # CPU smoke tests
+}
 
 
 class CausalLayer(nn.Module):
@@ -102,12 +107,13 @@ class CausalLayer(nn.Module):
         return x + self.ff(self.ln2(x)), k, v
 
 
-class CausalPolicy(Policy):
+class CausalPolicy(Encoders):
     def __init__(self, c: CausalConfig = CausalConfig()):
         super().__init__(c)
         d = c.d
-        self.line_encoder.mlp = nn.Sequential(nn.Linear(14 * c.field_d, c.line_ff), nn.GELU(),
-                                              nn.Linear(c.line_ff, d), nn.LayerNorm(d))
+        self.history_encoder = transformer(c, c.depth)  # the decision block
+        self.choice = nn.Embedding(256, d)  # per Choice byte
+        nn.init.normal_(self.choice.weight, std=c.pos_std)
         self.layers = nn.ModuleList(CausalLayer(c) for _ in range(c.causal_depth))
         self.pos = nn.Parameter(torch.randn(c.max_pos, d) * c.pos_std)
         self.out_norm = nn.LayerNorm(d)
@@ -178,14 +184,6 @@ class CausalPolicy(Policy):
         return logits.masked_fill(~live, float("-inf")), value
 
 
-# Registered beside policy.SIZES' (importing this module adds them): "cs" the
-# measured default, "cs_tiny" for CPU smoke tests.
-SIZES["cs"] = CausalConfig()
-# CS2 (the user, 2026-10-27): 5 decision layers, 4 causal layers, d 256
-SIZES["cs2"] = CausalConfig(depth=5, causal_depth=4)
-SIZES["cs_tiny"] = CausalConfig(d=32, heads=2, ff=64, field_d=8, line_ff=32, window=6)
-
-
 def make_net(c: CausalConfig) -> CausalPolicy:
     return CausalPolicy(c)
 
@@ -213,6 +211,9 @@ def summarize_grouped(net, lines, lengths, request, out_dtype, min_rows=256):
         r = torch.from_numpy(rows).to(dev)
         out[r] = net.summarize(x.to(dev, non_blocking=True), request[r]).to(out_dtype)
     return out
+
+
+# ---------------------------------------------------------------- Learner
 
 
 def upload(a, dev):
@@ -289,11 +290,136 @@ def learner_forward(net, dd, group, keep, dev, amp):
     return ids[k], kid, logits, value, choices, n
 
 
+# ---------------------------------------------------------------- Actor
+
+
+class CausalActor:
+    """Acting (2026-10-26): each layer's keys and values per (battle,
+    player), a ring of the last window - 1 positions, so a decision runs its
+    new update and one position of history.
+
+    `graphs` (CUDA only): every step padded to fixed shapes (rows to a
+    multiple of `bucket`, lines to the net's max_lines) and run as one
+    compiled step with CUDA graphs (torch.compile's "reduce-overhead"); the
+    cache writes stay outside it. Measured 2026-10-26 at 8192 battles: 130k
+    decisions/s graphed, 78k eager. Padding rows read and write scratch
+    slots past the real ones.
+
+    A game's cache mixes the weights of the moments it was written; the
+    learner recomputes everything."""
+
+    def __init__(self, net: CausalPolicy, battles: int, device, dtype=torch.bfloat16, amp=True, graphs=False,
+                 bucket=4096):
+        self.net = net
+        self.device = torch.device(device)
+        self.dtype = dtype
+        self.amp = amp and self.device.type == "cuda"
+        self.graphs = graphs and self.device.type == "cuda"
+        # a step has at most two decisions a battle
+        self.bucket = min(bucket, -(-2 * battles // 256) * 256)
+        c = net.c
+        self.R = c.window - 1
+        self.slots = battles * 2
+        S = self.slots + (self.bucket if self.graphs else 0)  # scratch slots for padding rows
+        cache = dtype if self.amp else torch.float32
+        self.k = torch.zeros(c.causal_depth, S, self.R, c.d, device=self.device, dtype=cache)
+        self.v = torch.zeros_like(self.k)
+        self.t = torch.zeros(S, dtype=torch.long, device=self.device)
+        self.game = torch.full((S,), -1, dtype=torch.long, device=self.device)
+        if self.graphs:
+            self.fn = torch.compile(self._step, mode="reduce-overhead", dynamic=False)
+
+    def _step(self, lines, request, state, choices, n, t, kc, vc):
+        """The net on one padded batch: (logits, value logits, new keys
+        [layers, B, d], new values)."""
+        net = self.net
+        with torch.autocast(self.device.type, dtype=self.dtype, enabled=self.amp):
+            x = net.summarize(lines, request)
+            x = x + net.pos[t.clamp(max=net.c.max_pos - 1)]
+            valid = torch.arange(self.R, device=lines.device)[None] < t[:, None]
+            ks, vs = [], []
+            for l, layer in enumerate(net.layers):
+                x, k, v = layer.step(x, kc[l], vc[l], valid)
+                ks.append(k)
+                vs.append(v)
+            logits, value = net.decide(net.out_norm(x), request, choices, n, state)
+        return logits.float(), value.float(), torch.stack(ks), torch.stack(vs)
+
+    @torch.no_grad()
+    def act(self, obs, greedy=False):
+        """Returns (picks u8 [D] numpy, log-probs [D, CHOICES] f32, value
+        logits [D, 3] f32), the tensors on the device."""
+        D = len(obs["n"])
+        dev, net = self.device, self.net
+        if D == 0:
+            return np.zeros(0, np.uint8), torch.zeros(0, CHOICES, device=dev), torch.zeros(0, 3, device=dev)
+        to = lambda x: torch.from_numpy(np.ascontiguousarray(x)).to(dev, non_blocking=True)
+        B = -(-D // self.bucket) * self.bucket if self.graphs else D
+        pad = B - D
+        key = obs["battle"].astype(np.int64) * 2 + obs["player"]
+        game = obs["game"].astype(np.int64)
+        if pad:
+            key = np.r_[key, self.slots + np.arange(pad) % self.bucket]
+            game = np.r_[game, np.zeros(pad, np.int64)]
+        key, game = to(key), to(game)
+        new = self.game[key] != game
+        self.game[key] = game
+        t = torch.where(new, 0, self.t[key])
+        if pad:
+            t[D:] = 0
+        off = obs["offsets"]
+        lengths = np.minimum(off[1:] - off[:-1], net.c.max_lines)
+        chunks = pad_chunks(to(obs["tokens"]), to(off), net.c.max_lines)
+        state = obs.get("state")
+
+        def padded(a, fill=0):
+            if not pad:
+                return a
+            out = np.full((B,) + a.shape[1:], fill, a.dtype)
+            out[:D] = a
+            return out
+
+        request = to(padded(obs["request"]))
+        choices = to(padded(obs["choices"]))
+        n = to(padded(obs["n"], 2))
+        st = to(padded(state)) if net.c.state else None
+        if self.graphs:
+            lines = torch.zeros(B, net.c.max_lines, chunks.shape[2], dtype=chunks.dtype, device=dev)
+            lines[:D, :chunks.shape[1]] = chunks
+            logits, value, k, v = self.fn(lines.to(dev, non_blocking=True), request, st, choices, n, t,
+                                          self.k[:, key], self.v[:, key])
+            logits, value = logits[:D].clone(), value[:D].clone()  # the graph's outputs are reused
+        else:
+            with torch.autocast(dev.type, dtype=self.dtype, enabled=self.amp):
+                x = summarize_grouped(net, chunks, lengths, request, self.k.dtype)
+                x = x + net.pos[t.clamp(max=net.c.max_pos - 1)]
+                valid = torch.arange(self.R, device=dev)[None] < t[:, None]
+                ks, vs = [], []
+                for l, layer in enumerate(net.layers):
+                    x, kl, vl = layer.step(x, self.k[l, key], self.v[l, key], valid)
+                    ks.append(kl)
+                    vs.append(vl)
+                k, v = torch.stack(ks), torch.stack(vs)
+                logits, value = net.decide(net.out_norm(x), request, choices, n, st)
+            logits, value = logits.float(), value.float()
+        slot = t % self.R
+        self.k[:, key, slot] = k.to(self.k.dtype)
+        self.v[:, key, slot] = v.to(self.v.dtype)
+        self.t[key] = t + 1
+        logp = torch.log_softmax(logits[:D], -1)
+        picks = logp.argmax(-1) if greedy else torch.multinomial(logp.exp(), 1)[:, 0]
+        return picks.to(torch.uint8).cpu().numpy(), logp, value[:D]
+
+
+def make_actor(net, battles, device, amp=True, graphs=False):
+    return CausalActor(net, battles, device, amp=amp, graphs=graphs)
+
+
 def check(seed=0):
     """Padding the lines doesn't change a summary; the history at a
     position doesn't depend on later ones; params at the default size."""
+    from birch.nn import COLUMNS, KIND, REQUEST_FIELDS
     torch.manual_seed(seed)
-    from birch.nets.move_net import COLUMNS, KIND, REQUEST_FIELDS
     c = CausalConfig(d=32, heads=2, ff=64, field_d=8, line_ff=32, window=4)
     net = CausalPolicy(c).eval()
     with torch.no_grad():

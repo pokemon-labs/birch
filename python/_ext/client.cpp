@@ -1,10 +1,6 @@
-// Python binding for src/client.hpp's Client (draft, 2026-10-26): one
-// Showdown battle as one player sees it, for python/play/showdown.py. Build as
-// birch_env (python/_ext/birch_env.cpp):
-//
-//   g++-14 -std=c++20 -O2 -shared -fPIC $(python3 -m pybind11 --includes) \
-//     -I ~/hoenn/src -I src python/_ext/birch_client.cpp \
-//     -o python/_ext/birch_client$(python3-config --extension-suffix)
+// `birch.client` (python/client.py re-exports it): src/client.hpp's Client
+// (draft, 2026-10-26), one Showdown battle as one player sees it, for
+// python/play/showdown.py. Built by CMake as python/_ext/_client.
 //
 // Client():
 //   feed(message): one message of the battle room, its ">room" line removed,
@@ -34,7 +30,7 @@
 namespace py = pybind11;
 using birch::Client;
 
-PYBIND11_MODULE(birch_client, m) {
+PYBIND11_MODULE(_client, m) {
   m.doc() = "One Showdown battle as one player sees it (src/client.hpp).";
   py::class_<Client>(m, "Client")
       .def(py::init<>())

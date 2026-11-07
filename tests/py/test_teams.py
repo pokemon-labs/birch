@@ -18,12 +18,12 @@ import sys
 
 import numpy as np
 
-from birch._ext import birch_env
+import birch.env
 from birch.rl.teams import Exp3
 
 
 def env_draws(files, battles=512, steps=400, seed=1):
-    env = birch_env.SelfPlay(battles, seed, teams=files, max_turns=30, threads=8)
+    env = birch.env.SelfPlay(battles, seed, teams=files, max_turns=30, threads=8)
     K = len(env.team_probs)
     assert len(env.team_names) == K and np.allclose(env.team_probs, 1 / K)
     rng = np.random.default_rng(seed)

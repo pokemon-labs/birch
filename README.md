@@ -11,7 +11,7 @@ training, both come from a true hoenn battle; on the ladder, from
 Showdown's text. Everything between them and the net is in `src/`.
 
 Work in progress. Self-play training runs on a 4090, on the causal net
-(`python/nets/causal_net.py`). A draft bot plays the policy on Showdown. The model
+(`python/nn/causal.py`). A draft bot plays the policy on Showdown. The model
 that infers the foe's hidden sets has its parts (`src/model/`) but no
 tracker joining them. The design and the decisions behind it are in
 [CLAUDE.md](CLAUDE.md).
@@ -22,7 +22,7 @@ tracker joining them. The design and the decisions behind it are in
 | --- | --- |
 | `src/` | The pipeline from the log and request to the net: `obs.hpp` (log messages), `bookkeeping.hpp` (state the log determines), `text_parser.hpp` (Showdown text to hoenn's log), `request_data.hpp`, `tokens.hpp` and `state_tokens.hpp` (the net's input), `env.hpp` (lockstep self-play), `client.hpp` (a Showdown room to the same input) |
 | `src/model/` | Pieces of the hidden-set model: item, ability and move domains, the fine stat model and spread sampler, learnsets, and a port of Showdown's team validator (`validator_data.hpp` is generated; don't read it) |
-| `python/` | The Python package: `nets/` (the causal net: `causal_net.py`, `causal_actor.py`, and the line and update encoders in `policy.py`, `history_net.py`, `move_net.py`), `rl/` (`train.py`, `buffer.py`, `metrics.py`, `teams.py` for Exp3 and pair records), `eval/` (`agents.py`, `h2h.py`, `pairs.py`), `play/` (`showdown.py`, `botctl.py`), `_ext/` (the C++ bindings `birch_env.cpp`, `birch_client.cpp` and `birch_teams.cpp`). Run as `python -m birch.rl.train` from the repo root |
+| `python/` | The Python package: `nn/` (the nets: `encoders.py` shared by every architecture, `causal.py` the causal net with its learner and actor, `choice_history.py` a stub; the layouts from `_ext/nn.cpp`), `rl/` (`train.py`, `buffer.py`, `metrics.py`, `teams.py` for Exp3 and pair records), `eval/` (`agents.py`, `h2h.py`, `pairs.py`), `play/` (`showdown.py`, `botctl.py`), `_ext/` (the C++ bindings: `core.cpp`, the top level `birch` with hoenn's battle, data and team files, its `FIELD` macro in `fields.hpp`, and `env.cpp`, `client.cpp`, `nn.cpp`, re-exported by `env.py`, `client.py` and `nn/`). Run as `python -m birch.rl.train` from the repo root |
 | `tests/cpp/` | Checkers, each a standalone program that tests one header against hoenn or Showdown (`check_*.cpp`), and `fuzz_validator.cjs` |
 | `tests/py/` | The Python tests (`test_*.py`) |
 | `experiments/` | One-off C++ programs: `rollout_spreads`, `ban_resolution`, `check_divergence` |
@@ -44,7 +44,7 @@ The Python code is the package `birch`, whose source is `python/` (`python/rl/tr
 
 ```sh
 cmake -B build -DPython_EXECUTABLE=$HOME/oak/.venv/bin/python
-cmake --build build --target birch_env birch_client birch_teams
+cmake --build build --target _core _env _client _nn
 ~/oak/.venv/bin/python -m pip install -e . --no-build-isolation
 ~/oak/.venv/bin/python tests/py/test_causal.py ~/hoenn/teams/ou/sample-teams.txt
 ```

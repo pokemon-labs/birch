@@ -138,7 +138,7 @@ request, two switch requests in a row when a replacement faints to Spikes.
 
 The GPU is the bound, so only the env is C++.
 
-- **Env** (`src/env.hpp`, `python/_ext/birch_env.cpp`): lockstep self-play,
+- **Env** (`src/env.hpp`, `python/_ext/env.cpp`): lockstep self-play,
   fixed shards with their own RNGs. One-choice requests are answered in C++
   and their tokens join the next decision. A hidden-illegal pick gets
   Showdown's error and an `update` re-request.
@@ -146,7 +146,7 @@ The GPU is the bound, so only the env is C++.
   (`python/rl/teams.py`), γ annealed, η = γ/K; `--team_eta 0` on the big
   corpus (`teams/selfplay/adv_ou_teams_showdown.txt`). Pair records in `Pairs`.
 - `max_turns` 300, a capped game a draw (`--at_cap draw|drop|bootstrap`).
-- **Net**: `cs` (default, `python/nets/causal_net.py` + `causal_actor.py`,
+- **Net**: `cs` (default, `python/nn/causal.py`, shared encoders in `encoders.py`,
   4.68M): line and update encoders, causal layers over a 32-window of
   summaries, a decision block over value, history, request and bookkeeping
   state tokens (`src/state_tokens.hpp`). `cs2` is deeper; `cs_tiny` for

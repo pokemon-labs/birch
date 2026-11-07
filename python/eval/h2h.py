@@ -12,7 +12,7 @@ import argparse
 
 import torch
 
-from birch._ext import birch_env
+import birch.env
 from birch.rl import metrics
 from birch.eval.agents import NetAgent, load_policy, match
 
@@ -42,7 +42,7 @@ def main():
         n = min(args.chunk, args.battles - i)
         seed = args.seed + i
         state = any(getattr(x.net.c, "state", False) for x in (a, b))  # a causal net reads the bookkeeping state
-        w, t, l = match(lambda k: birch_env.SelfPlay(k, seed, teams=args.teams, max_turns=args.max_turns,
+        w, t, l = match(lambda k: birch.env.SelfPlay(k, seed, teams=args.teams, max_turns=args.max_turns,
                                                      threads=args.threads, state=state), a, b, n)
         W, T, L = W + w, T + t, L + l
         g = W + T + L

@@ -23,10 +23,10 @@ import time
 import numpy as np
 import torch
 
-from birch._ext import birch_env
+import birch.env
 from birch.eval.agents import load_policy, subset
 from birch.eval.search_h2h import split_teams
-from birch.nets.causal_actor import CausalActor
+from birch.nn.causal import CausalActor
 from birch.search import Search, SearchConfig
 
 INTS = {"rounds", "budget", "depth", "types", "ta", "tb"}
@@ -82,7 +82,7 @@ def main():
         search = Search(net, [pool], dev, cfg, threads=args.threads, seed=args.seed * 2 + i) if cfg else None
         sides.append((name, search))
     B = args.battles
-    env = birch_env.SelfPlay(B, seed=args.seed, teams=[games], max_turns=args.max_turns,
+    env = birch.env.SelfPlay(B, seed=args.seed, teams=[games], max_turns=args.max_turns,
                                 shards=min(B, 16), threads=args.threads, state=net.c.state)
     env.set_keep_after(True)
     actors = [CausalActor(net, B, dev), CausalActor(net, B, dev)]

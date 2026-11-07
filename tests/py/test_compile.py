@@ -19,11 +19,10 @@ import time
 import numpy as np
 import torch
 
-from birch._ext import birch_env
+import birch.env
 from birch.rl.buffer import Buffer, returns_and_advantages
-from birch.nets.causal_actor import CausalActor
-from birch.nets.causal_net import make_net
-from birch.nets.policy import CHOICES, SIZES
+from birch.nn import CHOICES
+from birch.nn.causal import SIZES, CausalActor, make_net
 from birch.rl import train
 
 
@@ -72,7 +71,7 @@ def main():
     ref = make_net(SIZES[size]).to(dev).eval()  # float32 eager, for scale
     ref.load_state_dict(eager.net.state_dict())
 
-    env = birch_env.SelfPlay(args.battles, 3, teams=args.teams, max_turns=100, threads=4, state=SIZES[size].state)
+    env = birch.env.SelfPlay(args.battles, 3, teams=args.teams, max_turns=100, threads=4, state=SIZES[size].state)
     actors = [CausalActor(eager.net, args.battles, dev, amp=amp), CausalActor(comp.net, args.battles, dev, amp=amp),
               CausalActor(ref, args.battles, dev, amp=False)]
     times = [0.0, 0.0, 0.0]

@@ -1,4 +1,4 @@
-"""Checks birch_env.SelfPlay (src/env.hpp) under a random policy, and times it.
+"""Checks birch.env.SelfPlay (src/env.hpp) under a random policy, and times it.
 
     ~/oak/.venv/bin/python tests/py/test_env.py [--battles N] [--steps N] [--seed N]
         [--max-turns N] [TEAM_FILE ...]
@@ -19,7 +19,7 @@ import time
 
 import numpy as np
 
-from birch._ext import birch_env
+import birch.env
 
 
 def play(env, steps, seed):
@@ -35,16 +35,16 @@ def play(env, steps, seed):
 def check(obs, games, ties):
     D = len(obs["n"])
     n, choices = obs["n"], obs["choices"]
-    assert ((n >= 2) & (n <= birch_env.MAX_CHOICES)).all()
+    assert ((n >= 2) & (n <= birch.env.MAX_CHOICES)).all()
     kind, slot = choices & 3, choices >> 2
-    live = np.arange(birch_env.MAX_CHOICES)[None] < n[:, None]
+    live = np.arange(birch.env.MAX_CHOICES)[None] < n[:, None]
     assert (kind[live] != 3).all() and (choices[~live] == 0).all()
     assert ((kind[live] != 1) | (slot[live] <= 4)).all()
     assert ((kind[live] != 2) | ((slot[live] >= 2) & (slot[live] <= 6))).all()
     off = obs["offsets"]
     assert off[0] == 0 and off[-1] == len(obs["tokens"]) and (np.diff(off) >= 0).all()
     assert (obs["tokens"][:, 0] != 0).all()
-    assert obs["request"].shape == (D, birch_env.REQUEST_FIELDS)
+    assert obs["request"].shape == (D, birch.env.REQUEST_FIELDS)
     key = obs["battle"].astype(np.int64) * 2 + obs["player"]
     assert len(np.unique(key)) == D
     for b, g, r in zip(obs["end_battle"], obs["end_game"], obs["end_result"]):
@@ -67,14 +67,14 @@ def main():
 
     games = np.zeros(battles, dtype=np.int64)
     ties = [0]
-    a = birch_env.SelfPlay(battles, seed, threads=1, **kw)
-    b = birch_env.SelfPlay(battles, seed, threads=8, **kw)
+    a = birch.env.SelfPlay(battles, seed, threads=1, **kw)
+    b = birch.env.SelfPlay(battles, seed, threads=8, **kw)
     for x, y in zip(play(a, steps, seed), play(b, steps, seed)):
         check(x, games, ties)
         for k in x:
             assert np.array_equal(x[k], y[k]), k
 
-    env = birch_env.SelfPlay(4, seed)
+    env = birch.env.SelfPlay(4, seed)
     obs = env.reset()
     for bad in (np.full(len(obs["n"]), 9), np.zeros(len(obs["n"]) + 1)):
         try:
@@ -90,7 +90,7 @@ def main():
           f"skipped, {s['errors']} rejected picks")
 
     for threads in (8, 16):
-        env = birch_env.SelfPlay(battles * 4, seed, threads=threads, **kw)
+        env = birch.env.SelfPlay(battles * 4, seed, threads=threads, **kw)
         decisions = 0
         t = time.perf_counter()
         for obs in play(env, steps, seed):

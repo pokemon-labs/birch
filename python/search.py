@@ -48,11 +48,10 @@ from dataclasses import dataclass
 import numpy as np
 import torch
 
-from birch._ext import birch_env
+import birch.env
 from birch.eval.agents import subset
-from birch.nets.causal_actor import CausalActor
-from birch.nets.causal_net import summarize_grouped
-from birch.nets.policy import pad_chunks
+from birch.nn.causal import CausalActor, summarize_grouped
+from birch.nn.encoders import pad_chunks
 from birch.rl.train import magnet
 
 
@@ -195,7 +194,7 @@ class Search:
     def __init__(self, net, teams, device, cfg: SearchConfig = SearchConfig(), threads=8, amp=True,
                  ratio=1.0, seed=0):
         self.net, self.device, self.cfg, self.amp = net, torch.device(device), cfg, amp
-        self.r = birch_env.Rollouts(list(teams), net.c.window - 1, threads=threads, state=net.c.state,
+        self.r = birch.env.Rollouts(list(teams), net.c.window - 1, threads=threads, state=net.c.state,
                                        ratio=ratio)
         self.actor = None
         self.rng = np.random.default_rng(seed)

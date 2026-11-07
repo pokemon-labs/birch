@@ -60,7 +60,7 @@ control command `schedule` shows it, sets the next game {game} and pauses
 it {paused}.
 
 The battle room's text and requests go through src/client.hpp
-(birch_client), which gives the tokens, request fields and choices training
+(birch.client), which gives the tokens, request fields and choices training
 gives. A request with one choice is answered without the net and its tokens
 join the next decision, as in training. Showdown sends a log chunk and then
 the requests (sim/battle.ts sendUpdates), but the live server is unchecked,
@@ -142,8 +142,9 @@ import numpy as np
 import torch
 import websockets
 
-from birch._ext import birch_client
-from birch.nets.causal_actor import make_actor
+import birch
+import birch.client
+from birch.nn.causal import make_actor
 from birch.eval.agents import load_policy
 from birch.play import team_request
 from birch.search import Search, SearchConfig
@@ -291,7 +292,7 @@ def p_win(value):
 class Battle:
     def __init__(self, bot, room):
         self.bot, self.room = bot, room
-        self.client = birch_client.Client()
+        self.client = birch.client.Client()
         self.actor = make_actor(bot.policy, 1, "cpu", amp=False)
         self.game = bot.games
         self.request = None  # the latest request's JSON, not yet answered
@@ -746,7 +747,7 @@ class Bot:
             self.refused(room, st, "I couldn't fetch that paste.")
             return
         self.vet_queue.append({"room": room, "st": st, "paste": paste, "packed": packed,
-                               "species": [s["species"] for s in sets]})
+                               "species": [birch.species_name(s.species) for s in sets]})
         self.vet_next()
 
     def refused(self, room, st, why):

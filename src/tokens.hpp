@@ -316,7 +316,10 @@ inline void tokenize(std::span<const uint8_t> bytes, hoenn::Player viewer, std::
 //   active moves (4 x 4): id, pp, maxpp, disabled
 //   side (6 x 23): species, level, gender, hp, max_hp, status, active,
 //     atk, def, spe, spa, spd, 4 moves, 4 powers, base_ability, item, 0
-inline constexpr size_t REQUEST_FIELDS = 9 + 4 * 4 + 6 * 23;
+inline constexpr size_t REQUEST_HEADER = 9;
+inline constexpr size_t ACTIVE_MOVES = 4, MOVE_FIELDS = 4;
+inline constexpr size_t SIDE = 6, POKEMON_FIELDS = 23;
+inline constexpr size_t REQUEST_FIELDS = REQUEST_HEADER + ACTIVE_MOVES * MOVE_FIELDS + SIDE * POKEMON_FIELDS;
 
 inline void encode(const RequestData& q, int16_t* out) {
   int16_t* o = out;

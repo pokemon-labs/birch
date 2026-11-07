@@ -4,13 +4,12 @@ the numbers can always be had again, and a sandbox for new ones:
     python -m birch.corpus_stats [--top N]      print them
     python -i -m birch.corpus_stats --top 0     then stay in Python
 
-The second leaves `teams` (from `load`) and `stats` (from `compute`) in the
-session, with everything here. From other code, `from birch import
-corpus_stats`. A stat is a function of the teams returning plain data (a
-Counter when it counts something), added to STATS; `compute` gives a dict of
-them all by name. Nothing here prints but `report`.
-
-Build birch_teams first (python/_ext/birch_teams.cpp).
+The second leaves `teams` (from `load`, birch.Team objects) and `stats` (from
+`compute`) in the session, with everything here. From other code, `from
+birch import corpus_stats`. A stat is a function of the teams returning plain
+data (a Counter when it counts something), added to STATS; `compute` gives a
+dict of them all by name. Keys are display names. Nothing here prints but
+`report`.
 """
 
 import argparse
@@ -20,64 +19,73 @@ import os
 
 import numpy as np
 
-from birch._ext import birch_teams
+import birch
 
 CORPUS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "teams", "selfplay",
                       "adv_ou_teams_showdown.txt")
 
 
-def load(path: str = CORPUS) -> list[dict]:
-    teams, errors = birch_teams.load(path)
+def load(path: str = CORPUS) -> list:
+    teams, errors = birch.load_teams(path)
     if errors:
         raise ValueError(f"{len(errors)} teams don't parse, the first: {errors[0]}")
     return teams
 
 
-def species(team: dict) -> list[str]:
-    return [s["species"] for s in team["sets"]]
+def species(team) -> list[str]:
+    return [birch.species_name(s.species) for s in team.sets]
 
 
-def all_sets(teams: list[dict]) -> list[dict]:
-    """Every set in one flat list, each with its team's `folder` and `team`
-    (its name) and its `slot` (0 the lead)."""
-    return [{**s, "folder": t["folder"], "team": t["name"], "slot": i}
-            for t in teams for i, s in enumerate(t["sets"])]
+def all_sets(teams: list) -> list:
+    """Every set in one flat list: `set` (a birch.Set), its team's `folder`
+    and `team` (its name) and its `slot` (0 the lead)."""
+    return [{"set": s, "folder": t.folder, "team": t.name, "slot": i}
+            for t in teams for i, s in enumerate(t.sets)]
 
 
-def sixes(teams: list[dict]) -> collections.Counter:
+def sixes(teams: list) -> collections.Counter:
     """Teams per six: the species in any order, as a sorted tuple."""
     return collections.Counter(tuple(sorted(species(t))) for t in teams)
 
 
-def led_sixes(teams: list[dict]) -> collections.Counter:
+def led_sixes(teams: list) -> collections.Counter:
     """Teams per six with its lead: (lead, the other five sorted). Only the
     lead's order counts, as the back five's is just the export's."""
     return collections.Counter((species(t)[0], tuple(sorted(species(t)[1:]))) for t in teams)
 
 
-def set_key(s: dict) -> tuple:
+def move_name(s, m: int) -> str:
+    """A move's display name, Hidden Power with its type from the IVs."""
+    if m == birch.move_id("Hidden Power"):
+        return "Hidden Power " + birch.type_name(birch.move_table.type[birch.hidden_power(s.ivs).move])
+    return birch.move_name(m)
+
+
+def set_key(s) -> tuple:
     """A set without its spread: (species, item, ability, sorted moves), a
     Hidden Power with its type. Nature, EVs, IVs, level, happiness don't count."""
-    moves = [f"Hidden Power {s['hidden_power']}" if m == "Hidden Power" else m for m in s["moves"]]
-    return s["species"], s["item"], s["ability"], tuple(sorted(moves))
+    moves = [move_name(s, m) for m in s.moves if m]
+    return (birch.species_name(s.species), birch.item_name(s.item), birch.ability_name(s.ability),
+            tuple(sorted(moves)))
 
 
-def sets(teams: list[dict]) -> collections.Counter:
+def sets(teams: list) -> collections.Counter:
     """Teams per set_key (Species Clause: a team has at most one copy)."""
-    return collections.Counter(set_key(s) for t in teams for s in t["sets"])
+    return collections.Counter(set_key(s) for t in teams for s in t.sets)
 
 
-def stat_vector(s: dict) -> tuple:
+def stat_vector(s) -> tuple:
     """The computed stats: (HP, Atk, Def, SpA, SpD, Spe)."""
-    return tuple(s["stats"][k] for k in ("hp", "atk", "def", "spa", "spd", "spe"))
+    st = birch.calc_stats(s.species, s.nature, s.ivs, s.evs, s.level)
+    return st.hp, st.atk, st.def_, st.spa, st.spd, st.spe
 
 
-def set_spreads(teams: list[dict]) -> dict:
+def set_spreads(teams: list) -> dict:
     """`sets` with what set_key leaves out: each set_key's stat_vectors, with
     teams per vector. Natures, EVs and IVs that give the same stats are one."""
     out = collections.defaultdict(collections.Counter)
     for t in teams:
-        for s in t["sets"]:
+        for s in t.sets:
             out[set_key(s)][stat_vector(s)] += 1
     return dict(out)
 
@@ -103,14 +111,14 @@ def variety(spreads: collections.Counter) -> float:
     return float(np.degrees(np.arccos(min(1.0, (n * (m @ m) - 1) / (n - 1)))))
 
 
-def set_variety(teams: list[dict], min_copies: int = 20) -> dict:
+def set_variety(teams: list, min_copies: int = 20) -> dict:
     """Each set_key with at least `min_copies` copies and its `variety`, the
     most varied first. Few copies make variety noise."""
     v = {k: variety(c) for k, c in set_spreads(teams).items() if c.total() >= min_copies}
     return dict(sorted(v.items(), key=lambda kv: -kv[1]))
 
 
-def six_weights(teams: list[dict]) -> list[float]:
+def six_weights(teams: list) -> list[float]:
     """Each team's weight, 1 / the teams with its six, so a six counts once in
     all however many variants of it the corpus holds, and they all still
     show their sets."""
@@ -118,7 +126,7 @@ def six_weights(teams: list[dict]) -> list[float]:
     return [1 / copies[tuple(sorted(species(t)))] for t in teams]
 
 
-def pair_tables(teams: list[dict], min_copies: float = 10, keys: list | None = None, alpha: float = 1) -> dict:
+def pair_tables(teams: list, min_copies: float = 10, keys: list | None = None, alpha: float = 1) -> dict:
     """Weighted co-occurrence of the set_keys with at least `min_copies`
     weighted copies (or of `keys`), as K x K arrays, with `alpha` pseudocounts
     pulling a log ratio to 0 when its counts are small:
@@ -135,17 +143,17 @@ def pair_tables(teams: list[dict], min_copies: float = 10, keys: list | None = N
     weights = six_weights(teams)
     copies, species_copies = collections.Counter(), collections.Counter()
     for t, w in zip(teams, weights):
-        for s in t["sets"]:
+        for s in t.sets:
             copies[set_key(s)] += w
-            species_copies[s["species"]] += w
+            species_copies[birch.species_name(s.species)] += w
     if keys is None:
         keys = sorted(k for k, n in copies.items() if n >= min_copies)
     index = {k: i for i, k in enumerate(keys)}
     count = np.zeros((len(keys), len(keys)))
     species_pairs = collections.Counter()
     for t, w in zip(teams, weights):
-        for a, b in itertools.combinations(t["sets"], 2):
-            species_pairs[frozenset((a["species"], b["species"]))] += w
+        for a, b in itertools.combinations(t.sets, 2):
+            species_pairs[frozenset((birch.species_name(a.species), birch.species_name(b.species)))] += w
             i, j = index.get(set_key(a)), index.get(set_key(b))
             if i is not None and j is not None:
                 count[i, j] += w
@@ -170,16 +178,16 @@ def pairs_of(tables: dict, values: np.ndarray, mask: np.ndarray) -> dict:
     return {(keys[i[o]], keys[j[o]]): float(values[i[o], j[o]]) for o in order}
 
 
-def split_surplus(teams: list[dict], min_copies: float = 10) -> tuple:
+def split_surplus(teams: list, min_copies: float = 10) -> tuple:
     """The tables, and `surplus` from my_teams and from the other folders
     alone, over the same sets: my_teams is one builder's."""
     tables = pair_tables(teams, min_copies)
-    mine = [t for t in teams if t["folder"] == "my_teams"]
-    rest = [t for t in teams if t["folder"] != "my_teams"]
+    mine = [t for t in teams if t.folder == "my_teams"]
+    rest = [t for t in teams if t.folder != "my_teams"]
     return tables, pair_tables(mine, keys=tables["keys"])["surplus"], pair_tables(rest, keys=tables["keys"])["surplus"]
 
 
-def synergy(teams: list[dict], min_copies: float = 10) -> dict:
+def synergy(teams: list, min_copies: float = 10) -> dict:
     """Set pairs by how much more they meet than their species' pairing
     predicts, in both halves of the corpus: the smaller surplus of the two,
     the highest first, for pairs where both are positive."""
@@ -187,7 +195,7 @@ def synergy(teams: list[dict], min_copies: float = 10) -> dict:
     return pairs_of(tables, np.minimum(mine, rest), tables["other"] & (mine > 0) & (rest > 0))
 
 
-def anti_synergy(teams: list[dict], min_copies: float = 10) -> dict:
+def anti_synergy(teams: list, min_copies: float = 10) -> dict:
     """`synergy`'s opposite: pairs meeting less than their species' pairing
     predicts in both halves, the nearest to 0 of the two, the strongest first
     (as a positive number)."""
@@ -204,7 +212,7 @@ def teammate_similarity(tables: dict, i: int, j: int, rows: np.ndarray) -> float
     return float(a @ b / norm) if norm > 0 else 0.0
 
 
-def avoiding_pairs(teams: list[dict], min_copies: float = 10, min_chance: float = 3) -> tuple:
+def avoiding_pairs(teams: list, min_copies: float = 10, min_chance: float = 3) -> tuple:
     """Pairs of different species that meet less than chance, where chance is
     high enough for that to mean something: (tables, {(i, j): cosine})."""
     tables = pair_tables(teams, min_copies)
@@ -214,7 +222,7 @@ def avoiding_pairs(teams: list[dict], min_copies: float = 10, min_chance: float 
     return tables, {(a, b): teammate_similarity(tables, a, b, rows) for a, b in zip(i.tolist(), j.tolist())}
 
 
-def substitutes(teams: list[dict], min_copies: float = 10) -> dict:
+def substitutes(teams: list, min_copies: float = 10) -> dict:
     """Pairs that avoid each other but keep the same company: the same job,
     done once. By the cosine of their teammates, the highest first."""
     tables, sim = avoiding_pairs(teams, min_copies)
@@ -222,7 +230,7 @@ def substitutes(teams: list[dict], min_copies: float = 10) -> dict:
     return dict(sorted((((keys[i], keys[j]), c) for (i, j), c in sim.items()), key=lambda kv: -kv[1]))
 
 
-def clashes(teams: list[dict], min_copies: float = 10) -> dict:
+def clashes(teams: list, min_copies: float = 10) -> dict:
     """Pairs that avoid each other and keep different company (teammate cosine
     under the median of the avoiding pairs): different archetypes. By -PMI, the
     strongest first."""
@@ -237,7 +245,7 @@ STATS = {"sixes": sixes, "led_sixes": led_sixes, "sets": sets, "set_spreads": se
          "substitutes": substitutes, "clashes": clashes}
 
 
-def compute(teams: list[dict]) -> dict:
+def compute(teams: list) -> dict:
     return {name: stat(teams) for name, stat in STATS.items()}
 
 

@@ -1,4 +1,4 @@
-"""Checks the causal net's path (python/nets/causal_net.py, python/nets/causal_actor.py) and
+"""Checks the causal net's path (python/nn/causal.py) and
 the env's bookkeeping state, in float32:
 
     ~/oak/.venv/bin/python tests/py/test_causal.py [--device cuda] [--games N] [TEAM_FILE ...]
@@ -25,24 +25,25 @@ import os
 import numpy as np
 import torch
 
-from birch._ext import birch_env
+import birch.env
 from birch.rl.buffer import Buffer, returns_and_advantages
-from birch.nets.causal_actor import CausalActor
-from birch.nets import causal_net as cn
-from birch.nets.policy import CHOICES, SIZES
+import birch.nn
+from birch.nn import CHOICES
+from birch.nn import causal as cn
+from birch.nn.causal import SIZES, CausalActor
 from birch.rl import train
 
 
 def check_state(teams, seed):
-    assert birch_env.STATE_FIELDS == cn.STATE_FIELDS
-    env = birch_env.SelfPlay(64, seed, teams=teams, max_turns=200, state=True)
+    assert birch.env.STATE_FIELDS == birch.nn.STATE_FIELDS
+    env = birch.env.SelfPlay(64, seed, teams=teams, max_turns=200, state=True)
     obs = env.reset()
     rng = np.random.default_rng(seed)
-    F, A, M = cn.FIELD_FIELDS, cn.ACTIVE_FIELDS, cn.MON_FIELDS
+    F, A, M = birch.nn.FIELD_FIELDS, birch.nn.ACTIVE_FIELDS, birch.nn.MON_FIELDS
     rows = 0
     for _ in range(300):
         s = obs["state"]
-        assert s.shape == (len(obs["n"]), cn.STATE_FIELDS)
+        assert s.shape == (len(obs["n"]), birch.nn.STATE_FIELDS)
         foe, slot1 = s[:, F + A], s[:, F + 2 * A + 2]
         assert ((foe == slot1) | (foe == 0)).all()
         ours, req = s[:, F], obs["request"][:, 9 + 16]  # the request's side slot 0 species
@@ -53,7 +54,7 @@ def check_state(teams, seed):
         assert (mons[..., 1] <= mons[..., 0]).all()
         rows += len(s)
         obs = env.step((rng.random(len(obs["n"])) * obs["n"]).astype(np.uint8))
-    plain = birch_env.SelfPlay(4, seed, teams=teams)
+    plain = birch.env.SelfPlay(4, seed, teams=teams)
     assert "state" not in plain.reset()
     return rows
 
@@ -110,7 +111,7 @@ def check_learner(cfg, teams, games, seed):
     learner = train.Learner(cfg)
     learner.net.eval()
     dev = learner.dev
-    env = birch_env.SelfPlay(cfg.battles, seed, teams=teams, max_turns=cfg.max_turns, state=True)
+    env = birch.env.SelfPlay(cfg.battles, seed, teams=teams, max_turns=cfg.max_turns, state=True)
     actor = CausalActor(learner.net, cfg.battles, dev, amp=False)
     buffer = Buffer(learner.net.c.max_lines)
     obs = env.reset()
@@ -119,7 +120,7 @@ def check_learner(cfg, teams, games, seed):
     for take in range(2):  # the second take reads trajectories compacted across the first
         obs = play(actor, env, games, buffer, obs)
         data = buffer.take()
-        assert data.state is not None and data.state.shape == (len(data.n), cn.STATE_FIELDS)
+        assert data.state is not None and data.state.shape == (len(data.n), birch.nn.STATE_FIELDS)
         assert data.value.shape == (len(data.n), 3)
         assert data.length.max() > learner.net.c.window  # the ring wraps
         keep = np.ones(len(data.n), bool)
@@ -162,7 +163,7 @@ def check_graphs(teams, seed, battles=96):
     net = cn.CausalPolicy(SIZES["cs_tiny"]).to(dev).eval()
     eager = CausalActor(net, battles, dev, amp=False)
     graphed = CausalActor(net, battles, dev, amp=False, graphs=True, bucket=64)
-    env = birch_env.SelfPlay(battles, seed, teams=teams, max_turns=200, state=True)
+    env = birch.env.SelfPlay(battles, seed, teams=teams, max_turns=200, state=True)
     obs = env.reset()
     worst = 0.0
     for _ in range(150):

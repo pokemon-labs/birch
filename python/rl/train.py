@@ -1,4 +1,4 @@
-"""Ataraxos self-play training (draft, 2026-10-23) over birch_env.
+"""Ataraxos self-play training (draft, 2026-10-23) over birch.env.
 
     ~/oak/.venv/bin/python -m birch.rl.train --run runs/x [--key value ...] TEAM_FILE ...
 
@@ -36,9 +36,9 @@ advantage filter, one epoch, an EMA of the weights. The differences:
     trained decisions (the schedules start over; the user's, 2026-10-30). teams{it}.npz is the learner's
     Exp3, its pairs (learner team, target team) from the learner's side,
     and the target's draw counts;
-  - the net is the small causal net (python/nets/causal_net.py, 2026-10-26; `size`
+  - the net is the small causal net (python/nn/causal.py, 2026-10-26; `size`
     cs, cs2 or cs_tiny): the env adds the bookkeeping state, the actor
-    caches each layer's keys and values (python/nets/causal_actor.py, CUDA-graphed
+    caches each layer's keys and values (python/nn/causal.py's CausalActor, CUDA-graphed
     with `graphs`), and the value is W/D/L logits by cross-entropy against
     TD(lambda) over the distribution. The HistoryNet (run D) was removed
     2026-10-30.
@@ -80,12 +80,11 @@ from dataclasses import dataclass, field
 import numpy as np
 import torch
 
-from birch._ext import birch_env
-from birch.nets.causal_actor import make_actor
-from birch.nets.causal_net import CausalPolicy, DeviceData, learner_forward, make_net
+import birch.env
+from birch.nn import CHOICES
+from birch.nn.causal import SIZES, CausalPolicy, DeviceData, learner_forward, make_actor, make_net
 from birch.eval.agents import NetAgent, load_policy, make_agent, match, subset
 from birch.rl.buffer import Buffer, minibatches, returns_and_advantages, split
-from birch.nets.policy import CHOICES, SIZES
 from birch.rl import metrics
 from birch.rl import teams
 
@@ -482,7 +481,7 @@ def main(argv=None):
     state = SIZES[cfg.size].state  # the net reads the bookkeeping state
 
     def env_factory(battles, seed=cfg.seed, teams=cfg.teams):
-        return birch_env.SelfPlay(battles, seed, teams=teams, max_turns=cfg.max_turns, threads=cfg.threads,
+        return birch.env.SelfPlay(battles, seed, teams=teams, max_turns=cfg.max_turns, threads=cfg.threads,
                                   state=state)
 
     exploit = bool(cfg.target)

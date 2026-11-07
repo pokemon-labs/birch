@@ -61,7 +61,7 @@ $PY -c "import torch, numpy, sys; print('==', sys.version.split()[0], 'torch', t
 echo "== building the bindings with $CXX and installing birch"
 cmake -S . -B build -DCMAKE_CXX_COMPILER="$CXX" -DHOENN_DIR="$HOENN" \
   -DPython_EXECUTABLE="$($PY -c 'import sys; print(sys.executable)')"
-cmake --build build -j "${JOBS:-1}" --target birch_env birch_client birch_teams
+cmake --build build -j "${JOBS:-1}" --target _core _env _client _nn
 $PY -m pip install -q -e .
 
 device=cpu

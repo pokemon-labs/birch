@@ -1,10 +1,7 @@
-// Python binding for src/env.hpp's SelfPlay (draft, 2026-10-23). Plain
-// pybind11 + numpy: every array is new, so torch.from_numpy wraps it without
-// a copy. Build (pybind11 from the system Python, which is the venv's base):
-//
-//   g++-14 -std=c++20 -O2 -fopenmp -shared -fPIC $(python3 -m pybind11 --includes) \
-//     -I ~/hoenn/src -I src python/_ext/birch_env.cpp \
-//     -o python/_ext/birch_env$(python3-config --extension-suffix)
+// `birch.env` (python/env.py re-exports it): src/env.hpp's SelfPlay and
+// src/rollouts.hpp's Rollouts (draft, 2026-10-23). Plain pybind11 + numpy:
+// every array is new, so torch.from_numpy wraps it without a copy. Built by
+// CMake as python/_ext/_env.
 //
 // SelfPlay(battles, seed=1, teams=[], max_turns=0, shards=64, threads=8,
 //          state=False):
@@ -35,12 +32,7 @@
 // (draws per team, both sides, since construction) and `team_names` are
 // properties.
 //
-// `game_data()` gives hoenn's tables for heuristic agents (python/eval/agents.py), as
-// a dict of arrays indexed by the enums: move_bp, move_type, move_accuracy,
-// move_hidden_power [MOVES] (None's row 0); species_types [SPECIES, 2], species_stats
-// [SPECIES, 6] (HP, Atk, Def, Spe, SpA, SpD), species_abilities [SPECIES, 2];
-// type_chart [TYPES, TYPES] (effectiveness x 10); and the constants
-// ARG_SWITCH, ARG_DRAG, TYPE_MYSTERY, TYPE_GROUND, ABILITY_LEVITATE.
+// ARG_SWITCH and ARG_DRAG are the token KIND values of a switch-in and a drag.
 
 #include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
@@ -225,65 +217,16 @@ py::dict layout_worlds(const std::vector<const birch::World*>& ws) {
   return out;
 }
 
-py::dict game_data() {
-
-  auto move_bp = array<int16_t>({py::ssize_t(hoenn::MOVES)});
-  auto move_type = array<int16_t>({py::ssize_t(hoenn::MOVES)});
-  auto move_accuracy = array<int16_t>({py::ssize_t(hoenn::MOVES)});
-  auto move_hidden_power = array<bool>({py::ssize_t(hoenn::MOVES)});
-  for (uint16_t m = 0; m < hoenn::MOVES; m++) {
-    const bool none = m == 0;
-    move_bp.mutable_data()[m] = none ? 0 : get(hoenn::Move(m)).bp;
-    move_type.mutable_data()[m] = none ? 0 : int16_t(get(hoenn::Move(m)).type);
-    move_accuracy.mutable_data()[m] = none ? 0 : get(hoenn::Move(m)).accuracy;
-    move_hidden_power.mutable_data()[m] = !none && get(hoenn::Move(m)).effect == hoenn::Effect::HiddenPower;
-  }
-  auto types = array<int16_t>({py::ssize_t(hoenn::SPECIES), 2});
-  auto stats = array<int16_t>({py::ssize_t(hoenn::SPECIES), 6});
-  auto abilities = array<int16_t>({py::ssize_t(hoenn::SPECIES), 2});
-  std::fill(types.mutable_data(), types.mutable_data() + types.size(), 0);
-  std::fill(stats.mutable_data(), stats.mutable_data() + stats.size(), 0);
-  std::fill(abilities.mutable_data(), abilities.mutable_data() + abilities.size(), 0);
-  for (uint16_t s = 1; s < hoenn::SPECIES; s++) {
-    const hoenn::SpeciesData& d = get(hoenn::Species(s));
-    const hoenn::BaseStats& b = d.stats;
-    const int16_t row[6] = {b.hp, b.atk, b.def, b.spe, b.spa, b.spd};
-    for (size_t i = 0; i < 2; i++) {
-      types.mutable_data()[s * 2 + i] = int16_t(d.types[i]);
-      abilities.mutable_data()[s * 2 + i] = int16_t(d.abilities[i]);
-    }
-    for (size_t i = 0; i < 6; i++) stats.mutable_data()[s * 6 + i] = row[i];
-  }
-  auto chart = array<int16_t>({py::ssize_t(hoenn::TYPES), py::ssize_t(hoenn::TYPES)});
-  for (uint8_t a = 0; a < hoenn::TYPES; a++) {
-    for (uint8_t d = 0; d < hoenn::TYPES; d++) chart.mutable_data()[a * hoenn::TYPES + d] = int16_t(effectiveness(hoenn::Type(a), hoenn::Type(d)));
-  }
-  py::dict out;
-  out["move_bp"] = move_bp;
-  out["move_type"] = move_type;
-  out["move_accuracy"] = move_accuracy;
-  out["move_hidden_power"] = move_hidden_power;
-  out["species_types"] = types;
-  out["species_stats"] = stats;
-  out["species_abilities"] = abilities;
-  out["type_chart"] = chart;
-  out["ARG_SWITCH"] = int(hoenn::protocol::ArgType::Switch);
-  out["ARG_DRAG"] = int(hoenn::protocol::ArgType::Drag);
-  out["TYPE_MYSTERY"] = int(hoenn::Type::Mystery);
-  out["TYPE_GROUND"] = int(hoenn::Type::Ground);
-  out["ABILITY_LEVITATE"] = int(hoenn::Ability::Levitate);
-  return out;
-}
-
 } // namespace
 
-PYBIND11_MODULE(birch_env, m) {
+PYBIND11_MODULE(_env, m) {
   m.doc() = "Lockstep Gen III self-play over hoenn (src/env.hpp).";
   m.attr("COLUMNS") = int(birch::COLUMNS);
   m.attr("REQUEST_FIELDS") = int(birch::REQUEST_FIELDS);
   m.attr("STATE_FIELDS") = int(birch::STATE_FIELDS);
   m.attr("MAX_CHOICES") = int(hoenn::MAX_CHOICES);
-  m.def("game_data", &game_data);
+  m.attr("ARG_SWITCH") = int(hoenn::protocol::ArgType::Switch);
+  m.attr("ARG_DRAG") = int(hoenn::protocol::ArgType::Drag);
 
   py::class_<Env>(m, "SelfPlay")
       .def(py::init([](size_t battles, uint64_t seed, std::vector<std::string> teams,
@@ -292,7 +235,7 @@ PYBIND11_MODULE(birch_env, m) {
              std::vector<std::string> names;
              std::vector<hoenn::Team> pool = birch::load_teams(teams, errors, &names);
              if (!teams.empty() && pool.empty()) throw std::invalid_argument("no team parses");
-             if (errors) py::print("birch_env:", errors, "teams don't parse, skipped");
+             if (errors) py::print("birch.env:", errors, "teams don't parse, skipped");
              Env* env = new Env(battles, seed, shards, threads, std::move(pool), max_turns, state);
              env->names = std::move(names);
              return env;

@@ -18,6 +18,7 @@ import sys
 import tempfile
 import types
 
+import birch
 from birch.play import team_request as tr
 
 SET = """{nick}{species} @ Leftovers
@@ -51,7 +52,7 @@ def parse():
     first = packed.split("]")[0].split("|")
     assert first[:6] == ["Snorlax", "", "Leftovers", "Immunity", "HiddenPowerIce,Toxic,Protect,Rest", "Careful"], first
     assert first[6] == "252,,4,,252," and first[8], first  # Hidden Power's IVs
-    assert tr.spread({"hp": 31, "atk": 0, "def": 31, "spa": 31, "spd": 31, "spe": 31}, 31) == ",0,,,,"
+    assert tr.spread(birch.Stats(hp=31, atk=0, def_=31, spe=31, spa=31, spd=31), 31) == ",0,,,,"
     assert len(first) == 12 and packed.count("]") == 5
     assert packed.split("]")[3].startswith("MrMime||") and packed.split("]")[4].startswith("NidoranF||")
     assert len(tr.read_team("\n\n".join(PASTE.split("\r\n\r\n")[:5]), "gen3ou")) == 5  # no size rule

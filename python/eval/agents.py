@@ -1,7 +1,7 @@
 """Agents and matches (2026-10-25): anything that picks from what a Showdown
 player sees.
 
-An agent gets the env's decisions (`act(obs)`, obs as python/_ext/birch_env.cpp
+An agent gets the env's decisions (`act(obs)`, obs as python/_ext/env.cpp
 gives it, or a subset of one: battle, game, player, tokens, offsets,
 request, choices, n) and returns one pick per decision, an index into its
 choices. That is the net's whole input: its view of the log as tokens and
@@ -11,7 +11,7 @@ Showdown player can, and the same agent can play the ladder once a driver
 feeds it the Client's output.
 
 - NetAgent: a CausalPolicy, through the causal actor's key/value cache
-  (python/nets/causal_actor.py).
+  (python/nn/causal.py).
 - RandomAgent: uniform over the legal choices.
 - MaxDamage: the move with the highest expected damage score against the
   foe's active Pokémon, from the request and the log alone (below).
@@ -26,10 +26,9 @@ counts. `make_agent(name, ...)` turns an anchor name into an agent:
 import numpy as np
 import torch
 
-from birch._ext import birch_env
-from birch.nets.causal_actor import make_actor
-from birch.nets.causal_net import make_net
-from birch.nets.policy import SIZES
+import birch
+import birch.env
+from birch.nn.causal import SIZES, make_actor, make_net
 
 # request field layout (src/tokens.hpp's encode)
 HEADER, ACTIVE_MOVE, SIDE = 9, 4, 23
@@ -101,19 +100,20 @@ class MaxDamage(Agent):
 
     def __init__(self, seed=0):
         self.rng = np.random.default_rng(seed)
-        d = birch_env.game_data()
-        self.bp = d["move_bp"].astype(np.float64)
-        self.move_type = d["move_type"]
-        self.acc = d["move_accuracy"].astype(np.float64)
-        self.types = d["species_types"]
-        self.base = d["species_stats"].astype(np.float64)
-        self.abilities = d["species_abilities"]
-        self.chart = d["type_chart"].astype(np.float64) / 10
-        self.mystery = d["TYPE_MYSTERY"]
-        self.levitate = d["ABILITY_LEVITATE"]
-        self.ground = d["TYPE_GROUND"]
-        self.switch_kinds = (d["ARG_SWITCH"], d["ARG_DRAG"])
-        self.hidden_power = d["move_hidden_power"]
+        moves, species = birch.move_table, birch.species_table
+        self.bp = moves.bp.astype(np.float64)
+        self.move_type = moves.type
+        self.acc = moves.accuracy.astype(np.float64)
+        self.types = species.types
+        self.base = species.base_stats.astype(np.float64)
+        self.abilities = species.abilities
+        self.chart = birch.effectiveness_table.astype(np.float64) / 10
+        self.mystery = birch.type_id("Mystery")
+        self.levitate = birch.ability_id("Levitate")
+        self.ground = birch.type_id("Ground")
+        self.switch_kinds = (birch.env.ARG_SWITCH, birch.env.ARG_DRAG)
+        self.hidden_power = moves.effect == moves.effect[birch.move_id("Hidden Power")]
+        self.hidden_power[0] = False
         self.foe = {}  # (battle, player) -> (game, species)
 
     def start(self, battles):

@@ -17,11 +17,11 @@ import torch
 sys.path.insert(0, os.path.dirname(__file__))
 from check_joint import check_closed_form, check_mmd, check_modes  # noqa: E402
 
-from birch._ext import birch_env  # noqa: E402
+import birch.env  # noqa: E402
 from birch.eval.agents import subset  # noqa: E402
 from birch.eval.search_h2h import split_teams  # noqa: E402
-from birch.nets.causal_actor import CausalActor  # noqa: E402
-from birch.nets.causal_net import SIZES, CausalPolicy  # noqa: E402
+from birch.nn.causal import CausalActor  # noqa: E402
+from birch.nn.causal import SIZES, CausalPolicy  # noqa: E402
 from birch.search import Search, SearchConfig  # noqa: E402
 
 TEAMS = "teams/ladder/hank.txt"
@@ -31,7 +31,7 @@ def play(net, cfg, searches, B=4, seed=3):
     dev = torch.device("cpu")
     pool, games = split_teams(TEAMS, tempfile.mkdtemp(prefix="test_search_"))
     search = Search(net, [pool], dev, cfg, threads=2, amp=False)
-    env = birch_env.SelfPlay(B, seed=seed, teams=[games], max_turns=100, shards=2, threads=2, state=net.c.state)
+    env = birch.env.SelfPlay(B, seed=seed, teams=[games], max_turns=100, shards=2, threads=2, state=net.c.state)
     env.set_keep_after(True)
     ours, theirs = CausalActor(net, B, dev, amp=False), CausalActor(net, B, dev, amp=False)
     obs = env.reset()

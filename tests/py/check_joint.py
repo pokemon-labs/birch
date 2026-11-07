@@ -105,10 +105,10 @@ def check_modes(c):
 
 
 def check_selfplay(ckpt, searches, B, budget, mode="per_type"):
-    from birch._ext import birch_env
+    import birch.env
     from birch.eval.agents import load_policy, subset
     from birch.eval.search_h2h import split_teams
-    from birch.nets.causal_actor import CausalActor
+    from birch.nn.causal import CausalActor
     from check_search import compare
 
     dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -117,7 +117,7 @@ def check_selfplay(ckpt, searches, B, budget, mode="per_type"):
     pool, games = split_teams("teams/ladder/hank.txt", tempfile.mkdtemp(prefix="check_joint_"))
     cfg = SearchConfig(joint=True, joint_mode=mode, joint_budget=budget, depth=10)
     search = Search(net, [pool], dev, cfg, threads=4)
-    env = birch_env.SelfPlay(B, seed=3, teams=[games], max_turns=300, shards=min(B, 16), threads=4,
+    env = birch.env.SelfPlay(B, seed=3, teams=[games], max_turns=300, shards=min(B, 16), threads=4,
                                 state=net.c.state)
     env.set_keep_after(True)
     ours, theirs = CausalActor(net, B, dev), CausalActor(net, B, dev)

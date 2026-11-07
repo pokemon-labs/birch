@@ -39,6 +39,7 @@ inline constexpr size_t ACTIVE_COUNTERS = 14;
 inline constexpr size_t ACTIVE_FIELDS = 1 + 2 + 7 + 4 + 2 + ACTIVE_COUNTERS + (STATE_FLAGS + 15) / 16;
 inline constexpr size_t MON_FIELDS = 7 + 4;
 inline constexpr size_t STATE_FIELDS = FIELD_FIELDS + 2 * ACTIVE_FIELDS + 6 * MON_FIELDS;
+inline constexpr size_t STATE_TOKENS = 1 + 2 + 6; // the field, the two actives, the foe's 6
 
 namespace detail {
 

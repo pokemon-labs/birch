@@ -17,7 +17,7 @@ import argparse
 
 import numpy as np
 
-from birch._ext import birch_env
+import birch.env
 from birch.eval.agents import F_ACTIVE, F_SPECIES, SIDE, SIDE0, MaxDamage, RandomAgent, match, subset
 from birch.rl.buffer import AT_CAP, Buffer
 
@@ -30,7 +30,7 @@ def active_species(request):
 
 
 def check_tracking(teams, battles, seed, steps=400):
-    env = birch_env.SelfPlay(battles, seed, teams=teams)
+    env = birch.env.SelfPlay(battles, seed, teams=teams)
     agent = MaxDamage(seed)
     agent.start(battles)
     obs = env.reset()
@@ -56,7 +56,7 @@ def check_capped(teams, battles, seed, at_cap, steps=2000):
     exactly the others (both sides' trajectories) and none of the capped;
     under "draw" and "bootstrap" all of them, the capped as ties, marked
     truncated under "bootstrap" alone."""
-    env = birch_env.SelfPlay(battles, seed, teams=teams, max_turns=30)
+    env = birch.env.SelfPlay(battles, seed, teams=teams, max_turns=30)
     buf = Buffer(max_lines=64, at_cap=at_cap)
     rng = np.random.default_rng(seed)
     asked = set()  # (battle, game, player) with a decision
@@ -91,7 +91,7 @@ def check_capped(teams, battles, seed, at_cap, steps=2000):
 
 def _dummy(D):
     import torch
-    return torch.zeros(D, birch_env.MAX_CHOICES), torch.zeros(D)
+    return torch.zeros(D, birch.env.MAX_CHOICES), torch.zeros(D)
 
 
 def main():
@@ -105,7 +105,7 @@ def main():
     print(f"tracking: the foe matched the other side's active species in {n} decisions")
 
     def factory(b):
-        return birch_env.SelfPlay(b, args.seed + 1, teams=args.teams, max_turns=200)
+        return birch.env.SelfPlay(b, args.seed + 1, teams=args.teams, max_turns=200)
 
     w, t, l = match(factory, MaxDamage(args.seed), RandomAgent(args.seed), args.battles)
     score = (w + t / 2) / (w + t + l)
