@@ -17,6 +17,11 @@
 // checked against it here and against Showdown itself only on a server
 // (birch/play/showdown.py).
 //
+// At each decision the search's inputs too (history_sampler.hpp): the Client
+// reads the same root_request as BattleData's history, and own_from_request
+// gives our true side (species, HP, item, ability, stats, order, moves but a
+// Sketcher's), and a world from it is valid.
+//
 // Usage: check_client [GAMES] [SEED]
 
 #include <cstdio>
@@ -32,6 +37,7 @@
 #include "data/display.hpp"
 #include "format.hpp"
 #include "helpers.hpp"
+#include "history_sampler.hpp"
 #include "random_team.hpp"
 #include "view.hpp"
 
@@ -165,7 +171,7 @@ void view_names(const hoenn::format::Names& names, const hoenn::protocol::View& 
 }
 
 struct Counts {
-  uint64_t games = 0, decisions = 0, forced = 0, errors = 0, tokens = 0, capped = 0;
+  uint64_t games = 0, decisions = 0, forced = 0, errors = 0, tokens = 0, capped = 0, searched = 0, struggles = 0;
   std::map<std::string, uint64_t> failures;
   std::map<std::string, uint64_t> unknown;
   int printed = 0;
@@ -177,6 +183,8 @@ struct Game {
   hoenn::protocol::View views[2] = {{hoenn::Player::P1}, {hoenn::Player::P2}};
   hoenn::format::Names viewed[2];
   Client clients[2];
+  const hoenn::Team* team = nullptr; // a pool for the Sampler
+  hoenn::Battle start{};
   uint16_t rqid = 0;
   bool started = false;
   bool failed = false;
@@ -255,6 +263,56 @@ struct Game {
     }
   }
 
+  void check_search(hoenn::Player p, const Client& c) {
+    const size_t i = size_t(p);
+    const std::optional<hoenn::Request> rq = birch::root_request(c.bookkeeping(), c.history(), c.after());
+    const std::optional<hoenn::Request> want = birch::root_request(d.bk[i], d.history[i], d.after[i]);
+    if (rq.has_value() != want.has_value() || (rq && rq->phase != want->phase)) return fail("root_request");
+    if (!rq) return;
+    n->searched++;
+    const hoenn::Side own = birch::own_from_request(c.req, c.party(), c.base_moves(), c.bookkeeping(), p, c.history());
+    const hoenn::Side& real = d.battle.side(p);
+    if (std::memcmp(own.order, real.order, sizeof(own.order))) return fail("own order");
+    for (uint8_t k = 0; k < 6; k++) {
+      const hoenn::Pokemon &x = own.pokemon[k], &y = real.pokemon[k];
+      if (x.species != y.species || x.hp != y.hp || x.stats.hp != y.stats.hp || x.item != y.item ||
+          x.ability != y.ability || x.level != y.level) {
+        return fail("own Pokemon", "  party position " + std::to_string(k) + "\n");
+      }
+      if (std::memcmp(&x.stats, &y.stats, sizeof(x.stats))) return fail("own stats");
+      // Sketch rewrites a slot.
+      bool sketch = false;
+      for (const hoenn::MoveSlot& m : start.side(p).pokemon[k].moves) sketch |= m.id == hoenn::Move::Sketch;
+      for (uint8_t m = 0; m < 4 && !sketch; m++) {
+        if (x.moves[m].id != y.moves[m].id) {
+          return fail("own moves", "  position " + std::to_string(k) + " slot " + std::to_string(m) + ": " +
+                                       std::to_string(int(x.moves[m].id)) + " vs " + std::to_string(int(y.moves[m].id)) + ", base " +
+                                       std::to_string(int(c.base_moves()[k][m])) + " hp " + std::to_string(y.hp) + " transformed " + std::to_string(real.active.volatiles.transformed) + " active " + std::to_string(real.order[0]) + "\n");
+        }
+      }
+    }
+    for (uint8_t m = 0; m < 4; m++) {
+      if (c.req.kind == birch::RequestData::Move_ && !c.req.active.locked && own.active.moves[m].id != real.active.moves[m].id) {
+        return fail("own active moves");
+      }
+    }
+    const hoenn::Player foe = hoenn::foe(p);
+    const birch::Pool pool(std::vector<hoenn::Team>{*team});
+    const birch::Sampler sampler(pool, c.bookkeeping(), foe);
+    const birch::Guess g = birch::true_guess(c.bookkeeping(), foe, d.battle.side(foe));
+    const birch::Sample w = sampler.sample(g, c.history(), c.after(), own, *rq, 1);
+    if (!w.valid) {
+      const hoenn::Side& ws = w.battle.side(p);
+      std::string detail = "  sides " + std::to_string(w.battle.side(p).valid()) + " " + std::to_string(w.battle.side(foe).valid()) +
+                           " field " + std::to_string(w.battle.field.valid()) + " request " + std::to_string(w.battle.request.valid()) + "\n";
+      detail += "  ours: active " + std::to_string(ws.active.valid()) + " vol " + std::to_string(ws.active.volatiles.valid()) + " conditions " + std::to_string(ws.conditions.valid()) +
+                " kind " + std::to_string(int(ws.active.volatiles.kind)) + " lock " + std::to_string(ws.active.volatiles.lock) + " locked " + std::to_string(int(ws.active.volatiles.locked_move)) +
+                " counter " + std::to_string(ws.active.volatiles.status_counter) + " status " + std::to_string(ws.get(1).status.bits) + " abil " + std::to_string(int(ws.active.ability)) + " species " + std::to_string(int(ws.active.species)) + " types " + std::to_string(int(ws.active.types[0])) + " pokemon";
+      for (const hoenn::Pokemon& q : ws.pokemon) detail += " " + std::to_string(q.valid());
+      return fail("world not valid", detail + "\n");
+    }
+  }
+
   // Compares p's Client with BattleData at a decision; `take`: the env's
   // network sees it (two or more choices), so the tokens are compared and
   // taken.
@@ -326,12 +384,16 @@ struct Game {
       if (at < want.size()) what += " at kind " + std::to_string(want[at].c[birch::KIND]);
       return fail(what, detail);
     }
+    check_search(p, c);
+    if (failed) return;
     d.chunk[i].clear();
     c.tokens.clear();
   }
 
   void play(const hoenn::Battle& battle) {
     d.track = true;
+    d.keep_after = true;
+    start = battle;
     d.reset(battle);
     send_update();
     while (!d.over() && !failed) {
@@ -349,6 +411,14 @@ struct Game {
         if (k > 1) n->decisions++;
         else n->forced++;
         const hoenn::Choice c = options[std::uniform_int_distribution<uint8_t>(0, k - 1)(*rng)];
+        const RequestData& asked = d.request[size_t(p)];
+        if (c == hoenn::Choice::move(0) && asked.kind == RequestData::Move_ && asked.active.locked &&
+            asked.active.moves[0].id == hoenn::Move::Struggle) {
+          // Its own message, to this side alone (sim/side.ts chooseMove).
+          deliver(p, std::string("|-activate|p") + (p == hoenn::Player::P1 ? "1" : "2") + "a: " +
+                         names.nickname[size_t(p)][0] + "|move: Struggle\n");
+          n->struggles++;
+        }
         switch (d.choose(p, c)) {
         case BattleData::Error:
           n->errors++;
@@ -386,6 +456,7 @@ int main(int argc, char** argv) {
     game->rng = &rng;
     game->n = &n;
     game->game = g;
+    game->team = &t1;
     game->names.player = {"Alice Smith", "bob"};
     const hoenn::Team* teams[2] = {&t1, &t2};
     for (size_t s = 0; s < 2; s++) {
@@ -412,6 +483,7 @@ int main(int argc, char** argv) {
     std::printf("  %-50s %llu\n", what.c_str(), (unsigned long long)count);
     total += count;
   }
-  std::printf("%llu games failed\n", (unsigned long long)total);
+  std::printf("%llu Struggles\n", (unsigned long long)n.struggles);
+  std::printf("%llu decisions searchable\n%llu games failed\n", (unsigned long long)n.searched, (unsigned long long)total);
   return total ? 1 : 0;
 }

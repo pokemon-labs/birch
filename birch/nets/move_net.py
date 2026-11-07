@@ -24,7 +24,6 @@ from dataclasses import dataclass
 
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
 
 # src/tokens.hpp's Column
 KIND, SUB, SUB2, ACTOR, OTHER, MOVE, MOVE2, SPECIES, ITEM, ABILITY, ABILITY2, NUM, HP, MAX_HP, STATUS = range(15)
@@ -150,9 +149,3 @@ class MoveNet(nn.Module):
         logits = torch.einsum("bd,bcd->bc", q, k) / self.c.d ** 0.5
         return logits.masked_fill(~mask, float("-inf")), value
 
-
-def loss_terms(logits, value, action, outcome):
-    """The pieces of Ataraxos's loss that need only the net (the PPO and KL
-    terms need the data policy and the magnet; see docs/ataraxos-context.md)."""
-    logp = F.log_softmax(logits, -1).gather(-1, action[:, None])[:, 0]
-    return logp, F.cross_entropy(value, outcome)

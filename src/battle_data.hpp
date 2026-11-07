@@ -13,6 +13,9 @@
 // tokenized into `chunk[p]`, the tokens since p last chose. With `track`
 // set (2026-10-26, off by default), each player's view also updates its
 // Bookkeeping (bookkeeping.hpp), for the state input (state_tokens.hpp).
+// With `keep_after` too, `after[p]` keeps that Bookkeeping after each update,
+// for the history sampler (history_sampler.hpp). `resume` starts from a
+// world mid-game, for the rollouts (rollouts.hpp).
 
 #pragma once
 
@@ -83,13 +86,10 @@ struct BattleData {
   bool asked[2];
   std::vector<Token> chunk[2];
   bool track = false;
-  // With `trace`, the game's omniscient log bytes, update after update
-  // (trace_ends[i] is update i's end), for printing one game.
-  bool trace = false;
-  std::vector<uint8_t> trace_log;
-  std::vector<size_t> trace_ends;
   Bookkeeping bk[2];
   std::vector<std::vector<Obs>> history[2];
+  bool keep_after = false;
+  std::vector<Bookkeeping> after[2];
 
   BattleData() = default;
   // `options` points at `writer`.
@@ -102,8 +102,6 @@ struct BattleData {
     writer = {buffer.data(), buffer.size(), 0};
     options = Logged{hoenn::protocol::fixed_log(writer), {}, {}};
     for (auto& c : chunk) c.clear();
-    trace_log.clear();
-    trace_ends.clear();
     view[0] = {hoenn::Player::P1};
     view[1] = {hoenn::Player::P2};
     if (track) {
@@ -114,10 +112,34 @@ struct BattleData {
       for (size_t p = 0; p < 2; p++) {
         bk[p] = Bookkeeping(teamsize);
         history[p].clear();
+        after[p].clear();
       }
     }
     asked[0] = asked[1] = false;
     advance(hoenn::Choice::pass(), hoenn::Choice::pass());
+  }
+
+  // Starts from world `b` mid-game, its requests those of `r` (the battle's
+  // Request set to match): `v` are the views, and with `track`, `bks` each
+  // player's Bookkeeping and `tail` the updates its look-back rules read.
+  void resume(const hoenn::Battle& b, hoenn::Result r, const hoenn::protocol::View (&v)[2], const Bookkeeping* bks,
+              const std::vector<std::vector<Obs>>* tail) {
+    battle = b;
+    writer = {buffer.data(), buffer.size(), 0};
+    options = Logged{hoenn::protocol::fixed_log(writer), {}, {}};
+    for (auto& c : chunk) c.clear();
+    result = r;
+    for (hoenn::Player p : {hoenn::Player::P1, hoenn::Player::P2}) {
+      const size_t i = size_t(p);
+      view[i] = v[i];
+      if (track) {
+        bk[i] = bks[i];
+        history[i] = *tail;
+        after[i].clear();
+      }
+      request[i] = request_data(battle, p, result);
+      chosen[i] = asked[i] = false;
+    }
   }
 
   bool over() const { return result.over(); }
@@ -174,10 +196,6 @@ struct BattleData {
   void advance(hoenn::Choice c1, hoenn::Choice c2) {
     writer.reset();
     result = hoenn::update(battle, c1, c2, options);
-    if (trace) {
-      trace_log.insert(trace_log.end(), buffer.data(), buffer.data() + writer.pos);
-      trace_ends.push_back(trace_log.size());
-    }
     for (hoenn::Player p : {hoenn::Player::P1, hoenn::Player::P2}) {
       std::array<uint8_t, hoenn::protocol::MAX_LOG_SIZE> copy;
       std::memcpy(copy.data(), buffer.data(), writer.pos);
@@ -187,6 +205,7 @@ struct BattleData {
         std::vector<Obs> obs = split({copy.data(), n});
         bk[size_t(p)].update(obs, history[size_t(p)]);
         history[size_t(p)].push_back(std::move(obs));
+        if (keep_after) after[size_t(p)].push_back(bk[size_t(p)]);
       }
       request[size_t(p)] = over() ? RequestData{} : request_data(battle, p, result);
     }

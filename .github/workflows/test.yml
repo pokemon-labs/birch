@@ -34,6 +34,8 @@ jobs:
       - run: cmake -S . -B build -DCMAKE_CXX_COMPILER=$CXX && cmake --build build -j 4
       - run: build/check_text_parser 20000 1
       - run: build/check_client 2000 1
+      - run: build/check_history_sampler 200 1 teams/ladder/hank.txt 2 3
+      - run: build/check_rollouts 10 1 teams/ladder/hank.txt 4 2 4 5
       - run: build/check_bookkeeping 2000 1
       - run: build/check_log_hits 2000 1
       - run: build/check_damage_args 300 1
@@ -101,4 +103,5 @@ jobs:
       - run: python tests/py/test_causal.py --games 8 ~/hoenn/teams/ou/sample-teams.txt
       - run: python tests/py/test_resume.py
       - run: python tests/py/test_harness.py
+      - run: python tests/py/test_search.py
       - run: python tests/py/test_compile.py --games 2 ~/hoenn/teams/ou/sample-teams.txt

@@ -19,6 +19,7 @@
 //   choice(i) -> str: "/choose ...|rqid" for choice i of the last request.
 //   revealed(i) -> bool: whether choice i names only what the log has shown
 //     the other player (a Pokémon that has appeared, a move used).
+//   viewer() -> int: our side (0 P1, 1 P2).
 //   unknown() -> list: skipped tags not known to carry nothing, then cleared.
 // Text or JSON it can't read raises RuntimeError (ParseError).
 
@@ -41,6 +42,7 @@ PYBIND11_MODULE(birch_client, m) {
       .def("request", [](Client& c, const std::string& text) { return c.request(text); }, py::arg("json"))
       .def("choice", &Client::choice, py::arg("i"))
       .def("revealed", &Client::revealed, py::arg("i"))
+      .def("viewer", [](const Client& c) { return int(c.viewer()); })
       .def_property_readonly("n", [](const Client& c) { return int(c.n); })
       .def("unknown",
            [](Client& c) {

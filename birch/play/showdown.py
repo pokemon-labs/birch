@@ -37,7 +37,14 @@ with every probability under `--min-prob`/k (k the legal choices; 1 prunes
 whatever is under uniform; 0, the default, prunes nothing) set to 0 and the
 rest renormalized (the most probable choice always stays), on
 the CPU, through causal_actor with the net's own window and the client's
-bookkeeping state.
+bookkeeping state. With `--search-pool`, every decision with two or more
+choices that can be searched is (birch/search.py: `--search-budget` rollouts,
+`--search-reps` per world and choice, `--search-depth` turns, the history
+sampler's pool from that team file, on `--search-device`) and the pick is drawn
+from the search's policy; the jsonl keeps the net's log-probs and q too. A
+failed search plays the net's pick. `--search-joint per_type|per_pair` makes it
+the joint search (search.py's docstring), `--search-budget` rollouts over
+`--search-rounds` rounds, `--search-types` types a side.
 
 Schedule (2026-10-28, the user's ask, for a bot-vs-bot match):
 `--schedule FILE --challenge USER` challenges USER to one game at a time,
@@ -134,10 +141,11 @@ import numpy as np
 import torch
 import websockets
 
-from birch._ext import birch_client  # noqa: E402
-from birch.nets.causal_actor import make_actor  # noqa: E402
-from birch.eval.agents import load_policy  # noqa: E402
-from birch.play import team_request  # noqa: E402
+from birch._ext import birch_client
+from birch.nets.causal_actor import make_actor
+from birch.eval.agents import load_policy
+from birch.play import team_request
+from birch.search import Search, SearchConfig
 
 SERVER = "wss://sim3.psim.us/showdown/websocket"
 LOGIN = "https://play.pokemonshowdown.com/api/login"
@@ -432,6 +440,18 @@ class Battle:
                     picks, logp, value = self.actor.act(obs)
                 n = self.client.n
                 cmds = [self.client.choice(k) for k in range(n)]
+                net_lp, q, searched = logp[0, :n].tolist(), None, None
+                if self.bot.search is not None:
+                    try:
+                        tic = time.monotonic()
+                        found = self.bot.search.run_client(self.client, self.actor, 0, obs, logp)
+                        if found is not None and found[1][0] is not None:
+                            picks, logp, q = found[0], found[2], [round(float(x), 4) for x in found[1][0]]
+                            searched = round(time.monotonic() - tic, 2)
+                    except Exception as e:  # noqa: BLE001
+                        say(self.room, "search failed, playing the net's pick:", repr(e))
+                        self.out.write(json.dumps({"error": "search", "what": repr(e),
+                                                   "trace": traceback.format_exc()}) + "\n")
                 lp = logp[0, :n].tolist()
                 t, floor = self.bot.args.temperature, self.bot.args.min_prob
                 if t == 1 and floor <= 0:
@@ -442,7 +462,8 @@ class Battle:
                 self.propose(dict(rqid=rqid, cmds=cmds, labels=[label(req, c) for c in cmds], logp=lp,
                                   used=used.tolist(), revealed=[self.client.revealed(k) for k in range(n)],
                                   pick=pick, p_win=round(self.last_p_win, 4),
-                                  tokens=int(d["offsets"][1]), request=req))
+                                  tokens=int(d["offsets"][1]), request=req,
+                                  **({"net_logp": net_lp, "q": q, "search_s": searched} if q is not None else {})))
                 return
             except Exception as e:  # noqa: BLE001
                 self.fail("request", e)
@@ -522,7 +543,9 @@ class Battle:
                                    "cmd": cmd, "choices": p["labels"],
                                    "probs": None if p["logp"] is None else [round(float(np.exp(x)), 4) for x in p["logp"]],
                                    "used": None if p["used"] is None else [round(x, 4) for x in p["used"]],
-                                   "p_win": p["p_win"], "tokens": p["tokens"]}) + "\n")
+                                   "p_win": p["p_win"], "tokens": p["tokens"],
+                                   **({"net_probs": [round(float(np.exp(x)), 4) for x in p["net_logp"]], "q": p["q"],
+                                       "search_s": p["search_s"]} if p.get("q") is not None else {})}) + "\n")
         self.out.flush()
         if "log" not in p:  # never offered: its lines are still in `recent`
             self.take_recent()
@@ -547,6 +570,14 @@ class Bot:
         self.args = args
         torch.set_num_threads(args.threads)
         self.policy = load_policy(args.ckpt, "cpu", args.weights)
+        self.search = None
+        if args.search_pool:
+            cfg = SearchConfig(budget=args.search_budget, reps=args.search_reps, depth=args.search_depth,
+                               joint=bool(args.search_joint), joint_mode=args.search_joint or "per_type",
+                               types_a=args.search_types, types_b=args.search_types,
+                               joint_budget=args.search_budget, rounds=args.search_rounds)
+            self.search = Search(load_policy(args.ckpt, args.search_device, args.weights), [args.search_pool],
+                                 args.search_device, cfg, threads=args.threads)
         self.pool = [line.rstrip("\n").split("\t") for line in open(args.teams) if "\t" in line]
         self.rng = np.random.default_rng()
         self.battles = {}
@@ -1141,6 +1172,17 @@ def main():
                     help="offer to play the foe's pokepaste team for N games (1 without N; 0: off)")
     ap.add_argument("--control-port", type=int, default=0, help="the harness's port on 127.0.0.1 (0: none)")
     ap.add_argument("--mode", default="auto", choices=MODES, help="how new battles decide")
+    ap.add_argument("--search-pool", default="",
+                    help="search (birch/search.py) with this team file as the history sampler's pool (none: no search)")
+    ap.add_argument("--search-budget", type=int, default=128, help="rollouts per decision")
+    ap.add_argument("--search-reps", type=int, default=2, help="rollouts per (world, choice)")
+    ap.add_argument("--search-depth", type=int, default=10, help="turns before the leaf")
+    ap.add_argument("--search-device", default="cuda" if torch.cuda.is_available() else "cpu")
+    ap.add_argument("--search-joint", default="", choices=["", "per_type", "per_pair"],
+                    help="the joint search (birch/search.py, its mode; none: the plain one): "
+                         "--search-budget rollouts over --search-rounds rounds, --search-types a side")
+    ap.add_argument("--search-types", type=int, default=3, help="the joint search's types a side")
+    ap.add_argument("--search-rounds", type=int, default=4, help="the joint search's rounds")
     ap.add_argument("--deadline", type=float, default=60.0,
                     help="seconds a proposed decision waits before the policy's pick goes")
     args = ap.parse_args()
@@ -1163,8 +1205,10 @@ def main():
         + (f"; schedule {args.schedule} against {args.challenge}, next game {bot.sched_state()['next']}"
            if bot.schedule else "")
         + (f", control on 127.0.0.1:{args.control_port}" if args.control_port else "")
+        + (f"; search: pool {args.search_pool}, budget {args.search_budget}, reps {args.search_reps}, "
+           f"depth {args.search_depth} on {args.search_device}" if args.search_pool else "")
         + (f"; stopping after {args.games} games" if args.games else ""))
-    while True:  # reconnect; battles in progress are lost to the server's timer
+    while True:  # reconnect; the server sends open battles again, which the client rejoins
         try:
             asyncio.run(bot.run())
             if bot.done:

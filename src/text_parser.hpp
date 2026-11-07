@@ -1,7 +1,6 @@
 // Showdown's text protocol -> hoenn's binary protocol log (protocol.hpp): the
 // inverse of format.hpp's Formatter, so the tracker reads one input whether
-// the battle came from the engine or from Showdown (CLAUDE.md, "Decided":
-// Showdown text is parsed into the same bytes).
+// the battle came from the engine or from Showdown.
 //
 // It reads either of the Formatter's streams. The omniscient raw log: a
 // |split|pN triplet is taken by its exact (second) line. A player's stream

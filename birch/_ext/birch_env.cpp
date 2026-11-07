@@ -49,7 +49,9 @@
 #include <cstring>
 #include <stdexcept>
 
+#include "client.hpp"
 #include "env.hpp"
+#include "rollouts.hpp"
 
 namespace py = pybind11;
 using birch::SelfPlay;
@@ -67,7 +69,7 @@ py::array_t<T> array(std::vector<py::ssize_t> shape) {
   return py::array_t<T>(shape);
 }
 
-py::dict observe(const SelfPlay& env) {
+template <class Source> py::dict observe(const Source& env) {
   const auto& shards = env.shards();
   size_t D = 0, T = 0, E = 0;
   std::vector<size_t> d0(shards.size()), t0(shards.size()), e0(shards.size());
@@ -160,6 +162,66 @@ py::dict observe(const SelfPlay& env) {
   out["end_capped"] = end_capped;
   out["end_team"] = end_team;
   out["end_prob"] = end_prob;
+  return out;
+}
+
+// Rollouts' decisions: observe's dict (`battle` the rollout) with leaf u8
+// [D], 1 where only the value is read, and root u32 [D].
+py::dict observe_rollouts(const birch::Rollouts& r) {
+  py::dict out = observe(r);
+  size_t D = 0;
+  for (const auto& sh : r.shards()) D += sh.decisions.size();
+  auto leaf = array<uint8_t>({py::ssize_t(D)});
+  auto root = array<uint32_t>({py::ssize_t(D)});
+  size_t i = 0;
+  for (size_t s = 0; s < r.shards().size(); s++) {
+    for (size_t k = 0; k < r.shards()[s].decisions.size(); k++, i++) {
+      leaf.mutable_data()[i] = r.leaves()[s][k];
+      root.mutable_data()[i] = r.rollouts()[r.shards()[s].decisions[k].battle].root;
+    }
+  }
+  out["leaf"] = leaf;
+  out["root"] = root;
+  return out;
+}
+
+// Prefill summaries of worlds `ws` (World's layout): tokens i16 [T,
+// COLUMNS], offsets i64 [S + 1] over summaries, request i16 [S,
+// REQUEST_FIELDS], summaries i64 [W + 1] (world w's are summaries[w]:
+// summaries[w + 1]), t0 i64 [W], root u32 [W], source u8 [W] (0 a team, 1
+// sets, 2 the fallback).
+py::dict layout_worlds(const std::vector<const birch::World*>& ws) {
+  size_t T = 0, S = 0;
+  for (const auto* w : ws) T += w->tokens.size(), S += w->ends.size();
+  auto tokens = array<int16_t>({py::ssize_t(T), py::ssize_t(birch::COLUMNS)});
+  auto offsets = array<int64_t>({py::ssize_t(S + 1)});
+  auto request = array<int16_t>({py::ssize_t(S), py::ssize_t(birch::REQUEST_FIELDS)});
+  auto summaries = array<int64_t>({py::ssize_t(ws.size() + 1)});
+  auto t0 = array<int64_t>({py::ssize_t(ws.size())});
+  auto root = array<uint32_t>({py::ssize_t(ws.size())});
+  auto source = array<uint8_t>({py::ssize_t(ws.size())});
+  size_t t = 0, s = 0;
+  for (size_t i = 0; i < ws.size(); i++) {
+    const auto& w = *ws[i];
+    std::memcpy(tokens.mutable_data() + t * birch::COLUMNS, w.tokens.data(), w.tokens.size() * sizeof(birch::Token));
+    summaries.mutable_data()[i] = int64_t(s);
+    std::memcpy(request.mutable_data() + s * birch::REQUEST_FIELDS, w.requests.data(), w.requests.size() * 2);
+    for (const uint32_t e : w.ends) offsets.mutable_data()[++s] = int64_t(t + e);
+    t += w.tokens.size();
+    t0.mutable_data()[i] = w.t0;
+    root.mutable_data()[i] = w.root;
+    source.mutable_data()[i] = uint8_t(w.source);
+  }
+  offsets.mutable_data()[0] = 0;
+  summaries.mutable_data()[ws.size()] = int64_t(s);
+  py::dict out;
+  out["tokens"] = tokens;
+  out["offsets"] = offsets;
+  out["request"] = request;
+  out["summaries"] = summaries;
+  out["t0"] = t0;
+  out["root"] = root;
+  out["source"] = source;
   return out;
 }
 
@@ -272,6 +334,7 @@ PYBIND11_MODULE(birch_env, m) {
            },
            py::arg("w"), py::arg("role") = -1)
       .def("set_alternate", &SelfPlay::set_alternate, py::arg("on"))
+      .def("set_keep_after", &SelfPlay::set_keep_after, py::arg("on"))
       .def("team_probs_of",
            [](const Env& env, int role) {
              if (role < 0 || role > 1) throw std::invalid_argument("role is 0 or 1");
@@ -309,4 +372,293 @@ PYBIND11_MODULE(birch_env, m) {
         d["capped"] = capped; // games ended by max_turns
         return d;
       });
+
+  // src/rollouts.hpp. Rollouts(teams, keep, shards=64, threads=8, state=True,
+  // ratio=1): the sampler's pool (team files) and its prior (rank decay; 1 is
+  // uniform); `keep` the foe's prefill summaries kept.
+  py::class_<birch::Rollouts>(m, "Rollouts")
+      .def(py::init([](std::vector<std::string> teams, size_t keep, size_t shards, int threads, bool state,
+                       double ratio) {
+             size_t errors = 0;
+             std::vector<hoenn::Team> pool = birch::load_teams(teams, errors);
+             if (pool.empty()) throw std::invalid_argument("no team parses");
+             return new birch::Rollouts(std::move(pool), keep, shards, threads, state, ratio);
+           }),
+           py::arg("teams"), py::arg("keep"), py::arg("shards") = 64, py::arg("threads") = 8,
+           py::arg("state") = true, py::arg("ratio") = 1.0)
+      .def("clear", &birch::Rollouts::clear)
+      .def("set_prior",
+           [](birch::Rollouts& r, py::array_t<double, py::array::c_style | py::array::forcecast> w) {
+             if (size_t(w.size()) != r.pool().teams.size()) throw std::invalid_argument("set_prior: one weight per team");
+             r.pool().set_prior({w.data(), size_t(w.size())});
+           },
+           py::arg("w"))
+      // whether a SelfPlay battle's decision, or the Client's last request,
+      // can be searched
+      .def("searchable_selfplay",
+           [](const birch::Rollouts&, const Env& env, size_t b, uint8_t p) {
+             const birch::BattleData& d = env.battle(b);
+             return birch::Rollouts::searchable(d.bk[p], d.history[p], d.after[p]);
+           },
+           py::arg("env"), py::arg("battle"), py::arg("player"))
+      .def("searchable_client",
+           [](const birch::Rollouts&, const birch::Client& c) {
+             return birch::Rollouts::searchable(c.bookkeeping(), c.history(), c.after());
+           },
+           py::arg("client"))
+      // a search at a SelfPlay battle's decision (the env with state and
+      // set_keep_after(True)); returns the root. `truth`: every world has
+      // the foe's true Pokémon (tests)
+      .def("add_selfplay",
+           [](birch::Rollouts& r, const Env& env, size_t b, uint8_t p, uint32_t worlds, uint32_t reps,
+              uint16_t depth, uint64_t seed, bool truth) {
+             const birch::BattleData& d = env.battle(b);
+             const hoenn::Player player = hoenn::Player(p), foe = hoenn::foe(player);
+             if (!d.track || !d.keep_after) throw std::invalid_argument("add_selfplay: the env needs state and keep_after");
+             if (!d.needs_choice(player)) throw std::invalid_argument("add_selfplay: no decision there");
+             py::gil_scoped_release release;
+             const birch::Guess g = birch::true_guess(d.bk[p], foe, d.battle.side(foe));
+             std::array<hoenn::Choice, hoenn::MAX_CHOICES> o;
+             const uint8_t n = birch::choices(d.request[p], o);
+             return r.add(player, d.bk[p], d.history[p], d.after[p], d.battle.side(player), {o.data(), n}, worlds, reps,
+                          depth, seed, truth ? &g : nullptr);
+           },
+           py::arg("env"), py::arg("battle"), py::arg("player"), py::arg("worlds"), py::arg("reps"),
+           py::arg("depth"), py::arg("seed"), py::arg("truth") = false)
+      // a search at the ladder Client's request now; returns the root
+      .def("add_client",
+           [](birch::Rollouts& r, const birch::Client& c, uint32_t worlds, uint32_t reps, uint16_t depth,
+              uint64_t seed) {
+             if (c.req.kind == birch::RequestData::Wait || c.n == 0) throw std::invalid_argument("add_client: no decision");
+             py::gil_scoped_release release;
+             const hoenn::Side own = birch::own_from_request(c.req, c.party(), c.base_moves(), c.bookkeeping(), c.viewer(), c.history());
+             return r.add(c.viewer(), c.bookkeeping(), c.history(), c.after(), own, {c.options.data(), c.n}, worlds,
+                          reps, depth, seed);
+           },
+           py::arg("client"), py::arg("worlds"), py::arg("reps"), py::arg("depth"), py::arg("seed"))
+      // each world's foe prefill (layout_worlds) and each rollout's world
+      // u32 [N], action u8 [N], differs u8 [N], dead u8 [N]
+      .def("layout",
+           [](const birch::Rollouts& r) {
+             std::vector<const birch::World*> ws;
+             for (const auto& w : r.worlds()) ws.push_back(&w);
+             py::dict out = layout_worlds(ws);
+             const auto& rs = r.rollouts();
+             auto world = array<uint32_t>({py::ssize_t(rs.size())});
+             auto action = array<uint8_t>({py::ssize_t(rs.size())});
+             auto differs = array<uint8_t>({py::ssize_t(rs.size())});
+             auto dead = array<uint8_t>({py::ssize_t(rs.size())});
+             for (size_t i = 0; i < rs.size(); i++) {
+               world.mutable_data()[i] = rs[i].world;
+               action.mutable_data()[i] = rs[i].action;
+               differs.mutable_data()[i] = rs[i].differs;
+               dead.mutable_data()[i] = rs[i].dead;
+             }
+             out["world"] = world;
+             out["action"] = action;
+             out["differs"] = differs;
+             out["dead"] = dead;
+             return out;
+           })
+      // a joint root at a SelfPlay battle's decision (add_selfplay's env),
+      // `a` of our types and `b` of the foe's; returns the joint root.
+      // `truth`: the foe's types all take its true Pokémon (tests)
+      .def("add_joint_selfplay",
+           [](birch::Rollouts& r, const Env& env, size_t b, uint8_t p, uint8_t types_a, uint8_t types_b,
+              uint16_t depth, uint64_t seed, bool truth) {
+             const birch::BattleData& d = env.battle(b);
+             const hoenn::Player player = hoenn::Player(p), foe = hoenn::foe(player);
+             if (!d.track || !d.keep_after) throw std::invalid_argument("add_joint_selfplay: the env needs state and keep_after");
+             if (!d.needs_choice(player)) throw std::invalid_argument("add_joint_selfplay: no decision there");
+             if (!types_a || !types_b) throw std::invalid_argument("add_joint_selfplay: a type a side at least");
+             py::gil_scoped_release release;
+             const birch::Guess g = birch::true_guess(d.bk[p], foe, d.battle.side(foe));
+             std::array<hoenn::Choice, hoenn::MAX_CHOICES> o;
+             const uint8_t n = birch::choices(d.request[p], o);
+             return r.add_joint(player, d.bk[p], d.history[p], d.after[p], d.battle.side(player), d.request[p],
+                                {o.data(), n}, types_a, types_b, depth, seed, truth ? &g : nullptr);
+           },
+           py::arg("env"), py::arg("battle"), py::arg("player"), py::arg("a"), py::arg("b"), py::arg("depth"),
+           py::arg("seed"), py::arg("truth") = false)
+      // a joint root at the ladder Client's request now
+      .def("add_joint_client",
+           [](birch::Rollouts& r, const birch::Client& c, uint8_t types_a, uint8_t types_b, uint16_t depth,
+              uint64_t seed) {
+             if (c.req.kind == birch::RequestData::Wait || c.n == 0) throw std::invalid_argument("add_joint_client: no decision");
+             if (!types_a || !types_b) throw std::invalid_argument("add_joint_client: a type a side at least");
+             py::gil_scoped_release release;
+             const hoenn::Side own = birch::own_from_request(c.req, c.party(), c.base_moves(), c.bookkeeping(), c.viewer(), c.history());
+             return r.add_joint(c.viewer(), c.bookkeeping(), c.history(), c.after(), own, c.req, {c.options.data(), c.n},
+                                types_a, types_b, depth, seed);
+           },
+           py::arg("client"), py::arg("a"), py::arg("b"), py::arg("depth"), py::arg("seed"))
+      .def("clear_rollouts", &birch::Rollouts::clear_rollouts)
+      // this round's joint rollouts: cells i64 [K, 6], each (root, a, b, i,
+      // j, count)
+      .def("schedule",
+           [](birch::Rollouts& r, py::array_t<int64_t, py::array::c_style | py::array::forcecast> cells) {
+             if (cells.ndim() != 2 || cells.shape(1) != 6) throw std::invalid_argument("schedule: cells [K, 6]");
+             const int64_t* c = cells.data();
+             for (py::ssize_t k = 0; k < cells.shape(0); k++, c += 6) {
+               const auto& js = r.joints();
+               if (c[0] < 0 || size_t(c[0]) >= js.size()) throw std::invalid_argument("schedule: no such root");
+               const auto& J = js[size_t(c[0])];
+               if (c[1] < 0 || c[1] >= J.a || c[2] < 0 || c[2] >= J.b || c[5] < 0) throw std::invalid_argument("schedule: bad cell");
+               if (c[3] < 0 || c[3] >= r.types()[J.first + c[1]].n || c[4] < 0 || c[4] >= r.types()[J.first + J.a + c[2]].n) {
+                 throw std::invalid_argument("schedule: bad choice");
+               }
+               r.schedule(size_t(c[0]), uint8_t(c[1]), uint8_t(c[2]), uint8_t(c[3]), uint8_t(c[4]), uint32_t(c[5]));
+             }
+           },
+           py::arg("cells"))
+      // the joint roots' types, in order (root r's are first[r]:first[r] +
+      // a[r] ours, A0 first, then b[r] the foe's): layout()'s prefill arrays
+      // over types (each type's summaries before its root decision; none
+      // for A0) and per type side u8, real u8, n u8, choices u8 [Y,
+      // MAX_CHOICES], decides u8; the root decisions, one row a type (run
+      // where decides): dec_tokens i16, dec_offsets i64 [Y + 1], dec_request
+      // i16 [Y, REQUEST_FIELDS], dec_state i16 [Y, STATE_FIELDS] (with state);
+      // per joint root first u32, a u8, b u8, player u8
+      .def("joint_layout",
+           [](const birch::Rollouts& r) {
+             const auto& ts = r.types();
+             const size_t Y = ts.size();
+             std::vector<const birch::World*> ws;
+             size_t T = 0;
+             for (const auto& t : ts) ws.push_back(&t.prefill), T += t.chunk.size();
+             py::dict out = layout_worlds(ws);
+             auto side = array<uint8_t>({py::ssize_t(Y)});
+             auto real = array<uint8_t>({py::ssize_t(Y)});
+             auto n = array<uint8_t>({py::ssize_t(Y)});
+             auto decides = array<uint8_t>({py::ssize_t(Y)});
+             auto choices = array<uint8_t>({py::ssize_t(Y), py::ssize_t(hoenn::MAX_CHOICES)});
+             auto tokens = array<int16_t>({py::ssize_t(T), py::ssize_t(birch::COLUMNS)});
+             auto offsets = array<int64_t>({py::ssize_t(Y + 1)});
+             auto request = array<int16_t>({py::ssize_t(Y), py::ssize_t(birch::REQUEST_FIELDS)});
+             auto state = array<int16_t>({py::ssize_t(r.state() ? Y : 0), py::ssize_t(birch::STATE_FIELDS)});
+             size_t at = 0;
+             const auto& js = r.joints();
+             std::vector<hoenn::Player> viewer(Y);
+             for (const auto& J : js) {
+               for (uint32_t y = J.first; y < J.first + J.a; y++) viewer[y] = J.player;
+               for (uint32_t y = J.first + J.a; y < J.first + J.a + J.b; y++) viewer[y] = hoenn::foe(J.player);
+             }
+             for (size_t y = 0; y < Y; y++) {
+               const auto& t = ts[y];
+               side.mutable_data()[y] = t.side;
+               real.mutable_data()[y] = t.real;
+               n.mutable_data()[y] = t.n;
+               decides.mutable_data()[y] = t.decides;
+               for (size_t c = 0; c < hoenn::MAX_CHOICES; c++) {
+                 choices.mutable_data()[y * hoenn::MAX_CHOICES + c] = c < t.n ? t.options[c].bits : 0;
+               }
+               offsets.mutable_data()[y] = int64_t(at);
+               std::memcpy(tokens.mutable_data() + at * birch::COLUMNS, t.chunk.data(), t.chunk.size() * sizeof(birch::Token));
+               at += t.chunk.size();
+               birch::encode(t.request, request.mutable_data() + y * birch::REQUEST_FIELDS);
+               if (r.state()) birch::encode_state(t.bk, viewer[y], state.mutable_data() + y * birch::STATE_FIELDS);
+             }
+             offsets.mutable_data()[Y] = int64_t(at);
+             auto first = array<uint32_t>({py::ssize_t(js.size())});
+             auto ja = array<uint8_t>({py::ssize_t(js.size())});
+             auto jb = array<uint8_t>({py::ssize_t(js.size())});
+             auto player = array<uint8_t>({py::ssize_t(js.size())});
+             auto root = array<uint32_t>({py::ssize_t(Y)});
+             for (size_t y = 0; y < Y; y++) root.mutable_data()[y] = ts[y].root;
+             for (size_t i = 0; i < js.size(); i++) {
+               first.mutable_data()[i] = js[i].first;
+               ja.mutable_data()[i] = js[i].a;
+               jb.mutable_data()[i] = js[i].b;
+               player.mutable_data()[i] = uint8_t(js[i].player);
+             }
+             out["side"] = side;
+             out["real"] = real;
+             out["n"] = n;
+             out["choices"] = choices;
+             out["decides"] = decides;
+             out["dec_tokens"] = tokens;
+             out["dec_offsets"] = offsets;
+             out["dec_request"] = request;
+             if (r.state()) out["dec_state"] = state;
+             out["first"] = first;
+             out["a"] = ja;
+             out["b"] = jb;
+             out["player"] = player;
+             out["root"] = root;
+             return out;
+           })
+      // each rollout's root u32, a u8, b u8, action u8, foe_action u8,
+      // value f32 (ours), differs u8, done u8, dead u8 (joint ones after a
+      // round)
+      .def("joint_values",
+           [](const birch::Rollouts& r) {
+             const auto& rs = r.rollouts();
+             const py::ssize_t N = py::ssize_t(rs.size());
+             auto root = array<uint32_t>({N});
+             auto a = array<uint8_t>({N});
+             auto b = array<uint8_t>({N});
+             auto action = array<uint8_t>({N});
+             auto foe_action = array<uint8_t>({N});
+             auto value = array<float>({N});
+             auto differs = array<uint8_t>({N});
+             auto done = array<uint8_t>({N});
+             auto dead = array<uint8_t>({N});
+             for (size_t i = 0; i < rs.size(); i++) {
+               const auto& x = rs[i];
+               root.mutable_data()[i] = x.root;
+               a.mutable_data()[i] = x.a;
+               b.mutable_data()[i] = x.b;
+               action.mutable_data()[i] = x.action;
+               foe_action.mutable_data()[i] = x.foe_action;
+               value.mutable_data()[i] = x.value;
+               differs.mutable_data()[i] = x.differs;
+               done.mutable_data()[i] = x.done;
+               dead.mutable_data()[i] = x.dead;
+             }
+             py::dict out;
+             out["root"] = root;
+             out["a"] = a;
+             out["b"] = b;
+             out["action"] = action;
+             out["foe_action"] = foe_action;
+             out["value"] = value;
+             out["differs"] = differs;
+             out["done"] = done;
+             out["dead"] = dead;
+             return out;
+           })
+      .def("start",
+           [](birch::Rollouts& r, uint64_t seed) {
+             {
+               py::gil_scoped_release release;
+               r.start(seed);
+               r.release();
+             }
+             return observe_rollouts(r);
+           },
+           py::arg("seed"))
+      .def("step",
+           [](birch::Rollouts& r, py::array_t<uint8_t, py::array::c_style | py::array::forcecast> picks,
+              py::array_t<float, py::array::c_style | py::array::forcecast> values) {
+             size_t D = 0;
+             for (const auto& sh : r.shards()) D += sh.decisions.size();
+             if (size_t(picks.size()) != D || size_t(values.size()) != D) {
+               throw std::invalid_argument("step: one pick and value per decision");
+             }
+             {
+               py::gil_scoped_release release;
+               r.step({picks.data(), D}, {values.data(), D});
+             }
+             return observe_rollouts(r);
+           },
+           py::arg("picks"), py::arg("values"))
+      .def_property_readonly("done", &birch::Rollouts::done)
+      .def_property_readonly("rollouts", [](const birch::Rollouts& r) { return r.rollouts().size(); })
+      .def_property_readonly("invalid", &birch::Rollouts::invalid)
+      .def("q",
+           [](const birch::Rollouts& r, size_t root) {
+             const std::vector<double> q = r.q(root);
+             return py::array_t<double>(py::ssize_t(q.size()), q.data());
+           },
+           py::arg("root"));
 }
