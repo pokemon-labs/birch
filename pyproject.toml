@@ -13,7 +13,7 @@ requires-python = ">=3.11"
 dependencies = ["numpy"]
 
 [tool.setuptools]
-packages = ["birch", "birch._ext", "birch.eval", "birch.nets", "birch.play", "birch.rl"]
+packages = ["birch", "birch._ext", "birch.eval", "birch.nn", "birch.play", "birch.rl"]
 package-dir = { birch = "python" }
 
 [tool.setuptools.package-data]
