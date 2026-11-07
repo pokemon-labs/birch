@@ -95,7 +95,8 @@ jobs:
       - run: pip install numpy pybind11 torch --extra-index-url https://download.pytorch.org/whl/cpu
       - run: |
           cmake -S . -B build -DCMAKE_CXX_COMPILER=$CXX -DPython_EXECUTABLE=$(which python)
-          cmake --build build -j 4 --target birch_env birch_client
+          cmake --build build -j 4 --target birch_env birch_client birch_teams
+          pip install -e .
       - run: python tests/py/test_metrics.py
       - run: python tests/py/test_teams.py
       - run: python tests/py/test_env.py

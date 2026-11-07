@@ -1,9 +1,10 @@
-# `pip install -e .` builds birch_env and birch_client into birch/_ext/ with
-# CMakeLists.txt (HOENN_DIR defaults to ~/hoenn). torch isn't listed: install
-# the build for the box's CUDA first.
+# The package `birch` is python/. CMake builds its bindings into python/_ext/
+# (README's "Building"); `pip install -e .` then only maps the name, so Python
+# edits and new files apply at once. torch isn't listed: install the build for
+# the machine first.
 [build-system]
-requires = ["scikit-build-core>=0.10", "pybind11>=2.12"]
-build-backend = "scikit_build_core.build"
+requires = ["setuptools>=70.1"]
+build-backend = "setuptools.build_meta"
 
 [project]
 name = "birch"
@@ -11,6 +12,10 @@ version = "0.0.0"
 requires-python = ">=3.11"
 dependencies = ["numpy"]
 
-[tool.scikit-build]
-wheel.packages = ["birch"]
-build-dir = "build/{wheel_tag}"
+[tool.setuptools]
+packages = ["birch", "birch._ext", "birch.eval", "birch.nets", "birch.play", "birch.rl"]
+package-dir = { birch = "python" }
+
+[tool.setuptools.package-data]
+"birch._ext" = ["*.so"]
+"birch.play" = ["*.md"]

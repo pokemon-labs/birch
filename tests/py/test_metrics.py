@@ -1,4 +1,4 @@
-"""Checks birch/rl/metrics.py on hand-built data (2026-10-25):
+"""Checks python/rl/metrics.py on hand-built data (2026-10-25):
 
     ~/oak/.venv/bin/python tests/py/test_metrics.py
 
@@ -12,14 +12,11 @@
 - wilson: covers the score, narrows with n, matches a known value.
 """
 
-import os
-import sys
 
 import numpy as np
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
-from birch.rl.buffer import Data  # noqa: E402
-from birch.rl import metrics  # noqa: E402
+from birch.rl.buffer import Data
+from birch.rl import metrics
 
 CHOICES = 9
 

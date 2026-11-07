@@ -1,4 +1,4 @@
-"""Checks birch/eval/agents.py and the Buffer's handling of capped games (2026-10-25; at_cap 2026-10-26).
+"""Checks python/eval/agents.py and the Buffer's handling of capped games (2026-10-25; at_cap 2026-10-26).
 
     ~/oak/.venv/bin/python tests/py/test_agents.py [--battles N] [--seed N] [TEAM_FILE ...]
 
@@ -14,15 +14,12 @@
 """
 
 import argparse
-import os
-import sys
 
 import numpy as np
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
-from birch._ext import birch_env  # noqa: E402
-from birch.eval.agents import F_ACTIVE, F_SPECIES, SIDE, SIDE0, MaxDamage, RandomAgent, match, subset  # noqa: E402
-from birch.rl.buffer import AT_CAP, Buffer  # noqa: E402
+from birch._ext import birch_env
+from birch.eval.agents import F_ACTIVE, F_SPECIES, SIDE, SIDE0, MaxDamage, RandomAgent, match, subset
+from birch.rl.buffer import AT_CAP, Buffer
 
 MOVE_REQUEST = 0  # RequestData::Move_
 

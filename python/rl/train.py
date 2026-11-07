@@ -6,10 +6,10 @@ The recipe is ~/stratego's pyengine/core/rl.py (docs/ataraxos-context.md):
 clipped PPO, a reverse KL to the data policy, an annealed reverse KL to a
 magnet, terminal rewards, separate lambdas for returns and advantages, the
 advantage filter, one epoch, an EMA of the weights. The differences:
-  - the data's (birch/rl/buffer.py): an iteration plays until `games_per_iter`
+  - the data's (python/rl/buffer.py): an iteration plays until `games_per_iter`
     games end, and a minibatch is whole trajectories, since a decision's
     input is its player's game so far;
-  - the setup network is Exp3 over the team pool (birch/rl/teams.py; the user's,
+  - the setup network is Exp3 over the team pool (python/rl/teams.py; the user's,
     2026-10-23), its draws counted as the Nash estimate;
   - a game ended by the turn cap (`max_turns`, 300 turns) goes by
     `at_cap` (the user's, 2026-10-26): "draw" (the default) is the tie the
@@ -23,7 +23,7 @@ advantage filter, one epoch, an EMA of the weights. The differences:
     `games_per_iter` doesn't change how fast they anneal; 0 counts
     iterations as stratego does;
   - evaluation plays both the EMA and the current weights against each
-    anchor (birch/eval/agents.py: "random", "maxdamage" or a checkpoint),
+    anchor (python/eval/agents.py: "random", "maxdamage" or a checkpoint),
     the anchor on the target's teams in the exploiter run;
   - with `target` (the exploiter run, 2026-10-30), the learner plays a
     frozen checkpoint instead of itself, P1 in the even battles and P2 in
@@ -36,9 +36,9 @@ advantage filter, one epoch, an EMA of the weights. The differences:
     trained decisions (the schedules start over; the user's, 2026-10-30). teams{it}.npz is the learner's
     Exp3, its pairs (learner team, target team) from the learner's side,
     and the target's draw counts;
-  - the net is the small causal net (birch/nets/causal_net.py, 2026-10-26; `size`
+  - the net is the small causal net (python/nets/causal_net.py, 2026-10-26; `size`
     cs, cs2 or cs_tiny): the env adds the bookkeeping state, the actor
-    caches each layer's keys and values (birch/nets/causal_actor.py, CUDA-graphed
+    caches each layer's keys and values (python/nets/causal_actor.py, CUDA-graphed
     with `graphs`), and the value is W/D/L logits by cross-entropy against
     TD(lambda) over the distribution. The HistoryNet (run D) was removed
     2026-10-30.
@@ -50,9 +50,9 @@ config.json (the flags, and under "code" the birch and hoenn commits),
 log.jsonl (one line per iteration), ckpt{it}.pt and, with a
 pool, teams{it}.npz (Exp3's log-weights, p and q_avg, the draw counts, the names,
 and every ordered team pair's wins, ties, losses and capped ties so far from
-P1's side, as pair_a, pair_b, pair_wdlc; `birch/eval/pairs.py` prints them).
+P1's side, as pair_a, pair_b, pair_wdlc; `python/eval/pairs.py` prints them).
 On CUDA, gpu.csv samples nvidia-smi (`--gpu_log` seconds); log.jsonl's
-`time` lines it up with the phases. The diagnostics are birch/rl/metrics.py's.
+`time` lines it up with the phases. The diagnostics are python/rl/metrics.py's.
 
 `--resume latest` (the run's newest checkpoint) or `--resume PATH` carries on
 from a checkpoint: weights, EMA, optimizer, iteration, Exp3, the draw counts
@@ -103,7 +103,7 @@ class Config:
     # dropped before)
     max_turns: int = 300
     at_cap: str = "draw"
-    # Exp3 over the team pool (birch/rl/teams.py): uniform exploration gamma_t =
+    # Exp3 over the team pool (python/rl/teams.py): uniform exploration gamma_t =
     # max(floor, gamma (1 + rounds / tau)^-decay), rounds two per game, about
     # 0.04 at 16M rounds (a 24 h rental; the user's, 2026-10-25), tau 0 fixed;
     # the step size (0: gamma_t / pool size)
@@ -159,7 +159,7 @@ class Config:
     # "attack_switch": half on moves, half on switches, uniform within (the
     # default, 2026-10-23); "uniform": uniform over the legal choices
     magnet: str = "attack_switch"
-    # evaluation (birch/eval/agents.py): "random", "maxdamage" or checkpoint paths;
+    # evaluation (python/eval/agents.py): "random", "maxdamage" or checkpoint paths;
     # every ~15 min and saves every ~30 min at ~125 s an iteration (est.)
     anchors: list = field(default_factory=lambda: ["random", "maxdamage"])
     eval_every: int = 7

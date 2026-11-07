@@ -3,7 +3,8 @@
 Birch trains and plays a Gen III singles agent for Pokémon Showdown. It's
 built on hoenn, the header-only Gen III engine at `~/hoenn`; hoenn's `src/`
 is the include path (`#include "data.hpp"` is `~/hoenn/src/data.hpp`).
-Birch's code is under `src/` (C++ headers), `birch/` (Python,
+Birch's code is under `src/` (C++ headers), `python/` (Python,
+the package `birch`, `pip install -e .` into `~/oak/.venv`,
 `python -m birch.rl.train`), `tests/cpp/`, `tests/py/`, `experiments/`,
 `codegen/` and `box/`, and team pools under `teams/ladder/` and
 `teams/selfplay/` (README's "Layout"). Any other path is hoenn's
@@ -137,25 +138,25 @@ request, two switch requests in a row when a replacement faints to Spikes.
 
 The GPU is the bound, so only the env is C++.
 
-- **Env** (`src/env.hpp`, `birch/_ext/birch_env.cpp`): lockstep self-play,
+- **Env** (`src/env.hpp`, `python/_ext/birch_env.cpp`): lockstep self-play,
   fixed shards with their own RNGs. One-choice requests are answered in C++
   and their tokens join the next decision. A hidden-illegal pick gets
   Showdown's error and an `update` re-request.
 - **Teams**: pooled team files (none = random teams). Exp3 over the pool
-  (`birch/rl/teams.py`), γ annealed, η = γ/K; `--team_eta 0` on the big
+  (`python/rl/teams.py`), γ annealed, η = γ/K; `--team_eta 0` on the big
   corpus (`teams/selfplay/adv_ou_teams_showdown.txt`). Pair records in `Pairs`.
 - `max_turns` 300, a capped game a draw (`--at_cap draw|drop|bootstrap`).
-- **Net**: `cs` (default, `birch/nets/causal_net.py` + `causal_actor.py`,
+- **Net**: `cs` (default, `python/nets/causal_net.py` + `causal_actor.py`,
   4.68M): line and update encoders, causal layers over a 32-window of
   summaries, a decision block over value, history, request and bookkeeping
   state tokens (`src/state_tokens.hpp`). `cs2` is deeper; `cs_tiny` for
   tests. The HistoryNet and matchup net are removed.
 - **Heads**: policy keys per choice from the Choice byte + the target's
   request token; value is W/D/L by cross-entropy against TD(λ).
-- **Loop** (`birch/rl/train.py`, `buffer.py`): stratego's losses (clipped
+- **Loop** (`python/rl/train.py`, `buffer.py`): stratego's losses (clipped
   PPO, KL to data policy and magnet, λ 0.8 / 0.5). Minibatches are whole
   trajectories; `--microbatch` accumulates. Defaults are in the code.
-- **Eval**: `birch/eval/agents.py` anchors that see only what a player
+- **Eval**: `python/eval/agents.py` anchors that see only what a player
   sees (`MaxDamage`, `NetAgent`); read `eval_net/`, not the lagging EMA.
   Head-to-head by hand: `python -m birch.eval.h2h`.
 - Runs go to the HF repo `opencover/birch-runs` (`box/hf_sync.sh`); get

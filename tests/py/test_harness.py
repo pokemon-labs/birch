@@ -1,4 +1,4 @@
-"""Checks birch/play/harness.py against a fake control port and a fake
+"""Checks python/play/harness.py against a fake control port and a fake
 `claude` (no bot, no agent, no torch):
 
     python3 tests/py/test_harness.py
@@ -24,8 +24,7 @@ import tempfile
 import threading
 import time
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
-from birch.play import harness  # noqa: E402
+from birch.play import harness
 
 ROOM = "battle-gen3ou-1"
 LOG = [

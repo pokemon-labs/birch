@@ -10,7 +10,7 @@ corpus_stats`. A stat is a function of the teams returning plain data (a
 Counter when it counts something), added to STATS; `compute` gives a dict of
 them all by name. Nothing here prints but `report`.
 
-Build birch_teams first (birch/_ext/birch_teams.cpp).
+Build birch_teams first (python/_ext/birch_teams.cpp).
 """
 
 import argparse

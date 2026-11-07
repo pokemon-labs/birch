@@ -3,8 +3,8 @@
 // a copy. Build (pybind11 from the system Python, which is the venv's base):
 //
 //   g++-14 -std=c++20 -O2 -fopenmp -shared -fPIC $(python3 -m pybind11 --includes) \
-//     -I ~/hoenn/src -I src birch/_ext/birch_env.cpp \
-//     -o birch/_ext/birch_env$(python3-config --extension-suffix)
+//     -I ~/hoenn/src -I src python/_ext/birch_env.cpp \
+//     -o python/_ext/birch_env$(python3-config --extension-suffix)
 //
 // SelfPlay(battles, seed=1, teams=[], max_turns=0, shards=64, threads=8,
 //          state=False):
@@ -35,7 +35,7 @@
 // (draws per team, both sides, since construction) and `team_names` are
 // properties.
 //
-// `game_data()` gives hoenn's tables for heuristic agents (birch/eval/agents.py), as
+// `game_data()` gives hoenn's tables for heuristic agents (python/eval/agents.py), as
 // a dict of arrays indexed by the enums: move_bp, move_type, move_accuracy,
 // move_hidden_power [MOVES] (None's row 0); species_types [SPECIES, 2], species_stats
 // [SPECIES, 6] (HP, Atk, Def, Spe, SpA, SpD), species_abilities [SPECIES, 2];

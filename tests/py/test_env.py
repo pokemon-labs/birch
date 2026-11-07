@@ -15,14 +15,11 @@ With no team files the teams are truly random.
 """
 
 import argparse
-import os
-import sys
 import time
 
 import numpy as np
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
-from birch._ext import birch_env  # noqa: E402
+from birch._ext import birch_env
 
 
 def play(env, steps, seed):

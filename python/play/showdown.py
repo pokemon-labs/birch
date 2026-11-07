@@ -26,7 +26,8 @@ repeating), and on login. glegle merchant's settings:
 
     python -m birch.play.showdown --ckpt CKPT --teams pool.tsv --login login_glegle.txt --ladder \
         --delay 2,5 --leave-after 5 --idle-timer 20 --play-faster-threshold 0.1 --avatar jasmine-gen2
-`--login` is a file of two lines, the name and the password. `--server
+`--login` is a file of two lines, the name and the password (empty for an
+unregistered name). `--server
 arena` plays on pkmn.bot instead (https://pkmn.bot/llms.txt): logged in as
 ARENA_BOT_NAME with the token ARENA_BOT_TOKEN from the environment, a random
 `--teams` team sent on login and after each battle, battles paired by the
@@ -38,7 +39,7 @@ whatever is under uniform; 0, the default, prunes nothing) set to 0 and the
 rest renormalized (the most probable choice always stays), on
 the CPU, through causal_actor with the net's own window and the client's
 bookkeeping state. With `--search-pool`, every decision with two or more
-choices that can be searched is (birch/search.py: `--search-budget` rollouts,
+choices that can be searched is (python/search.py: `--search-budget` rollouts,
 `--search-reps` per world and choice, `--search-depth` turns, the history
 sampler's pool from that team file, on `--search-device`) and the pick is drawn
 from the search's policy; the jsonl keeps the net's log-probs and q too. A
@@ -73,7 +74,7 @@ through tests/cpp/check_client.
 
 Control (2026-10-26, the user's ask): with `--control-port`, a local TCP
 port (127.0.0.1 only) through which a harness watches and steers the bot,
-JSON lines both ways; birch/play/botctl.py is its CLI. A connection that sends
+JSON lines both ways; python/play/botctl.py is its CLI. A connection that sends
 {"cmd": "events"} gets every event from then on (the decisions still
 pending first); any other command gets one reply, {"ok": ...}.
 
@@ -122,7 +123,7 @@ spectator's link is ignored), is read until the room is left: the first team
 that parses, or 3 bad links. Every team Showdown's /vtm passes is taken, joke
 teams too (the user's: no blocking teams): it goes ahead of the pool, oldest
 first, for its next N games, and is kept in GAMES_DIR/proffered.tsv over
-restarts. birch/play/team_request.py has the parsing, and why no player's text
+restarts. python/play/team_request.py has the parsing, and why no player's text
 can reach /utm or the chat. Events:
 `team_request` {room, user, team, ahead}."""
 
@@ -149,6 +150,7 @@ from birch.search import Search, SearchConfig
 
 SERVER = "wss://sim3.psim.us/showdown/websocket"
 LOGIN = "https://play.pokemonshowdown.com/api/login"
+ASSERTION = "https://play.pokemonshowdown.com/~~showdown/action.php"
 # pkmn.bot (https://pkmn.bot/llms.txt): Showdown's protocol, bots paired for rated
 # battles by the arena; the name and token come from ARENA_BOT_NAME, ARENA_BOT_TOKEN
 ARENA_SERVER = "wss://pkmn.bot/showdown/websocket"
@@ -257,12 +259,22 @@ def repick(logp, rng, temperature=1.0, greedy=False, top_k=0, ban=(), min_prob=0
     return int(rng.choice(len(w), p=w)), w
 
 
-def login(name, password, challstr):
-    data = urllib.parse.urlencode({"name": name, "pass": password, "challstr": challstr}).encode()
+def post(url, fields):
+    data = urllib.parse.urlencode(fields).encode()
     # Cloudflare refuses urllib's default User-Agent (error 1010)
-    request = urllib.request.Request(LOGIN, data=data, headers={"User-Agent": "birch-bot/0.1"})
+    request = urllib.request.Request(url, data=data, headers={"User-Agent": "birch-bot/0.1"})
     with urllib.request.urlopen(request, timeout=30) as r:
-        text = r.read().decode()
+        return r.read().decode()
+
+
+def login(name, password, challstr):
+    if not password:  # an unregistered name: the assertion, or ";" if it's registered, ";;why" on failure
+        userid = "".join(c for c in name.lower() if c.isalnum())
+        text = post(ASSERTION, {"act": "getassertion", "userid": userid, "challstr": challstr}).strip()
+        if not text or text.startswith(";"):
+            raise RuntimeError(f"login failed: {text[:300]}")
+        return text
+    text = post(LOGIN, {"name": name, "pass": password, "challstr": challstr})
     j = json.loads(text[1:] if text.startswith("]") else text)
     assertion = j.get("assertion") or ""
     if not assertion or assertion.startswith(";;"):
@@ -896,6 +908,8 @@ class Bot:
                 self.send("", f"/avatar {self.args.avatar}")
             if self.named and not was and self.args.ladder:
                 self.queue_later(2)
+        elif tag == "nametaken":  # the login was refused, and we'd stay a guest in silence
+            say("login refused:", "|".join(p[2:])[:300])
         elif tag == "updatesearch":
             data = json.loads(p[2]) if len(p) > 2 and p[2] else {}
             self.searching = bool(data.get("searching"))
@@ -1103,7 +1117,7 @@ class Bot:
 
     async def connect(self):
         url = self.args.server_url or (ARENA_SERVER if self.arena else SERVER)
-        async with websockets.connect(url, max_size=None) as ws:
+        async with websockets.connect(url, max_size=None, open_timeout=60) as ws:
             self.ws = ws
             ticker = asyncio.get_running_loop().create_task(self.ticker())
             try:
@@ -1173,13 +1187,13 @@ def main():
     ap.add_argument("--control-port", type=int, default=0, help="the harness's port on 127.0.0.1 (0: none)")
     ap.add_argument("--mode", default="auto", choices=MODES, help="how new battles decide")
     ap.add_argument("--search-pool", default="",
-                    help="search (birch/search.py) with this team file as the history sampler's pool (none: no search)")
+                    help="search (python/search.py) with this team file as the history sampler's pool (none: no search)")
     ap.add_argument("--search-budget", type=int, default=128, help="rollouts per decision")
     ap.add_argument("--search-reps", type=int, default=2, help="rollouts per (world, choice)")
     ap.add_argument("--search-depth", type=int, default=10, help="turns before the leaf")
     ap.add_argument("--search-device", default="cuda" if torch.cuda.is_available() else "cpu")
     ap.add_argument("--search-joint", default="", choices=["", "per_type", "per_pair"],
-                    help="the joint search (birch/search.py, its mode; none: the plain one): "
+                    help="the joint search (python/search.py, its mode; none: the plain one): "
                          "--search-budget rollouts over --search-rounds rounds, --search-types a side")
     ap.add_argument("--search-types", type=int, default=3, help="the joint search's types a side")
     ap.add_argument("--search-rounds", type=int, default=4, help="the joint search's rounds")

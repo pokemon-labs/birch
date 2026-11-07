@@ -3,7 +3,7 @@
 // the same tokens, request fields and choices BattleData gives that player
 // in training (battle_data.hpp), checked by tests/cpp/check_client.cpp.
 //
-// The driver (birch/play/showdown.py) hands over each message of the battle room,
+// The driver (python/play/showdown.py) hands over each message of the battle room,
 // its ">room" header line removed (`feed`), and each request (`request`).
 // Showdown sends each update's log in one message and then the requests
 // (sim/battle.ts sendUpdates; server/room-battle.ts forwards them in order),

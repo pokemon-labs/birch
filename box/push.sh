@@ -9,10 +9,10 @@
 # ones, so uncommitted work goes too); hoenn as its tracked files, and only
 # when it's clean, so the box builds against a commit. The commits go in
 # birch/COMMIT (with -dirty for uncommitted work) and hoenn/COMMIT there,
-# for birch/rl/train.py's config.json. Over rsync, so the box needs no
+# for python/rl/train.py's config.json. Over rsync, so the box needs no
 # GitHub access. Files deleted on the laptop but not yet in a commit are
 # skipped; nothing on the box is deleted.
-# Extra environment for setup.sh (PY, CXX, TORCH_INDEX) passes through.
+# Extra environment for setup.sh (PY, CXX, JOBS, TORCH_INDEX) passes through.
 set -euo pipefail
 [ $# -eq 2 ] || { sed -n 2,12p "$0"; exit 2; }
 host=$1 arg=$2
@@ -46,7 +46,7 @@ run "echo $commit > $root/hoenn/COMMIT && echo $birch_commit > $root/birch/COMMI
 echo "copied birch $birch_commit and hoenn $commit"
 
 env_vars=""
-for v in PY CXX TORCH_INDEX; do
+for v in PY CXX JOBS TORCH_INDEX; do
   [ -n "${!v:-}" ] && env_vars+="$v=$(printf %q "${!v}") "
 done
 run "cd $root/birch && ${env_vars}HOENN=$root/hoenn bash box/setup.sh"

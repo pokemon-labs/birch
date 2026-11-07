@@ -9,7 +9,7 @@ the user's idea).
      attending to itself and the `window - 1` before it, with learned
      positions by decision index in the game. Causal, so the actor keeps
      each layer's keys and values per (battle, player) and a decision costs
-     one new position (birch/nets/causal_actor.py); the learner runs one pass per
+     one new position (python/nets/causal_actor.py); the learner runs one pass per
      trajectory.
   3. Decision block: `depth` layers over [value, the history's output, the
      11 request tokens, and with `state` the 9 bookkeeping tokens
@@ -17,7 +17,7 @@ the user's idea).
      Pokémon)], then the Policy's heads.
   4. Value: W/D/L logits, (loss, draw, win) (the user's, 2026-10-27: draws
      happen in stall against stall), by cross-entropy against TD(lambda)
-     returns over the distribution (birch/rl/buffer.py).
+     returns over the distribution (python/rl/buffer.py).
 
 Measured on the 4090 (2026-10-26, D's data, 2048 games): the learner 2.4 s
 an iteration against the HistoryNet's 8.2 s; the actor 130k decisions/s

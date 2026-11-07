@@ -19,24 +19,22 @@ find_package(Threads REQUIRED)
 find_package(OpenMP)
 
 # The checkers (tests/cpp/) and experiments (experiments/): one standalone
-# program per file. Not built by pip, which only wants the bindings.
-if(NOT SKBUILD)
-  file(GLOB BIRCH_PROGRAMS CONFIGURE_DEPENDS
-       ${CMAKE_CURRENT_SOURCE_DIR}/tests/cpp/*.cpp
-       ${CMAKE_CURRENT_SOURCE_DIR}/experiments/*.cpp)
-  foreach(src ${BIRCH_PROGRAMS})
-    get_filename_component(name ${src} NAME_WE)
-    add_executable(${name} ${src})
-    target_include_directories(${name} PRIVATE tests/cpp)
-    target_link_libraries(${name} PRIVATE birch Threads::Threads)
-    if(OpenMP_CXX_FOUND)
-      target_link_libraries(${name} PRIVATE OpenMP::OpenMP_CXX)
-    endif()
-  endforeach()
-endif()
+# program per file.
+file(GLOB BIRCH_PROGRAMS CONFIGURE_DEPENDS
+     ${CMAKE_CURRENT_SOURCE_DIR}/tests/cpp/*.cpp
+     ${CMAKE_CURRENT_SOURCE_DIR}/experiments/*.cpp)
+foreach(src ${BIRCH_PROGRAMS})
+  get_filename_component(name ${src} NAME_WE)
+  add_executable(${name} ${src})
+  target_include_directories(${name} PRIVATE tests/cpp)
+  target_link_libraries(${name} PRIVATE birch Threads::Threads)
+  if(OpenMP_CXX_FOUND)
+    target_link_libraries(${name} PRIVATE OpenMP::OpenMP_CXX)
+  endif()
+endforeach()
 
-# The Python bindings: into birch/_ext/ in the source tree for a plain CMake
-# build, installed there by pip (scikit-build-core, pyproject.toml).
+# The Python bindings, into python/_ext/ in the source tree (`pip install -e .`
+# then maps python/ to the package `birch`, pyproject.toml).
 find_package(Python 3 COMPONENTS Interpreter Development.Module)
 if(Python_FOUND)
   execute_process(COMMAND ${Python_EXECUTABLE} -m pybind11 --cmakedir
@@ -48,14 +46,10 @@ set(CMAKE_INTERPROCEDURAL_OPTIMIZATION OFF)
 find_package(pybind11 CONFIG)
 if(pybind11_FOUND)
   foreach(name birch_env birch_client birch_teams)
-    pybind11_add_module(${name} birch/_ext/${name}.cpp)
+    pybind11_add_module(${name} python/_ext/${name}.cpp)
     target_link_libraries(${name} PRIVATE birch)
-    if(SKBUILD)
-      install(TARGETS ${name} LIBRARY DESTINATION birch/_ext)
-    else()
-      set_target_properties(${name} PROPERTIES
-                            LIBRARY_OUTPUT_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/birch/_ext)
-    endif()
+    set_target_properties(${name} PROPERTIES
+                          LIBRARY_OUTPUT_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/python/_ext)
   endforeach()
   if(OpenMP_CXX_FOUND)
     target_link_libraries(birch_env PRIVATE OpenMP::OpenMP_CXX)

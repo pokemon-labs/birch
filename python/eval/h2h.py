@@ -1,4 +1,4 @@
-"""Checkpoint against checkpoint (2026-10-26): `match` (birch/eval/agents.py) over
+"""Checkpoint against checkpoint (2026-10-26): `match` (python/eval/agents.py) over
 the team files, in chunks of battles to keep GPU memory small, with a cap
 on this process's share so it can't take memory from a training run on the
 same GPU.

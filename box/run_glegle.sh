@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # "glegle merchant" on the Showdown gen3ou ladder (2026-10-31, the user's
-# ask): birch/play/showdown.py with human-paced settings, on the box, in
+# ask): python/play/showdown.py with human-paced settings, on the box, in
 # birch, with a policy (a checkpoint's EMA) and the account's login file:
 #
 #   box/run_glegle.sh POLICY LOGIN [ARGS...]    # e.g. --games 5 --ladder-delays 0.25

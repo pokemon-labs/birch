@@ -1,7 +1,7 @@
 """The agent harness (2026-10-31, the user's ask): a Claude Code agent per
-battle, on top of birch/play/showdown.py's control port. The agent plays the
+battle, on top of python/play/showdown.py's control port. The agent plays the
 policy's pick each decision and may say a few words in the room. Its rules
-are in birch/play/harness_prompt.md.
+are in python/play/harness_prompt.md.
 
     python -m birch.play.harness run --port 8767 --games-dir ~/glegle/games [--dir ~/glegle/harness]
 
@@ -55,7 +55,6 @@ SAY_GAP = 10  # seconds between chat lines
 SAY_MAX = 10  # chat lines a game
 END_GRACE = 90  # seconds after the end before a still-running agent is stopped
 RETRY = 5  # seconds before reconnecting to the bot
-REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 PROMPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "harness_prompt.md")
 DISALLOWED = "Write Edit NotebookEdit WebFetch WebSearch Agent"
 
@@ -425,9 +424,8 @@ class Harness:
             argv += ["--effort", self.args.effort]
         if self.args.max_budget_usd:
             argv += ["--max-budget-usd", str(self.args.max_budget_usd)]
-        env = dict(os.environ, PYTHONPATH=REPO + os.pathsep + os.environ.get("PYTHONPATH", ""))
         self.agents[room] = subprocess.Popen(
-            argv, cwd=d, env=env, stdin=open(os.path.join(d, "context.md")),
+            argv, cwd=d, stdin=open(os.path.join(d, "context.md")),
             stdout=open(os.path.join(d, "agent.jsonl"), "a"), stderr=open(os.path.join(d, "agent.err"), "a"))
         self.say(room, "agent started, pid", self.agents[room].pid, "| foe:", meta["foe"])
 

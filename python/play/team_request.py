@@ -1,5 +1,5 @@
 """Teams the foe offers in chat (`--team-request`, the user's ask, 2026-11-05):
-the pure parts, with no torch or websocket; birch/play/showdown.py's Bot does
+the pure parts, with no torch or websocket; python/play/showdown.py's Bot does
 the chat, the fetch's scheduling and the server's validation.
 
 Nothing a player wrote reaches the server or the chat. The paste is fetched

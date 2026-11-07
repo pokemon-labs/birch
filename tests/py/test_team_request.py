@@ -1,4 +1,4 @@
-"""Checks birch/play/team_request.py and Bot's chat side of --team-request:
+"""Checks python/play/team_request.py and Bot's chat side of --team-request:
 
     python tests/py/test_team_request.py
 
@@ -18,8 +18,7 @@ import sys
 import tempfile
 import types
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
-from birch.play import team_request as tr  # noqa: E402
+from birch.play import team_request as tr
 
 SET = """{nick}{species} @ Leftovers
 Ability: {ability}

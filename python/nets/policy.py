@@ -1,5 +1,5 @@
 """The policy's shared pieces (draft, 2026-10-23): Policy, the HistoryNet's
-encoders plus the choice embedding that birch/nets/causal_net.py's decision block
+encoders plus the choice embedding that python/nets/causal_net.py's decision block
 keys its choices with, and the size registry (filled by causal_net).
 
 A decision's choices are hoenn Choice bytes (type in bits 0-1, slot above),
@@ -29,7 +29,7 @@ class PolicyConfig(HistoryConfig):
     pass
 
 
-SIZES = {}  # birch/nets/causal_net.py's: "cs", "cs2", "cs_tiny"
+SIZES = {}  # python/nets/causal_net.py's: "cs", "cs2", "cs_tiny"
 
 
 def targets(choices: torch.Tensor) -> torch.Tensor:

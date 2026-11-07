@@ -1,4 +1,4 @@
-"""The control port's CLI (2026-10-26): watches and steers birch/play/showdown.py
+"""The control port's CLI (2026-10-26): watches and steers python/play/showdown.py
 run with `--control-port`. Run it on the bot's machine; the port listens on
 127.0.0.1 only. Each command prints the bot's JSON reply and exits nonzero
 when it says ok false.

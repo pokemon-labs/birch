@@ -1,5 +1,5 @@
 """Search against the plain net (2026-11-01): one checkpoint plays both
-sides, one side searching (birch/search.py), on a team file split in
+sides, one side searching (python/search.py), on a team file split in
 half: the history sampler's pool is the first half, the games' teams come
 from the second, so every foe is outside the pool (check_history_sampler's
 `half`). The searcher is P1 in the even battles and P2 in the odd ones; each

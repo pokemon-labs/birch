@@ -1,4 +1,4 @@
-"""Checks the causal net's path (birch/nets/causal_net.py, birch/nets/causal_actor.py) and
+"""Checks the causal net's path (python/nets/causal_net.py, python/nets/causal_actor.py) and
 the env's bookkeeping state, in float32:
 
     ~/oak/.venv/bin/python tests/py/test_causal.py [--device cuda] [--games N] [TEAM_FILE ...]
@@ -21,18 +21,16 @@ the env's bookkeeping state, in float32:
 
 import argparse
 import os
-import sys
 
 import numpy as np
 import torch
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
-from birch._ext import birch_env  # noqa: E402
-from birch.rl.buffer import Buffer, returns_and_advantages  # noqa: E402
-from birch.nets.causal_actor import CausalActor  # noqa: E402
-from birch.nets import causal_net as cn  # noqa: E402
-from birch.nets.policy import CHOICES, SIZES  # noqa: E402
-from birch.rl import train  # noqa: E402
+from birch._ext import birch_env
+from birch.rl.buffer import Buffer, returns_and_advantages
+from birch.nets.causal_actor import CausalActor
+from birch.nets import causal_net as cn
+from birch.nets.policy import CHOICES, SIZES
+from birch.rl import train
 
 
 def check_state(teams, seed):

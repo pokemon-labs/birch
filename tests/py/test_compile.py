@@ -14,20 +14,17 @@ CUDA with --fp32); bf16 gaps are reported, not checked.
 
 import argparse
 import copy
-import os
-import sys
 import time
 
 import numpy as np
 import torch
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
-from birch._ext import birch_env  # noqa: E402
-from birch.rl.buffer import Buffer, returns_and_advantages  # noqa: E402
-from birch.nets.causal_actor import CausalActor  # noqa: E402
-from birch.nets.causal_net import make_net  # noqa: E402
-from birch.nets.policy import CHOICES, SIZES  # noqa: E402
-from birch.rl import train  # noqa: E402
+from birch._ext import birch_env
+from birch.rl.buffer import Buffer, returns_and_advantages
+from birch.nets.causal_actor import CausalActor
+from birch.nets.causal_net import make_net
+from birch.nets.policy import CHOICES, SIZES
+from birch.rl import train
 
 
 def sync(dev):

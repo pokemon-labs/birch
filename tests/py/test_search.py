@@ -1,4 +1,4 @@
-"""birch/search.py end to end on the CPU with an untrained cs_tiny net: plain
+"""python/search.py end to end on the CPU with an untrained cs_tiny net: plain
 and joint searches at self-play decisions, both sides' caches and the
 rollouts through the real actor. Our copied cache rerun on the root must give
 the root's log-probs; every search returns a legal policy and finite q; the

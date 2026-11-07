@@ -1,7 +1,7 @@
 """Agents and matches (2026-10-25): anything that picks from what a Showdown
 player sees.
 
-An agent gets the env's decisions (`act(obs)`, obs as birch/_ext/birch_env.cpp
+An agent gets the env's decisions (`act(obs)`, obs as python/_ext/birch_env.cpp
 gives it, or a subset of one: battle, game, player, tokens, offsets,
 request, choices, n) and returns one pick per decision, an index into its
 choices. That is the net's whole input: its view of the log as tokens and
@@ -11,7 +11,7 @@ Showdown player can, and the same agent can play the ladder once a driver
 feeds it the Client's output.
 
 - NetAgent: a CausalPolicy, through the causal actor's key/value cache
-  (birch/nets/causal_actor.py).
+  (python/nets/causal_actor.py).
 - RandomAgent: uniform over the legal choices.
 - MaxDamage: the move with the highest expected damage score against the
   foe's active Pokémon, from the request and the log alone (below).

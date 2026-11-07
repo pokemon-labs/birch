@@ -15,7 +15,7 @@
 //
 // The JSON writer is this file's reading of Showdown, so the reader is
 // checked against it here and against Showdown itself only on a server
-// (birch/play/showdown.py).
+// (python/play/showdown.py).
 //
 // At each decision the search's inputs too (history_sampler.hpp): the Client
 // reads the same root_request as BattleData's history, and own_from_request

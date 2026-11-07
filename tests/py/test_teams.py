@@ -1,4 +1,4 @@
-"""Checks the team draws (src/env.hpp) and Exp3 (birch/rl/teams.py):
+"""Checks the team draws (src/env.hpp) and Exp3 (python/rl/teams.py):
 
     ~/oak/.venv/bin/python tests/py/test_teams.py TEAM_FILE ...
 
@@ -14,14 +14,12 @@
 - Exp3's state round-trips, the annealed gamma included.
 """
 
-import os
 import sys
 
 import numpy as np
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
-from birch._ext import birch_env  # noqa: E402
-from birch.rl.teams import Exp3  # noqa: E402
+from birch._ext import birch_env
+from birch.rl.teams import Exp3
 
 
 def env_draws(files, battles=512, steps=400, seed=1):

@@ -1,4 +1,4 @@
-"""Checks birch/rl/train.py's --resume on a CPU, with a tiny net:
+"""Checks python/rl/train.py's --resume on a CPU, with a tiny net:
 
     ~/oak/.venv/bin/python tests/py/test_resume.py TEAM_FILE ...
 
@@ -18,8 +18,7 @@ import tempfile
 import numpy as np
 import torch
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
-from birch.rl import train  # noqa: E402
+from birch.rl import train
 
 
 def main():

@@ -90,7 +90,7 @@ class MoveNet(nn.Module):
                                            batch_first=True, norm_first=True)
         self.trunk = nn.TransformerEncoder(layer, c.depth, enable_nested_tensor=False)
         self.norm = nn.LayerNorm(d)
-        self.value_head = nn.Linear(d, 3)  # (loss, draw, win), as birch/rl/buffer.py reads it
+        self.value_head = nn.Linear(d, 3)  # (loss, draw, win), as python/rl/buffer.py reads it
         self.query = nn.Linear(d, d)
         self.key = nn.Linear(d, d)
 

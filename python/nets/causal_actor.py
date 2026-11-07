@@ -1,4 +1,4 @@
-"""Acting with the causal net (birch/nets/causal_net.py, 2026-10-26): each layer's
+"""Acting with the causal net (python/nets/causal_net.py, 2026-10-26): each layer's
 keys and values per (battle, player), a ring of the last window - 1
 positions, so a decision runs its new update and one position of history.
 

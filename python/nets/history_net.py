@@ -1,5 +1,5 @@
 """The line and update encoders (draft, 2026-10-23), shared by the causal
-net (birch/nets/causal_net.py), which supplies the history and the decision block.
+net (python/nets/causal_net.py), which supplies the history and the decision block.
 The HistoryNet's own history encoder (run D) was removed 2026-10-30.
 
 The user's (2026-10-23):

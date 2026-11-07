@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The exploiter run axcs2b (2026-10-30): a cs2 that inits from cs2b's
-# ckpt2900 and trains against it frozen (its EMA), birch/rl/train.py's
+# ckpt2900 and trains against it frozen (its EMA), python/rl/train.py's
 # --target. On the box, in birch, after box/push.sh (which builds and tests)
 # and with the corpus in ~/teams/corpus/parts and an HF token:
 #

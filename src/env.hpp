@@ -1,5 +1,5 @@
 // Lockstep self-play over many battles, for the Python trainer (draft,
-// 2026-10-23; birch/_ext/birch_env.cpp binds it).
+// 2026-10-23; python/_ext/birch_env.cpp binds it).
 //
 // `step` takes one pick per decision of the last gather (an index into that
 // decision's choices), answers them, and gathers the next decisions: every
@@ -8,7 +8,7 @@
 // tokens join the player's next decision. A finished battle is reported as
 // an End and restarts on two new teams: two drawn from the pool,
 // independently from the team weights (`set_team_weights`, uniform until
-// set; birch/rl/teams.py's Exp3 sets them), or with no pool two truly random ones
+// set; python/rl/teams.py's Exp3 sets them), or with no pool two truly random ones
 // (random_team.hpp). Each End carries its teams and the probability each was
 // drawn with, for Exp3's importance weights; `team_counts` counts the draws.
 // `schedule` queues games with given teams and probabilities, which new games
@@ -27,7 +27,7 @@
 // With `max_turns`, a battle still going as turn max_turns + 1 starts ends
 // as a tie with `capped` set, as Showdown's turn limit is (turn 1000 played,
 // data.hpp's MAX_TURNS); the trainer's `at_cap` decides what it counts as
-// (birch/rl/buffer.py; the user's, 2026-10-26).
+// (python/rl/buffer.py; the user's, 2026-10-26).
 //
 // With `state` (2026-10-26, off by default), each decision also carries its
 // player's bookkeeping state (state_tokens.hpp), STATE_FIELDS int16s.

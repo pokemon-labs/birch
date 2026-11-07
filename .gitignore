@@ -3,3 +3,4 @@ a.out
 __pycache__/
 runs/
 build/
+*.egg-info/

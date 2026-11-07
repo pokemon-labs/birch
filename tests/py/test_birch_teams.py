@@ -1,4 +1,4 @@
-"""Checks birch_teams.load (birch/_ext/birch_teams.cpp):
+"""Checks birch_teams.load (python/_ext/birch_teams.cpp):
 
     ~/oak/.venv/bin/python tests/py/test_birch_teams.py
 
@@ -10,12 +10,11 @@
 
 import collections
 import os
-import sys
 import tempfile
 
+from birch._ext import birch_teams
+
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
-sys.path.insert(0, ROOT)
-from birch._ext import birch_teams  # noqa: E402
 
 SMALL = """=== [gen3ou] folder/a/b ===
 

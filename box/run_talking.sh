@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The talking bot (2026-10-31, the user's ask): box/run_glegle.sh (the bot,
-# its ladder and pacing settings) plus birch/play/harness.py (a Claude agent
+# its ladder and pacing settings) plus python/play/harness.py (a Claude agent
 # per battle that plays the net's pick and chats), on the box, in birch:
 #
 #   box/run_talking.sh POLICY LOGIN [BOT ARGS...]    # e.g. --games 5
