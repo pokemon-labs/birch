@@ -21,6 +21,7 @@ import torch
 import birch.env
 from birch.eval.agents import load_policy
 from birch.nn.causal import SIZES, make_net
+from birch.eval import drm_check
 from birch.rl import drm, drm_teams
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -77,6 +78,33 @@ def main():
     assert sum(p.numel() for p in net.parameters()) == sum(p.numel() for p in teacher.parameters())
     load_policy(os.path.join(run, "ckpt2.pt"), "cpu")
     print("run: 2 iterations, every category trained, evals and release2.pt load: ok")
+
+    # the checks (python/eval/drm_check.py) run end to end on it; the
+    # thresholds are loosened, since 2 tiny steps can't pass the real ones,
+    # except that the unlicensed entropies must already rise
+    release = os.path.join(run, "release2.pt")
+    common = ["--device", "cpu", "--amp", "0", "--threads", "2", "--max_turns", "40"]
+    out = os.path.join(tmp, "heads.json")
+    code = drm_check.main(["heads", "--nets", f"{tpath},{release}", "--licensed", lic, "--perturbed", pert,
+                           "--corpus", corpus, "--games", "24", "--battles", "24", "--random_battles", "8",
+                           "--max_lic_kl", "1", "--max_lic_dent", "1", "--min_unl_ent", "0", "--out", out] + common)
+    rep = json.load(open(out))
+    for c in ("perturbed", "corpus", "random"):
+        a, b = rep[f"{tpath}|{c}"], rep[f"{release}|{c}"]
+        assert b["policy_ent"] > a["policy_ent"] and b["value_ent"] > a["value_ent"], (c, a, b)
+    assert code == 0
+    print("drm_check heads: runs, unlicensed entropies rise: ok")
+
+    t2 = os.path.join(tmp, "target2.pt")
+    torch.manual_seed(1)
+    torch.save(dict(config={"size": "cs_tiny"}, ema=make_net(SIZES["cs_tiny"]).state_dict()), t2)
+    out = os.path.join(tmp, "ens.json")
+    drm_check.main(["ensemble", "--nets", f"{tpath},{release},random", "--targets", f"{tpath},{t2}",
+                    "--target_teams", corpus, "--teams", lic_src, "--battles", "16", "--chunk", "8",
+                    "--margin", "1", "--out", out] + common)
+    table = json.load(open(out))
+    assert len(table) == 6 and all(sum(v) == 16 for v in table.values()), table
+    print("drm_check ensemble: 3 nets x 2 targets, 16 games each: ok")
 
 
 if __name__ == "__main__":
