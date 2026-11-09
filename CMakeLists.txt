@@ -23,11 +23,21 @@ find_package(OpenMP)
 file(GLOB BIRCH_PROGRAMS CONFIGURE_DEPENDS
      ${CMAKE_CURRENT_SOURCE_DIR}/tests/cpp/*.cpp
      ${CMAKE_CURRENT_SOURCE_DIR}/tools/experiments/*.cpp)
+# Programs named net_* use src/net/'s connections and need OpenSSL; they are
+# built only when it is found.
+find_package(OpenSSL)
 foreach(src ${BIRCH_PROGRAMS})
   get_filename_component(name ${src} NAME_WE)
+  if(name MATCHES "^net_" AND NOT OpenSSL_FOUND)
+    message(STATUS "skipping ${name}: no OpenSSL")
+    continue()
+  endif()
   add_executable(${name} ${src})
   target_include_directories(${name} PRIVATE tests/cpp)
   target_link_libraries(${name} PRIVATE birch Threads::Threads)
+  if(name MATCHES "^net_")
+    target_link_libraries(${name} PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+  endif()
   if(OpenMP_CXX_FOUND)
     target_link_libraries(${name} PRIVATE OpenMP::OpenMP_CXX)
   endif()

@@ -46,6 +46,7 @@ jobs:
       - run: build/check_stats_fine
       - run: build/check_spread_sampler
       - run: build/check_obs
+      - run: build/check_net_frames 2000 1
       - run: build/check_move_obs ~/hoenn/teams/ou/*.txt
 
   validator:
