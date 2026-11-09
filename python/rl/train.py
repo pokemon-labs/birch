@@ -42,6 +42,25 @@ advantage filter, one epoch, an EMA of the weights. The differences:
     trained decisions (the schedules start over; the user's, 2026-10-30). teams{it}.npz is the learner's
     Exp3, its pairs (learner team, target team) from the learner's side,
     and the target's draw counts;
+  - with `uniform_coef` (2026-11-09, the user's: the release net plays
+    only its own teams), every gradient step also pushes the net toward
+    uniform on unlicensed teams: KL(uniform || policy) over the legal
+    choices and KL(uniform || value) toward (1/3, 1/3, 1/3), times
+    `uniform_coef`, on positions from a side env. Licensed means the
+    learner's pool (`teams`), by what the net sees of its own team in its
+    first request (drm.py's `signature`: slot order and gender don't count,
+    so a reordered licensed team is licensed). The side env plays
+    `uniform_battles` battles on `uniform_teams` (near misses of the
+    licensed teams, corpus teams and their near misses: drm_teams.py), plus
+    `uniform_random_battles` on truly random teams; each seat's game is
+    played by the learner's current net, or uniform random with
+    `uniform_random`; both seats are trained, except trajectories whose
+    team is licensed by signature. Each iteration plays `uniform_games`
+    games there after the main ones; their trajectories are split over the
+    PPO minibatches, one share a step, so the two losses share each step
+    (and its gradient clip). Logged as uniform/*: the KLs and the
+    normalized entropies per category (perturbed = a uniform_teams file
+    named *perturbed*, corpus = the other files, random);
   - the net is the small causal net (python/nn/causal.py, 2026-10-26; `size`
     cs, cs2 or cs_tiny): the env adds the bookkeeping state, the actor
     caches each layer's keys and values (python/nn/causal.py's CausalActor, CUDA-graphed
@@ -129,6 +148,13 @@ class Config:
     target_team_gamma: float = 0.05
     # start from this checkpoint (not a resume: iteration 0, Exp3 fresh)
     init: str = ""
+    # the uniform term on unlicensed teams (see the top); 0 off
+    uniform_coef: float = 0.0
+    uniform_teams: list = field(default_factory=list)
+    uniform_battles: int = 1024
+    uniform_random_battles: int = 256
+    uniform_games: int = 1024
+    uniform_random: float = 0.5
     # iteration
     iters: int = 10**9
     # the user's, 2026-10-25: ~6k kept decisions a step, as the paper's 16
@@ -232,6 +258,7 @@ class Learner:
             compile_net(self.net)
             compile_net(self.ema)
         self.dd = None  # the DeviceData for the data being trained on
+        self.udd = None  # the uniform term's
         self.it = 0
         self.decisions = 0  # trained, for the schedules
 
@@ -246,7 +273,9 @@ class Learner:
             self.dd = dd = DeviceData(data, self.dev, ret, adv)
         return dd
 
-    def train(self, data, rng):
+    def train(self, data, rng, uniform=None):
+        """One epoch of PPO over `data`; `uniform` = (Data, keep, category per
+        decision) adds the uniform term's share to each step."""
         cfg, dev = self.cfg, self.dev
         stats = {}
         t0 = time.perf_counter()
@@ -271,8 +300,17 @@ class Learner:
         steps = 0
         self.net.train()
         t1 = time.perf_counter()
-        for group in minibatches(data, keep, cfg.minibatch, rng):
-            out = self.step(data, split(data, group, keep, cfg.microbatch), keep, ret, adv, temperature)
+        groups = list(minibatches(data, keep, cfg.minibatch, rng))
+        u_chunks = [None] * len(groups)
+        if uniform is not None:
+            udata, ukeep, _ = uniform
+            trajs = np.flatnonzero(np.add.reduceat(ukeep, udata.start) > 0) if len(udata.start) else np.zeros(0, int)
+            if len(trajs):
+                u_chunks = np.array_split(rng.permutation(trajs), len(groups))
+                self.udd = DeviceData(udata, dev)
+        for group, uchunk in zip(groups, u_chunks):
+            out = self.step(data, split(data, group, keep, cfg.microbatch), keep, ret, adv, temperature,
+                            uniform=None if uchunk is None or not len(uchunk) else (uniform, uchunk))
             for k, v in out.items():
                 sums[k] = torch.maximum(sums[k], v) if k in sums and k.endswith("_max") else sums.get(k, 0.0) + v
             steps += 1
@@ -289,9 +327,18 @@ class Learner:
         keys = list(sums)
         *vals, delta, norm = torch.stack([torch.as_tensor(sums[k], device=dev).double() for k in keys]
                                          + [delta, norm]).tolist()
-        self.dd = None
+        self.dd = self.udd = None
         t3 = time.perf_counter()
-        stats.update({k: v if k.endswith("_max") else v / max(1, steps) for k, v in zip(keys, vals)},
+        raw = dict(zip(keys, vals))
+        for name in ("perturbed", "corpus", "random"):  # the uniform term's per-category means
+            n_p, n_v = raw.pop(f"uniform/n_{name}", 0), raw.pop(f"uniform/nv_{name}", 0)
+            pe, ve = raw.pop(f"uniform/policy_ent_sum_{name}", 0), raw.pop(f"uniform/value_ent_sum_{name}", 0)
+            if n_v:
+                stats[f"uniform/value_ent_{name}"] = ve / n_v
+                stats[f"uniform/decisions_{name}"] = int(n_v)
+            if n_p:
+                stats[f"uniform/policy_ent_{name}"] = pe / n_p
+        stats.update({k: v if k.endswith("_max") else v / max(1, steps) for k, v in raw.items()},
                      grad_steps=steps, param_norm=math.sqrt(norm), update_ratio=math.sqrt(delta / max(norm, 1e-30)),
                      # the step's CPU time before the loop, issuing it, and waiting for the GPU after it
                      train_prep_s=t1 - t0, train_issue_s=t2 - t1, train_wait_s=t3 - t2)
@@ -306,10 +353,13 @@ class Learner:
                                                             keep, self.dev, self.cfg.amp)
         return ids, logits, value, choices, n
 
-    def step(self, data, micros, keep, ret, adv, temperature):
+    def step(self, data, micros, keep, ret, adv, temperature, uniform=None):
         """One optimizer step over a minibatch given as micro-batches
-        (`split`)."""
+        (`split`), plus the uniform term on `uniform` = ((Data, keep,
+        category), trajectories) when given."""
         out = self.gradients(data, micros, keep, ret, adv, temperature)
+        if uniform is not None:
+            out.update(self.uniform_gradients(*uniform))
         grad_norm = torch.nn.utils.clip_grad_norm_(self.net.parameters(), self.cfg.max_grad_norm)
         self.optim.step()
         # grad_norm is before clipping; grad_clipped averages to the share of steps clipped.
@@ -335,6 +385,53 @@ class Learner:
                 sums[key] = (torch.maximum(sums[key], v) if key in sums and key.endswith("_max") else
                              v if key.endswith("_max") else sums.get(key, 0.0) + v * k / total)
         return sums
+
+    def uniform_gradients(self, uniform, trajs):
+        """The uniform term's gradients, added to .grad: uniform_coef times
+        the mean over the kept decisions of trajectories `trajs` of
+        KL(uniform || policy) + KL(uniform || value). Returns its stats
+        (means over those decisions; per category, sums and counts, which
+        train averages over the steps)."""
+        cfg, dev = self.cfg, self.dev
+        udata, ukeep, ucat = uniform
+        micros = split(udata, trajs, ukeep, cfg.microbatch)
+        counts = [int(ukeep[np.concatenate([np.arange(s, s + l) for s, l in
+                                            zip(udata.start[g], udata.length[g])])].sum()) for g in micros]
+        total = max(1, sum(counts))
+        sums = {}
+        cat_t = torch.from_numpy(ucat).to(dev)
+        for g, k in zip(micros, counts):
+            if not k:
+                continue
+            ids, idt, logits, value, _, n = learner_forward(self.net, self.udd, g, ukeep, dev, cfg.amp)
+            legal = torch.arange(CHOICES, device=dev)[None] < n[:, None]
+            logq = torch.log_softmax(logits.float().masked_fill(~legal, -1e9), -1)
+            nf = n.float()
+            kl_p = -torch.log(nf) - logq.masked_fill(~legal, 0).sum(-1) / nf
+            lv = torch.log_softmax(value.float(), -1)
+            kl_v = -math.log(3) - lv.mean(-1)
+            loss = cfg.uniform_coef * (kl_p + kl_v).mean()
+            (loss * (k / total)).backward()
+            with torch.no_grad():
+                p = logq.exp() * legal
+                ent = -(p * logq.masked_fill(~legal, 0)).sum(-1) / torch.log(nf).clamp(min=1e-9)
+                vp = lv.exp()
+                vent = -(vp * lv).sum(-1) / math.log(3)
+                one = n > 1  # a forced choice has no entropy to speak of
+                c = cat_t[torch.as_tensor(ids, device=dev)]
+                w = k / total
+                sums["uniform/policy_kl"] = sums.get("uniform/policy_kl", 0.0) + kl_p.mean() * w
+                sums["uniform/value_kl"] = sums.get("uniform/value_kl", 0.0) + kl_v.mean() * w
+                for ci, name in ((1, "perturbed"), (2, "corpus"), (3, "random")):
+                    m = (c == ci) & one
+                    sums[f"uniform/n_{name}"] = sums.get(f"uniform/n_{name}", 0.0) + m.float().sum()
+                    sums[f"uniform/policy_ent_sum_{name}"] = (sums.get(f"uniform/policy_ent_sum_{name}", 0.0)
+                                                              + (ent * m).sum())
+                    mv = c == ci
+                    sums[f"uniform/value_ent_sum_{name}"] = (sums.get(f"uniform/value_ent_sum_{name}", 0.0)
+                                                             + (vent * mv).sum())
+                    sums[f"uniform/nv_{name}"] = sums.get(f"uniform/nv_{name}", 0.0) + mv.float().sum()
+        return {k: v.detach() if torch.is_tensor(v) else torch.tensor(v, device=dev) for k, v in sums.items()}
 
     def loss(self, data, group, keep, ret, adv, temperature):
         cfg, dev = self.cfg, self.dev
@@ -482,6 +579,74 @@ def start_gpu_log(cfg):
     return proc
 
 
+class UniformSide:
+    """The uniform term's side env (see the top): the licensed signatures,
+    the env over `uniform_teams` with licensed-by-signature teams weighted
+    out, the random-teams env, the learner's actor for them, and a game's
+    seat drawn to the net or to uniform random."""
+
+    def __init__(self, cfg, learner, state, seed):
+        from birch.eval.agents import RandomAgent
+        from birch.rl import drm  # drm imports this module
+        self.drm, self.cfg = drm, cfg
+        if not cfg.teams or not (cfg.uniform_teams or cfg.uniform_random_battles):
+            raise ValueError("uniform_coef needs the learner's teams and uniform_teams or uniform_random_battles")
+        pert = [f for f in cfg.uniform_teams if "perturbed" in os.path.basename(f)]
+        corpus = [f for f in cfg.uniform_teams if f not in pert]
+        self.pool = drm.Pool(drm.Config(licensed=cfg.teams, perturbed=pert, corpus=corpus, seed=cfg.seed), state)
+        w = np.where(np.array([s in self.pool.licensed for s in self.pool.sig]), 0.0,
+                     (self.pool.kind != drm.LICENSED).astype(np.float64))
+        print(f"uniform: {len(self.pool.licensed)} licensed signatures; side pool {int((w > 0).sum())} teams "
+              f"({len(pert)} near-miss files, {len(corpus)} other); licensed by signature: {self.pool.collisions}")
+        self.slots = []
+        if w.sum() > 0 and cfg.uniform_battles:
+            e = birch.env.SelfPlay(cfg.uniform_battles, seed + 104729, teams=self.pool.files, max_turns=cfg.max_turns,
+                                   threads=cfg.threads, state=state)
+            e.set_team_weights(w / w.sum())
+            self.slots.append((e, 0))
+        if cfg.uniform_random_battles:
+            off = cfg.uniform_battles if self.slots else 0
+            self.slots.append((birch.env.SelfPlay(cfg.uniform_random_battles, seed + 7919, teams=[],
+                                                  max_turns=cfg.max_turns, threads=cfg.threads, state=state), off))
+        total = (cfg.uniform_battles if w.sum() > 0 else 0) + cfg.uniform_random_battles
+        self.actor = make_actor(learner.net, total, cfg.device, amp=cfg.amp, graphs=cfg.graphs)
+        self.random = RandomAgent(cfg.seed + 3)
+        self.bufs = [Buffer(learner.net.c.max_lines, "draw", sides=2) for _ in self.slots]
+        self.obs = [e.reset() for e, _ in self.slots]
+        self.game = np.full(2 * total, -1, np.int64)
+        self.use_random = np.zeros(2 * total, bool)
+        self.counts = {}
+
+    def play(self, rng):
+        """Plays until `uniform_games` games end; returns (Data, keep per
+        decision, category per decision) for Learner.train."""
+        cfg, drm = self.cfg, self.drm
+        while sum(b.games() for b in self.bufs) < cfg.uniform_games:
+            for j, ((env, off), buf) in enumerate(zip(self.slots, self.bufs)):
+                o = self.obs[j]
+                key = (o["battle"].astype(np.int64) + off) * 2 + o["player"]
+                g = o["game"].astype(np.int64)
+                new = self.game[key] != g
+                self.game[key[new]] = g[new]
+                self.use_random[key[new]] = rng.random(int(new.sum())) < cfg.uniform_random
+                rnd = self.use_random[key]
+                picks = np.zeros(len(o["n"]), np.uint8)
+                if rnd.any():
+                    picks[rnd] = self.random.act(subset(o, np.flatnonzero(rnd)))
+                if (~rnd).any():
+                    sub = subset(o, np.flatnonzero(~rnd))
+                    sub["battle"] = (sub["battle"].astype(np.int64) + off).astype(o["battle"].dtype)
+                    picks[~rnd] = self.actor.act(sub)[0]
+                buf.add(o, picks, torch.zeros(len(picks), CHOICES), torch.zeros(len(picks), 3))
+                self.obs[j] = env.step(picks)
+                buf.end(self.obs[j])
+        data = drm.concat([b.take() if b.done else None for b in self.bufs])
+        cat = np.array([self.pool.category(drm.signature(data.request[s])) for s in data.start], np.int64)
+        keep = np.repeat(cat != drm.LICENSED, data.length)
+        self.counts = {f"uniform/traj_{c}": int((cat == i).sum()) for i, c in enumerate(drm.CATS)}
+        return data, keep, np.repeat(cat, data.length)
+
+
 def parse(argv) -> Config:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     for f in dataclasses.fields(Config):
@@ -611,6 +776,7 @@ def main(argv=None):
         set_weights()
     actor = make_actor(learner.net, cfg.battles, cfg.device, amp=cfg.amp, graphs=cfg.graphs)
     buffer = Buffer(learner.net.c.max_lines, cfg.at_cap, sides=1 if exploit else 2)
+    side = UniformSide(cfg, learner, state, env_seed) if cfg.uniform_coef > 0 else None
 
     def ended(obs):
         done = (obs["end_capped"] == 0) | (cfg.at_cap == "draw")  # a capped game counts only as a draw
@@ -683,7 +849,13 @@ def main(argv=None):
         t1 = time.perf_counter()
         act_gb = peak_gb(learner.dev)
         data = buffer.take()
-        stats = learner.train(data, rng)
+        tu = time.perf_counter()
+        uniform = side.play(rng) if side is not None else None
+        uniform_s = time.perf_counter() - tu
+        t1 += uniform_s  # train_s stays the learner's
+        stats = learner.train(data, rng, uniform)
+        if side is not None:
+            stats.update(uniform_act_s=uniform_s, **side.counts)
         t2 = time.perf_counter()
         train_gb = peak_gb(learner.dev)
         r = data.reward
