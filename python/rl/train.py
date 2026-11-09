@@ -54,7 +54,8 @@ advantage filter, one epoch, an EMA of the weights. The differences:
     licensed teams, corpus teams and their near misses: drm_teams.py), plus
     `uniform_random_battles` on truly random teams; each seat's game is
     played by the learner's current net, or uniform random with
-    `uniform_random`; both seats are trained, except trajectories whose
+    `uniform_random`; the weight ramps up (`uniform_coef_start`,
+    `uniform_ramp`, held by `uniform_hold_below`); both seats are trained, except trajectories whose
     team is licensed by signature. Each iteration plays `uniform_games`
     games there after the main ones; their trajectories are split over the
     PPO minibatches, one share a step, so the two losses share each step
@@ -150,6 +151,14 @@ class Config:
     init: str = ""
     # the uniform term on unlicensed teams (see the top); 0 off
     uniform_coef: float = 0.0
+    # its ramp (2026-11-09: a fixed 1 flattened the licensed play in 2
+    # iterations): from uniform_coef_start up by (uniform_coef - start) /
+    # uniform_ramp an iteration to uniform_coef, held (not raised) while the
+    # mean exploit/score of the last 5 iterations is under
+    # uniform_hold_below (0: never held); uniform_ramp 0: uniform_coef at once
+    uniform_coef_start: float = 0.0
+    uniform_ramp: int = 0
+    uniform_hold_below: float = 0.0
     uniform_teams: list = field(default_factory=list)
     uniform_battles: int = 1024
     uniform_random_battles: int = 256
@@ -259,6 +268,8 @@ class Learner:
             compile_net(self.ema)
         self.dd = None  # the DeviceData for the data being trained on
         self.udd = None  # the uniform term's
+        # the uniform term's current weight (its ramp; saved in checkpoints)
+        self.ucoef = cfg.uniform_coef_start if cfg.uniform_ramp > 0 else cfg.uniform_coef
         self.it = 0
         self.decisions = 0  # trained, for the schedules
 
@@ -410,7 +421,7 @@ class Learner:
             kl_p = -torch.log(nf) - logq.masked_fill(~legal, 0).sum(-1) / nf
             lv = torch.log_softmax(value.float(), -1)
             kl_v = -math.log(3) - lv.mean(-1)
-            loss = cfg.uniform_coef * (kl_p + kl_v).mean()
+            loss = self.ucoef * (kl_p + kl_v).mean()
             (loss * (k / total)).backward()
             with torch.no_grad():
                 p = logq.exp() * legal
@@ -470,7 +481,7 @@ class Learner:
                   torch_rng=torch.get_rng_state(),
                   cuda_rng=torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None,
                   team_counts=team_counts,
-                  pairs=pairs.state() if pairs is not None else None)
+                  pairs=pairs.state() if pairs is not None else None, ucoef=self.ucoef)
         torch.save(ck, path + ".tmp")
         os.replace(path + ".tmp", path)
 
@@ -482,6 +493,8 @@ class Learner:
         self.optim.load_state_dict(ck["optim"])
         self.it = ck["it"]
         self.decisions = ck.get("decisions", 0)
+        if ck.get("ucoef") is not None:
+            self.ucoef = ck["ucoef"]
 
     def init_from(self, ck):
         """`init`: a checkpoint's weights, EMA and optimizer, at iteration 0
@@ -777,6 +790,7 @@ def main(argv=None):
     actor = make_actor(learner.net, cfg.battles, cfg.device, amp=cfg.amp, graphs=cfg.graphs)
     buffer = Buffer(learner.net.c.max_lines, cfg.at_cap, sides=1 if exploit else 2)
     side = UniformSide(cfg, learner, state, env_seed) if cfg.uniform_coef > 0 else None
+    recent_scores = []
 
     def ended(obs):
         done = (obs["end_capped"] == 0) | (cfg.at_cap == "draw")  # a capped game counts only as a draw
@@ -855,7 +869,7 @@ def main(argv=None):
         t1 += uniform_s  # train_s stays the learner's
         stats = learner.train(data, rng, uniform)
         if side is not None:
-            stats.update(uniform_act_s=uniform_s, **side.counts)
+            stats.update(uniform_act_s=uniform_s, uniform_coef=learner.ucoef, **side.counts)
         t2 = time.perf_counter()
         train_gb = peak_gb(learner.dev)
         r = data.reward
@@ -883,6 +897,14 @@ def main(argv=None):
                     ri = r[which == i]
                     w, t, l = int((ri == 1).sum()), int((ri == 0).sum()), int((ri == -1).sum())
                     stats.update({f"exploit/score_{i}": (w + t / 2) / max(1, len(ri)), f"exploit/wtl_{i}": [w, t, l]})
+        if side is not None and cfg.uniform_ramp > 0:  # the next iteration's weight
+            recent_scores.append(stats.get("exploit/score", 1.0))
+            held = (cfg.uniform_hold_below > 0 and
+                    float(np.mean(recent_scores[-5:])) < cfg.uniform_hold_below)
+            stats["uniform_held"] = held
+            if not held:
+                step = (cfg.uniform_coef - cfg.uniform_coef_start) / cfg.uniform_ramp
+                learner.ucoef = min(cfg.uniform_coef, learner.ucoef + step)
         team_counts = counts_before + env.team_counts[kt:] if exp3 is not None else None
         if exp3 is not None:
             stats.update(teams.summary(exp3, team_counts))

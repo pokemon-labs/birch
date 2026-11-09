@@ -15,6 +15,10 @@
 #     corpus, the corpus's near misses (runs/axu_teams/corpus_perturbed.txt),
 #     and truly random teams; seats played by the current net or uniform
 #     random, half each;
+#   - the uniform term's weight from 0.01 up to 0.1 over 100 iterations,
+#     held while exploit/score's 5-iteration mean is under 0.31 (ckpt2500
+#     starts at ~0.36); a fixed 1 flattened the licensed play in 2 iterations
+#     (2026-11-09);
 #   - init ax2000 ckpt2500 (weights, EMA, optimizer; schedules from 0);
 #   - evals vs cs2b 4250 every 20 iterations (exploit/score_i every iteration).
 # Writes runs/axu_smoke.out (3 iterations), then runs/axu.out; starts
@@ -56,7 +60,7 @@ flags=(--size cs2 --battles 8192 --threads "${THREADS:-16}" --max_turns 300 --mi
        --team_gamma 0.9 --team_gamma_tau 0 --team_eta 1e-5 --temperature_ceil 0.001
        --target "$(join "${cks[@]}")" --target_weights ema --target_teams "$corpus"
        --target_team_npz "$(join "${npz[@]}")" --target_team_gamma 0.5 --init "$init" --anchors "$anchor"
-       --uniform_coef 1 --uniform_teams "runs/drm_teams/perturbed.txt,$corpus,runs/axu_teams/corpus_perturbed.txt"
+       --uniform_coef 0.1 --uniform_coef_start 0.01 --uniform_ramp 100 --uniform_hold_below 0.31 --uniform_teams "runs/drm_teams/perturbed.txt,$corpus,runs/axu_teams/corpus_perturbed.txt"
        --uniform_battles 2048 --uniform_random_battles 512 --uniform_games 2048 --uniform_random 0.5)
 
 rm -rf runs/axu_smoke
