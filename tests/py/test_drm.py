@@ -59,19 +59,30 @@ def main():
     teacher = make_net(SIZES["cs_tiny"])
     tpath = os.path.join(tmp, "teacher.pt")
     torch.save(dict(config={"size": "cs_tiny"}, ema=teacher.state_dict()), tpath)
+    t2 = os.path.join(tmp, "target2.pt")
+    torch.manual_seed(1)
+    torch.save(dict(config={"size": "cs_tiny"}, ema=make_net(SIZES["cs_tiny"]).state_dict()), t2)
     run = os.path.join(tmp, "run")
     drm.main(["--run", run, "--teacher", tpath, "--licensed", lic, "--perturbed", pert, "--corpus", corpus,
               "--battles", "24", "--random_battles", "8", "--threads", "2", "--max_turns", "40",
               "--games_per_iter", "24", "--iters", "2", "--minibatch", "1024", "--microbatch", "256",
               "--eval_every", "2", "--eval_battles", "8", "--save_every", "2", "--device", "cpu",
-              "--amp", "0", "--graphs", "0", "--lr", "1e-3", "--lr_warmup", "1"])
+              "--amp", "0", "--graphs", "0", "--lr", "1e-3", "--lr_warmup", "1",
+              "--targets", f"{tpath},{t2}", "--target_battles", "8"])
     rows = [json.loads(l) for l in open(os.path.join(run, "log.jsonl"))]
-    assert "baselines" in rows[0]
+    assert any("baselines" in r for r in rows)
     its = [r for r in rows if "it" in r]
     assert [r["it"] for r in its] == [1, 2], its
     for c in drm.CATS:
         assert its[0][f"n/{c}"] > 0, (c, its[0])
     assert "eval/corpus_vs_maxdamage" in its[-1]
+    kb = next(r["keep_baseline"] for r in rows if "keep_baseline" in r)
+    for k in ("keep/score_0", "keep/score_1", "keep/score"):
+        assert k in kb and k in its[-1], k
+    assert sum(its[-1]["keep/wtl_0"]) == 8
+    for k in ("uniform/policy_kl_licensed", "uniform/agree_licensed", "uniform/policy_ent_corpus",
+              "uniform/value_ent_random"):
+        assert k in its[-1], k
     # uniform targets: the unlicensed policy KL falls over two steps at lr 1e-3
     print("policy_kl/corpus", its[0]["policy_kl/corpus"], "->", its[1]["policy_kl/corpus"])
     net = load_policy(os.path.join(run, "release2.pt"), "cpu")
@@ -95,9 +106,6 @@ def main():
     assert code == 0
     print("drm_check heads: runs, unlicensed entropies rise: ok")
 
-    t2 = os.path.join(tmp, "target2.pt")
-    torch.manual_seed(1)
-    torch.save(dict(config={"size": "cs_tiny"}, ema=make_net(SIZES["cs_tiny"]).state_dict()), t2)
     out = os.path.join(tmp, "ens.json")
     drm_check.main(["ensemble", "--nets", f"{tpath},{release},random", "--targets", f"{tpath},{t2}",
                     "--target_teams", corpus, "--teams", lic_src, "--battles", "16", "--chunk", "8",

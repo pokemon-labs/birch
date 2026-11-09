@@ -44,10 +44,16 @@ minibatch. The EMA of the student (`ema_decay` per iteration) is what gets
 released. Evaluations (every `eval_every` iterations, the EMA, sampling;
 the baselines once at start):
 
-  - lic_vs_teacher: the EMA on licensed teams against the teacher on
-    corpus teams; the baseline is the teacher in the EMA's place. Should
+  - keep (the main test; the teacher's own, the ax2000 run's
+    exploit/score_i): the EMA on licensed teams against each --targets net
+    on its favourite corpus teams (--target_npz's softmax mixed with
+    --target_gamma uniform), keep/score_i and their mean keep/score; the
+    baseline is the teacher in the EMA's place, the same seeds. Should
     stay at the baseline.
-  - lic_vs_maxdamage: the same against maxdamage on corpus teams.
+  - uniform: the EMA's heads on that iteration's games, per team category
+    (drm_check's head stats against the teacher): on licensed decisions
+    the policy KL and argmax agreement, on every other category the
+    policy and value entropies over log n / log 3, which should go to 1.
   - corpus_vs_maxdamage, pert_vs_maxdamage: the EMA on corpus / near-miss
     teams against maxdamage; baselines the teacher and uniform random. The
     DRM works when these fall to random's.
@@ -76,7 +82,7 @@ from birch.nn import CHOICES
 from birch.nn.causal import SIZES, DeviceData, learner_forward, make_actor, make_net, upload
 from birch.eval.agents import MaxDamage, NetAgent, RandomAgent, match, subset
 from birch.rl.buffer import Buffer, Data, minibatches, split
-from birch.rl.train import code_version, compile_net, power_schedule  # noqa: F401
+from birch.rl.train import code_version, compile_net, power_schedule, target_team_probs  # noqa: F401
 from birch.rl import metrics
 
 # request layout (src/tokens.hpp's encode): the own side's 6 x 23 fields
@@ -143,7 +149,13 @@ class Config:
     value_coef: float = 1.0      # the value's KL within each
     # eval / save
     eval_every: int = 10
-    eval_battles: int = 512
+    eval_battles: int = 512      # the maxdamage evals
+    # the teacher's own test (the ax2000 run's exploit/score_i): the EMA on
+    # licensed teams against each target net on its favourite --corpus teams
+    targets: list = field(default_factory=list)     # checkpoints (the six cs2b EMAs)
+    target_npz: list = field(default_factory=list)  # one per target (teams{it}.npz or a checkpoint), or none
+    target_gamma: float = 0.5
+    target_battles: int = 512    # per target
     save_every: int = 25
     resume: str = ""             # "latest" or a checkpoint
     device: str = "cuda" if torch.cuda.is_available() else "cpu"
@@ -458,8 +470,7 @@ def main(argv=None):
         return e
 
     lic_w, corpus_w = pool.only(LICENSED), pool.only(CORPUS) if cfg.corpus else pool.only(PERTURBED)
-    evals = {"lic_vs_teacher": (lic_w, corpus_w, "teacher"), "lic_vs_maxdamage": (lic_w, corpus_w, "maxdamage"),
-             "corpus_vs_maxdamage": (corpus_w, corpus_w, "maxdamage")}
+    evals = {"corpus_vs_maxdamage": (corpus_w, corpus_w, "maxdamage")}
     if cfg.perturbed:
         evals["pert_vs_maxdamage"] = (pool.only(PERTURBED), corpus_w, "maxdamage")
 
@@ -469,7 +480,56 @@ def main(argv=None):
         w, tie, l = match(lambda n: files_env(n, w_a, w_b, seed), ours, b, cfg.eval_battles)
         return (w + tie / 2) / max(1, w + tie + l), [w, tie, l]
 
+    # the keep test's targets: each a net and a team distribution over the pool (its corpus part)
+    targets = []
+    if cfg.targets:
+        if not cfg.corpus:
+            raise SystemExit("--targets play --corpus teams")
+        from birch.eval.agents import load_policy
+        names = list(birch.env.SelfPlay(1, teams=cfg.corpus, threads=1).team_names)
+        npz = cfg.target_npz * len(cfg.targets) if len(cfg.target_npz) == 1 else cfg.target_npz or [""] * len(cfg.targets)
+        if len(npz) != len(cfg.targets):
+            raise SystemExit("--target_npz: one per target, one, or none")
+        c0 = int(np.flatnonzero(pool.kind == CORPUS)[0])
+        for path, z in zip(cfg.targets, npz):
+            w = np.zeros(pool.k)
+            w[c0:c0 + len(names)] = target_team_probs(z, len(names), names, cfg.target_gamma)
+            targets.append((load_policy(path, dev, "ema"), w))
+        print(f"keep test: {len(targets)} targets x {cfg.target_battles} battles", flush=True)
+
+    def keep_test(agent, seed):
+        out = {}
+        for i, (tnet, w) in enumerate(targets):
+            W, T, L = match(lambda n: files_env(n, lic_w, w, seed + 1000 * i), agent(),
+                            NetAgent(tnet, cfg.device, cfg.amp), cfg.target_battles)
+            out[f"keep/score_{i}"], out[f"keep/wtl_{i}"] = (W + T / 2) / max(1, W + T + L), [W, T, L]
+        if targets:
+            out["keep/score"] = float(np.mean([out[f"keep/score_{i}"] for i in range(len(targets))]))
+        return out
+
+    def uniform_test(data, traj_cat):
+        from birch.eval.drm_check import head_outputs, head_stats
+        lp, v = head_outputs(d.ema, data, dev, cfg.amp)
+        tlp, tv = head_outputs(teacher, data, dev, cfg.amp)
+        s = head_stats(lp, v, tlp, tv, torch.from_numpy(data.n.astype(np.int64)))
+        cat_dec = torch.from_numpy(np.repeat(traj_cat, data.length))
+        out = {}
+        for i, c in enumerate(CATS):
+            m = cat_dec == i
+            if m.any():
+                keys = ("policy_kl", "agree") if i == LICENSED else ("policy_ent", "value_ent")
+                out.update({f"uniform/{k}_{c}": float(s[k][m].mean()) for k in keys})
+        return out
+
     log = open(os.path.join(cfg.run, "log.jsonl"), "a")
+    keep_base_seed = cfg.seed + 2 * 10**6  # the keep test's seeds, the same every eval and for the baseline
+    if targets:
+        t = time.perf_counter()
+        kb = keep_test(lambda: NetAgent(teacher, cfg.device, cfg.amp), keep_base_seed)
+        print("keep baseline (teacher) " + " ".join(f"{k}={v:.3f}" for k, v in kb.items() if isinstance(v, float))
+              + f" ({time.perf_counter() - t:.0f} s)", flush=True)
+        log.write(json.dumps({"keep_baseline": kb, "at_it": d.it}) + "\n")
+        log.flush()
     if ck is None:  # the baselines: the teacher (no DRM) and uniform random in the EMA's place
         base = {}
         for name in evals:
@@ -516,6 +576,8 @@ def main(argv=None):
                 score, wtl = run_eval(name, NetAgent(d.ema, cfg.device, cfg.amp), cfg.seed + 10**6 + d.it)
                 stats[f"eval/{name}"], stats[f"eval/{name}_wtl"] = score, wtl
                 stats[f"eval/{name}_ci95"] = list(metrics.wilson(score, sum(wtl)))
+            stats.update(keep_test(lambda: NetAgent(d.ema, cfg.device, cfg.amp), keep_base_seed))
+            stats.update(uniform_test(data, traj_cat))
         if d.it % cfg.save_every == 0 or d.it == cfg.iters:
             d.save(os.path.join(cfg.run, f"ckpt{d.it}.pt"), rng)
             d.release(os.path.join(cfg.run, f"release{d.it}.pt"))
@@ -526,7 +588,8 @@ def main(argv=None):
                 "pmax/perturbed", "policy_kl/corpus", "pmax/corpus", "policy_kl/random", "vmax/corpus", "iter_s")
         print(" ".join(f"{k}={stats[k]:.4g}" if isinstance(stats.get(k), float) else f"{k}={stats.get(k)}"
                        for k in show if k in stats)
-              + "".join(f" {k}={v:.3f}" for k, v in stats.items() if k.startswith("eval/") and isinstance(v, float)),
+              + "".join(f" {k}={v:.3f}" for k, v in stats.items()
+                        if k.startswith(("eval/", "keep/", "uniform/")) and isinstance(v, float)),
               flush=True)
 
 
