@@ -5,3 +5,4 @@ runs/
 build/
 *.egg-info/
 .cache/
+tools/bin/
