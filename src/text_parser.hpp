@@ -437,8 +437,9 @@ class TextParser {
         if (f == "lockedmove") {
           from = hoenn::protocol::MoveFrom::LockedMove;
         } else {
+          // "move: X" since Showdown 202b6b3; older logs print a bare "X".
           from = hoenn::protocol::MoveFrom::From;
-          by = move_named(f);
+          by = move_named(f.starts_with("move: ") ? after(f, "move: ") : f);
         }
         i++;
       }
