@@ -172,6 +172,17 @@ def to_id(s):
     return "".join(c for c in s.lower() if c.isalnum())
 
 
+def strip_nicknames(packed):
+    """A packed team with each nickname replaced by its species' name
+    (`--strip-nicknames`). A packed set starts NAME|SPECIES|, SPECIES empty
+    when the name is the species; the species named is SPECIES or else NAME."""
+    sets = []
+    for st in packed.split("]"):
+        name, species, rest = st.split("|", 2)
+        sets.append(f"{birch.species_name(birch.species_id(species or name))}||{rest}")
+    return "]".join(sets)
+
+
 def say(*a):
     print(time.strftime("%H:%M:%S"), *a, flush=True)
 
@@ -592,6 +603,8 @@ class Bot:
             self.search = Search(load_policy(args.ckpt, args.search_device, args.weights), [args.search_pool],
                                  args.search_device, cfg, threads=args.threads)
         self.pool = [line.rstrip("\n").split("\t") for line in open(args.teams) if "\t" in line]
+        if args.strip_nicknames:
+            self.pool = [[name, strip_nicknames(packed)] for name, packed in self.pool]
         self.rng = np.random.default_rng()
         self.battles = {}
         self.team_for = {}  # challenger's ID -> the team name we accepted with
@@ -604,6 +617,8 @@ class Bot:
         self.named = False  # logged in: challenges are accepted only then
         self.schedule = [line.rstrip("\n").split("\t", 2) for line in open(args.schedule)
                          if line.count("\t") >= 2] if args.schedule else []
+        if args.strip_nicknames:
+            self.schedule = [[game, name, strip_nicknames(packed)] for game, name, packed in self.schedule]
         self.sched_i = 0  # the next game's index in the schedule
         if self.schedule and os.path.exists(args.schedule + ".next"):
             self.sched_i = self.game_index(open(args.schedule + ".next").read().strip())
@@ -1146,6 +1161,9 @@ def main():
     ap.add_argument("--ckpt", required=True)
     ap.add_argument("--weights", default="ema", choices=["ema", "net"])
     ap.add_argument("--teams", required=True, help="the team pool: lines of NAME, a tab, a packed team")
+    ap.add_argument("--strip-nicknames", action="store_true",
+                    help="replace every nickname in --teams and --schedule with its species' name "
+                         "(proffered teams never have them)")
     ap.add_argument("--accept-from", default="", help="accept only this user's challenges (none: anyone's)")
     ap.add_argument("--temperature", type=float, default=1.0, help="sampling temperature (0: greedy)")
     ap.add_argument("--min-prob", type=float, default=0.0,
