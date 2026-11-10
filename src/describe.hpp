@@ -18,6 +18,7 @@
 #include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "chance.hpp"
 #include "data.hpp"
@@ -117,32 +118,37 @@ inline const char* volatile_kind(hoenn::Volatiles::Kind k) {
   return "?";
 }
 
-// "atk+2 spe-1", empty when all 0.
-inline std::string boosts(const hoenn::Boosts& b) {
+inline std::string join(const std::vector<std::string>& v) {
   std::string s;
-  const std::pair<const char*, int8_t> all[] = {{"atk", b.atk}, {"def", b.def}, {"spa", b.spa}, {"spd", b.spd},
-                                                {"spe", b.spe}, {"acc", b.acc}, {"eva", b.eva}};
-  for (const auto& [n, v] : all) {
-    if (v != 0) s += fmt("%s%s%+d", s.empty() ? "" : " ", n, int(v));
-  }
+  for (const std::string& x : v) s += (s.empty() ? "" : " ") + x;
   return s;
 }
 
+// {"atk+2", "spe-1"}, empty when all 0.
+inline std::vector<std::string> boost_list(const hoenn::Boosts& b) {
+  std::vector<std::string> out;
+  const std::pair<const char*, int8_t> all[] = {{"atk", b.atk}, {"def", b.def}, {"spa", b.spa}, {"spd", b.spd},
+                                                {"spe", b.spe}, {"acc", b.acc}, {"eva", b.eva}};
+  for (const auto& [n, v] : all) {
+    if (v != 0) out.push_back(fmt("%s%+d", n, int(v)));
+  }
+  return out;
+}
+inline std::string boosts(const hoenn::Boosts& b) { return join(boost_list(b)); }
+
 // The volatiles that aren't zero, "name" or "name=value".
-inline std::string volatiles(const hoenn::Volatiles& v) {
-  std::string s;
+inline std::vector<std::string> volatile_list(const hoenn::Volatiles& v) {
+  std::vector<std::string> s;
   const auto add = [&](const char* n, long x) {
     if (x == 0) return;
-    if (!s.empty()) s += " ";
-    s += x == 1 && n[0] != '#' ? std::string(n) : fmt("%s=%ld", n[0] == '#' ? n + 1 : n, x);
+    s.push_back(x == 1 && n[0] != '#' ? std::string(n) : fmt("%s=%ld", n[0] == '#' ? n + 1 : n, x));
   };
   const auto add_move = [&](const char* n, hoenn::Move m) {
     if (m == hoenn::Move::None) return;
-    if (!s.empty()) s += " ";
-    s += std::string(n) + "=" + move(m);
+    s.push_back(std::string(n) + "=" + move(m));
   };
   if (v.kind != hoenn::Volatiles::Kind::None) {
-    s += fmt("%s(lock %u)", volatile_kind(v.kind), unsigned(v.lock));
+    s.push_back(fmt("%s(lock %u)", volatile_kind(v.kind), unsigned(v.lock)));
   }
   add_move("locked", v.locked_move);
   add_move("choice", v.choice_move);
@@ -187,14 +193,14 @@ inline std::string volatiles(const hoenn::Volatiles& v) {
   add("flash_fire", v.flash_fire);
   return s;
 }
+inline std::string volatiles(const hoenn::Volatiles& v) { return join(volatile_list(v)); }
 
-inline std::string conditions(const hoenn::Side& side) {
+inline std::vector<std::string> condition_list(const hoenn::Side& side) {
   const hoenn::SideConditions& c = side.conditions;
-  std::string s;
+  std::vector<std::string> s;
   const auto add = [&](const char* n, unsigned x) {
     if (x == 0) return;
-    if (!s.empty()) s += " ";
-    s += fmt("%s=%u", n, x);
+    s.push_back(fmt("%s=%u", n, x));
   };
   add("spikes", c.spikes);
   add("reflect", c.reflect);
@@ -204,18 +210,18 @@ inline std::string conditions(const hoenn::Side& side) {
   add("wish", c.wish);
   add("wisher", c.wisher);
   add("future_sight", c.future_sight);
-  if (c.future_sight) s += " (" + move(side.future_sight_move) + fmt(", user #%u)", unsigned(c.future_user));
+  if (c.future_sight) s.back() += " (" + move(side.future_sight_move) + fmt(", user #%u)", unsigned(c.future_user));
   add("knocked_off_mask", side.knocked_off);
-  if (side.recycle_item != hoenn::Item::None) s += (s.empty() ? "" : " ") + std::string("recycle=") + item(side.recycle_item);
+  if (side.recycle_item != hoenn::Item::None) s.push_back("recycle=" + item(side.recycle_item));
   return s;
 }
+inline std::string conditions(const hoenn::Side& side) { return join(condition_list(side)); }
 
-inline std::string durations(const hoenn::Durations::Side& d) {
-  std::string s;
+inline std::vector<std::string> duration_list(const hoenn::Durations::Side& d) {
+  std::vector<std::string> s;
   const auto add = [&](const char* n, unsigned x) {
     if (x == 0) return;
-    if (!s.empty()) s += " ";
-    s += fmt("%s=%u", n, x);
+    s.push_back(fmt("%s=%u", n, x));
   };
   add("confusion", d.confusion);
   add("disable", d.disable);
@@ -224,6 +230,7 @@ inline std::string durations(const hoenn::Durations::Side& d) {
   add("attacking", d.attacking);
   return s;
 }
+inline std::string durations(const hoenn::Durations::Side& d) { return join(duration_list(d)); }
 
 struct BattleOptions {
   // Read as a Bookkeeping in this player's view: "?" for unknowns, the

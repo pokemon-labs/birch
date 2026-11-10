@@ -8,9 +8,12 @@
 //   (ability, item) the stat's keys hold, its bounds by nature effect.
 //   Def and SpD are products (max HP x the stat); the stat they imply
 //   over the species' HP range is shown beside them.
+// - fed_this_update(t): the hits and orders fed in the latest update.
 // - coarse_tracker(t, bk, keys): one player's coarse model: the hits and
 //   orders fed in the latest update, then per foe Pokemon its KnownSet,
 //   evidence counts and coarse_stats.
+//
+// The truth and a model in one view: model/display.hpp.
 
 #pragma once
 
@@ -130,9 +133,10 @@ inline std::string fed_hit(const CoarseTracker::Fed& f, hoenn::Player us) {
   return s;
 }
 
-inline std::string coarse_tracker(const CoarseTracker& t, const Bookkeeping& bk, bool keys = false) {
+// The hits and orders fed in the latest update, one per line; empty if
+// none.
+inline std::string fed_this_update(const CoarseTracker& t) {
   std::string out;
-  const hoenn::Player them = hoenn::foe(t.us);
   if (!t.last.empty() || !t.last_orders.empty()) {
     out += "  fed this update:\n";
     for (const CoarseTracker::Fed& f : t.last) out += fed_hit(f, t.us) + "\n";
@@ -141,6 +145,12 @@ inline std::string coarse_tracker(const CoarseTracker& t, const Bookkeeping& bk,
       out += fmt("  order (%s): %s first\n", KINDS[uint8_t(e.kind)], e.first == t.us ? "we" : "foe");
     }
   }
+  return out;
+}
+
+inline std::string coarse_tracker(const CoarseTracker& t, const Bookkeeping& bk, bool keys = false) {
+  std::string out = fed_this_update(t);
+  const hoenn::Player them = hoenn::foe(t.us);
   for (uint8_t i = 0; i < 6; ++i) {
     const KnownSet& k = bk.sets[uint8_t(them)][i];
     if (!k.species.known()) continue;

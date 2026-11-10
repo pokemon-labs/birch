@@ -1,9 +1,12 @@
 // Eyeballing the coarse model (CoarseTracker over Bookkeeping, the model
 // search's worlds are built from): one random self-play game, and after
-// every update the omniscient log, the true state, and each tracking
-// player's model as describe.hpp and model/describe_model.hpp print it,
-// with the truth beside each foe Pokémon's stat bounds (its true key's
-// bounds, and whether they hold it).
+// every update the omniscient log and, per tracking player, the true state
+// painted by what that player's model holds (model/display.hpp:
+// blue known, plain hidden, red truth outside the bounds, a bar per foe
+// stat), after the hits and orders the tracker was fed. With --raw, the
+// older separate dumps instead: the truth, the Bookkeeping and the coarse
+// model (describe.hpp, model/describe_model.hpp), and each foe's true key
+// against its bounds.
 //
 // Two teams drawn from the corpus by the seed, both sides choosing
 // uniformly at random among their legal choices. As check_stats_coarse,
@@ -13,11 +16,16 @@
 // from the repo root (the team file's default path is relative).
 //
 //   model_view SEED [--teams FILE] [--side 1|2|both] [--keys] [--turns N]
+//              [--raw] [--color|--no-color]
 //
 //   --teams  team file (default teams/selfplay/adv_ou_teams_showdown.txt)
 //   --side   whose model to print (default 1)
-//   --keys   every stat key's bounds, by (ability, item) and nature effect
+//   --keys   also every stat key's bounds, by (ability, item) and nature
+//            effect
 //   --turns  stop after this turn (default: the whole game)
+//   --raw    the older separate dumps instead of the painted view
+//   --color  ANSI colors (default: when stdout is a terminal; for a pager,
+//            --color | less -R)
 
 #include <cstdio>
 #include <cstdlib>
@@ -27,8 +35,11 @@
 #include <string>
 #include <vector>
 
+#include <unistd.h>
+
 #include "bookkeeping.hpp"
 #include "model/describe_model.hpp"
+#include "model/display.hpp"
 #include "hits.hpp"
 #include "model/coarse_tracker.hpp"
 #include "obs.hpp"
@@ -111,13 +122,15 @@ std::string truth(const Tracker& me, const hoenn::Battle& battle, const hoenn::h
 
 int main(int argc, char** argv) {
   if (argc < 2) {
-    std::fprintf(stderr, "usage: %s SEED [--teams FILE] [--side 1|2|both] [--keys] [--turns N]\n", argv[0]);
+    std::fprintf(stderr, "usage: %s SEED [--teams FILE] [--side 1|2|both] [--keys] [--turns N] [--raw] [--color|--no-color]\n",
+                 argv[0]);
     return 2;
   }
   const uint64_t seed = std::strtoull(argv[1], nullptr, 10);
   std::string file = "teams/selfplay/adv_ou_teams_showdown.txt";
   bool sides[2] = {true, false};
-  bool keys = false;
+  bool keys = false, raw = false;
+  describe::Paint paint{isatty(STDOUT_FILENO) != 0};
   unsigned max_turns = ~0u;
   for (int i = 2; i < argc; ++i) {
     const std::string a = argv[i];
@@ -127,6 +140,9 @@ int main(int argc, char** argv) {
       sides[0] = v == "1" || v == "both";
       sides[1] = v == "2" || v == "both";
     } else if (a == "--keys") keys = true;
+    else if (a == "--raw") raw = true;
+    else if (a == "--color") paint.on = true;
+    else if (a == "--no-color") paint.on = false;
     else if (a == "--turns" && i + 1 < argc) max_turns = unsigned(std::strtoul(argv[++i], nullptr, 10));
     else {
       std::fprintf(stderr, "unknown argument %s\n", a.c_str());
@@ -161,6 +177,7 @@ int main(int argc, char** argv) {
   const hoenn::harness::Team* party[2] = {&t1.pokemon, &t2.pokemon};
   std::printf("seed %llu, %zu teams in %s\nP1: %s\nP2: %s\n", (unsigned long long)seed, teams.size(), file.c_str(),
               t1.name.c_str(), t2.name.c_str());
+  if (!raw) std::printf("%s", describe::legend(paint).c_str());
 
   hoenn::harness::Game g(t1.pokemon, t2.pokemon, rng() >> 1);
   const std::array<uint8_t, 2> teamsize{uint8_t(t1.pokemon.size()), uint8_t(t2.pokemon.size())};
@@ -176,9 +193,11 @@ int main(int argc, char** argv) {
   std::vector<uint8_t> copy;
   for (unsigned update = 0;; ++update) {
     const hoenn::Result result = g.step(c1, c2, lines);
-    std::printf("\n================ update %u, turn %u ================\n", update, unsigned(g.battle.turn));
-    for (const std::string& l : lines) std::printf("%s\n", l.c_str());
-    std::printf("\n-- truth\n%s", describe::battle(g.battle, g.o.chance.durations, omniscient).c_str());
+    std::printf("\n%s\n", paint.bold(describe::fmt("================ update %u, turn %u ================", update,
+                                                     unsigned(g.battle.turn)))
+                               .c_str());
+    for (const std::string& l : lines) std::printf("%s\n", paint.dim(l).c_str());
+    if (raw) std::printf("\n-- truth\n%s", describe::battle(g.battle, g.o.chance.durations, omniscient).c_str());
 
     for (Tracker& me : trackers) {
       copy.assign(g.buffer.begin(), g.buffer.begin() + g.writer.pos);
@@ -188,6 +207,19 @@ int main(int argc, char** argv) {
       me.history.push_back(std::move(obs));
       if (!result.over()) me.tracker.request(birch::request_data(g.battle, me.p, result), me.bk);
       if (!sides[uint8_t(me.p)]) continue;
+      if (!raw) {
+        std::printf("\n%s\n%s", paint.bold(describe::fmt("-- P%u's model", unsigned(me.p) + 1)).c_str(),
+                    describe::fed_this_update(me.tracker).c_str());
+        std::printf("%s", describe::display(g.battle, g.o.chance.durations, {*party[0], *party[1]}, me.p,
+                                             me.view.numbers, me.bk, me.tracker, paint)
+                              .c_str());
+        if (keys) {
+          for (const auto& [k, c] : me.tracker.foes) {
+            std::printf("  foe #%u (by appearance) keys:\n%s", unsigned(k), describe::coarse_stats(c, true).c_str());
+          }
+        }
+        continue;
+      }
       describe::BattleOptions o;
       o.view = me.p;
       o.names = me.p == Player::P1 ? std::array<std::string, 2>{"P1 (us)", "P2 (foe)"}
