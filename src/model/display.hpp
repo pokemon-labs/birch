@@ -1,7 +1,8 @@
 // The true battle as one player's model sees it, for reading by eye
 // (tools/experiments/model_view.cpp). Nothing here is parsed back.
 //
-// display(truth, durations, teams, p, numbers, bk, tracker, paint): every
+// display(truth, durations, teams, p, numbers, bk, tracker, paint, rule):
+// every
 // field of the true Battle + Durations, painted by what player p's model
 // holds:
 //
@@ -33,6 +34,11 @@
 // shown as what its product implies over the species' HP range, and HP as
 // what both products imply over each stat's range, met: honest but looser
 // than the products. An empty hull (every key ruled out) is a red MISS.
+//
+// `rule` (stats_coarse.hpp's SpreadRule) narrows the stats shown (the
+// stored bounds are under none()); per Pokémon, when no spread fits it, the
+// next weaker level that fits (CoarseStats::strongest), with a red line
+// saying so.
 //
 // Foe Pokemon are listed by true party position; the view numbers them by
 // first appearance, which `numbers` (protocol::View's) maps.
@@ -275,7 +281,8 @@ inline std::string stats(const CoarseStats& c, const hoenn::Pokemon& tp, const h
 inline std::string display(const hoenn::Battle& truth, const hoenn::Durations& dur,
                             std::array<std::span<const hoenn::helpers::Pokemon>, 2> teams, hoenn::Player p,
                             const std::array<uint8_t, 6>& numbers, const Bookkeeping& bk,
-                            const CoarseTracker& tracker, const Paint& paint) {
+                            const CoarseTracker& tracker, const Paint& paint,
+                            SpreadRule rule = SpreadRule::none()) {
   std::string out = fmt("turn %u", unsigned(truth.turn));
   if (truth.field.weather != hoenn::Weather::None) {
     const bool wk = bk.battle.field.weather == truth.field.weather;
@@ -397,11 +404,16 @@ inline std::string display(const hoenn::Battle& truth, const hoenn::Durations& d
       out += line + "\n";
 
       if (!ours && seen) {
-        // No evidence yet: the species' full ranges.
+        // No evidence yet: the species' full ranges. Under `rule` when one
+        // fits, else the stored (none()) bounds, said.
         const auto it = tracker.foes.find(uint8_t(mi + 1));
-        const CoarseStats fresh = it == tracker.foes.end() ? CoarseStats(pm.species, pm.level, tracker.format)
-                                                           : CoarseStats();
-        out += detail_revealed::stats(it == tracker.foes.end() ? fresh : it->second, pm, set, paint);
+        const CoarseStats stored =
+            it == tracker.foes.end() ? CoarseStats(pm.species, pm.level, tracker.format) : it->second;
+        const auto [assumed, used] = stored.strongest(rule);
+        if (!(used == rule)) {
+          out += "      " + paint.red(fmt("no spread fits %s: under %s", rule.name(), used.name())) + "\n";
+        }
+        out += detail_revealed::stats(assumed, pm, set, paint);
       }
     }
   }

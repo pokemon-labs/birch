@@ -27,6 +27,14 @@
 //     none. Not for Spe: FineStats has no Speed rule.
 // And the time per update: Bookkeeping alone, and the tracker with it.
 //
+// The spread assumptions (SpreadRule::spent, max_ivs), at the end of each
+// game per foe Pokémon with evidence: whether its true spread fits the rule
+// (every EV spent; and every IV 30 or 31), and what CoarseStats::under
+// gives: the truth kept, ruled out unseen (some other world fits), or no
+// world fitting (detected). A spread that fits but is ruled out, or finds
+// no world, is a failure. Beside it, the true key's width per stat (as
+// `true` above) under none() and under the rule, over the spreads that fit.
+//
 //   g++ -std=c++20 -O2 -I ~/hoenn/src -I src -I tests/cpp tests/cpp/check_stats_coarse.cpp
 //   ./a.out [games [seed [teams dir]]]
 
@@ -37,6 +45,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <optional>
 #include <random>
 #include <set>
 #include <sstream>
@@ -47,6 +56,7 @@
 #include "format.hpp"
 #include "hits.hpp"
 #include "model/coarse_tracker.hpp"
+#include "model/describe_model.hpp"
 #include "model/stats_coarse.hpp"
 #include "model/stats_fine.hpp"
 #include "obs.hpp"
@@ -78,8 +88,17 @@ struct Final {
   double fine;
 };
 
+// Per spread rule: outcomes by whether the truth fits, and the true key's
+// width per stat under none() and the rule.
+struct RuleCounts {
+  uint64_t fits = 0, broke_kept = 0, broke_unseen = 0, broke_detected = 0;
+  std::array<double, N_STATS> none{}, ruled{};
+  std::array<uint64_t, N_STATS> widths{};
+};
+
 struct Counts {
   uint64_t games = 0, updates = 0, failures = 0, fed = 0, unmatched = 0, fine_misses = 0;
+  RuleCounts rules[2];
   std::map<std::string, uint64_t> failure_kinds;
   std::vector<Final> finals[N_STATS];
   std::array<uint64_t, 4> orders{};
@@ -229,6 +248,52 @@ void feed_fine(Player_& me, const hoenn::harness::Game& g, Counts& n) {
   }
 }
 
+// The true key's bounds under stat i, as a share of its start.
+double true_width(const CoarseStats& c, const CoarseStats& fresh, const StatKey& key) {
+  if (is_product(key.stat)) return share(c.products.at(key), fresh.products.at(key));
+  return share(c.values.at(key), fresh.values.at(key));
+}
+bool holds_truth(const CoarseStats& c, const StatKey& key, const hoenn::Pokemon& tp) {
+  const uint16_t v = true_stat(tp, key.stat);
+  if (is_product(key.stat)) return c.products.at(key).contains(uint32_t(tp.stats.hp) * v);
+  return c.values.at(key).contains(v);
+}
+
+// One foe Pokémon under each spread rule (the header's last part).
+void rules(const Player_& me, const hoenn::Battle& start, const hoenn::helpers::Pokemon& set, uint8_t pos,
+           const CoarseStats& c, const CoarseStats& fresh, const std::array<uint32_t, 5>& fed, Counts& n) {
+  const hoenn::Pokemon& tp = start.side(hoenn::foe(me.p)).pokemon[pos - 1];
+  const hoenn::Stats& ev = set.evs;
+  const hoenn::Stats& iv = set.ivs;
+  const unsigned points = ev.hp / 4 + ev.atk / 4 + ev.def / 4 + ev.spa / 4 + ev.spd / 4 + ev.spe / 4;
+  const unsigned iv_min = std::min({iv.hp, iv.atk, iv.def, iv.spa, iv.spd, iv.spe});
+  const birch::SpreadRule rs[2] = {birch::SpreadRule::spent(), birch::SpreadRule::max_ivs()};
+  for (size_t r = 0; r < 2; ++r) {
+    RuleCounts& rc = n.rules[r];
+    const bool fits = points >= rs[r].need && iv_min >= rs[r].iv_floor;
+    const std::optional<CoarseStats> u = c.under(rs[r]);
+    bool kept = u.has_value();
+    for (size_t i = 0; i < N_STATS && u; ++i) kept &= holds_truth(*u, birch::key(STATS[i], world(set), set.species), tp);
+    if (fits) {
+      rc.fits++;
+      if (!kept) {
+        fail(n, "spread rule lost a fitting truth",
+             birch::describe::fmt("rule %zu, %s", r, birch::describe::species(set.species).c_str()));
+        continue;
+      }
+      for (size_t i = 0; i < N_STATS; ++i) {
+        if (fed[i] == 0) continue;
+        const StatKey key = birch::key(STATS[i], world(set), set.species);
+        rc.none[i] += true_width(c, fresh, key);
+        rc.ruled[i] += true_width(*u, fresh, key);
+        rc.widths[i]++;
+      }
+    } else if (!u) rc.broke_detected++;
+    else if (kept) rc.broke_kept++;
+    else rc.broke_unseen++;
+  }
+}
+
 void finish(const Player_& me, const hoenn::Battle& start, const hoenn::harness::Team& foe_team, Counts& n) {
   for (const auto& [k, c] : me.tracker.foes) {
     const uint8_t pos = party_position(me.view, k);
@@ -286,6 +351,7 @@ void finish(const Player_& me, const hoenn::Battle& start, const hoenn::harness:
       x.out = keys ? double(out) / keys : 0;
       n.finals[i].push_back(x);
     }
+    rules(me, start, set, pos, c, fresh, fed, n);
   }
 }
 
@@ -435,6 +501,20 @@ int main(int argc, char** argv) {
       std::printf("  %-9s %6.0f %8.1f %8.1f %8.1f %8.0f %8.1f %8.1f\n", label, b[3], 100 * b[0] / b[3],
                   100 * b[1] / b[3], 100 * b[2] / b[3], b[4], 100 * b[5] / m, 100 * b[6] / m);
     }
+  }
+  const char* rule_names[2] = {"spent (every EV spent)", "max_ivs (every EV spent, every IV 30 or 31)"};
+  for (size_t r = 0; r < 2; ++r) {
+    const RuleCounts& rc = n.rules[r];
+    std::printf("\nUnder %s, per foe Pokémon with evidence: %llu fit it; of those that break it, the truth kept "
+                "%llu, ruled out unseen %llu, no world fitting %llu\n",
+                rule_names[r], (unsigned long long)rc.fits, (unsigned long long)rc.broke_kept,
+                (unsigned long long)rc.broke_unseen, (unsigned long long)rc.broke_detected);
+    std::printf("  true key's width (%%), over those that fit, under none() -> the rule:");
+    for (size_t i = 0; i < N_STATS; ++i) {
+      if (rc.widths[i] == 0) continue;
+      std::printf("  %s %.1f -> %.1f", STAT_NAMES[i], 100 * rc.none[i] / rc.widths[i], 100 * rc.ruled[i] / rc.widths[i]);
+    }
+    std::printf("\n");
   }
   return n.failures != 0;
 }

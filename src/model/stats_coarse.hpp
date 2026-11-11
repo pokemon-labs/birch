@@ -22,15 +22,41 @@
 // speed_order: the foe's Speed was at least (or at most) a value, from the
 // orders the log shows (log_order.hpp); Speed is monotone in the stat, so
 // by bisection again. Closed: a tie is either order.
+//
+// budget(rule): the shared EV budget across the stats, per world: each
+// distinct tuple of keys a nature, ability and item give (the format's,
+// under Assumptions::None). A rule (SpreadRule) bounds each IV below by
+// `iv_floor` and the points spent in all below by `need` (and above by 127,
+// stats_fine.hpp's BUDGET), so a stat at t costs from max(0, t - 31) to
+// min(63, t - iv_floor) points, and t is at least iv_floor. Per world, a
+// stat's t is capped by what the others' least costs leave of 127 and
+// raised to what their greatest costs leave short of `need`. HP is shared
+// by both products, so HP, Def and SpD are costed together per HP row, and
+// the products are the hull over the rows that fit. Each key takes the hull
+// over its live worlds (empty if none), met with its bounds; repeated to a
+// fixpoint (a product's floor can rise, raising the least costs).
+//
+// SpreadRule::none() (iv_floor 0, need 0) is format rules only: sound, and
+// what CoarseTracker applies after each update's evidence. spent() (every
+// EV spent) and max_ivs() (every EV spent, every IV 30 or 31, which a
+// Hidden Power of power 70 allows) are assumptions: the stored bounds stay
+// under none(), and under(rule) gives a copy narrowed by one, or nothing
+// when no world fits it (the truth broke it). strongest(rule) steps down
+// a level per Pokémon (max_ivs -> spent -> none) until one fits. A truth
+// that breaks a rule but leaves some other world fitting is not detected
+// (docs/spread_assumptions.md).
 
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <set>
 #include <utility>
+#include <vector>
 
 #include "formats.hpp"
 #include "model/damage_args.hpp"
@@ -73,6 +99,20 @@ constexpr bool foe_power_known(hoenn::Move move) {
   }
 }
 
+// What a spread is assumed to be: each IV at least `iv_floor`, at least
+// `need` EV points (EV / 4) spent in all.
+struct SpreadRule {
+  uint8_t iv_floor = 0;
+  uint8_t need = 0;
+  static constexpr SpreadRule none() { return {0, 0}; }
+  static constexpr SpreadRule spent() { return {0, BUDGET}; }
+  static constexpr SpreadRule max_ivs() { return {30, BUDGET}; }
+  friend constexpr bool operator==(SpreadRule, SpreadRule) = default;
+  // One level weaker: max_ivs -> spent -> none; none stays.
+  constexpr SpreadRule weaker() const { return iv_floor ? spent() : none(); }
+  constexpr const char* name() const { return iv_floor ? "max_ivs" : need ? "spent" : "none"; }
+};
+
 struct CoarseStats {
   hoenn::Species species = hoenn::Species::None;
   uint8_t level = 100;
@@ -80,6 +120,8 @@ struct CoarseStats {
   std::map<StatKey, Bounds<uint16_t>> values;
   // Def and SpD keys: max HP × the stat.
   std::map<StatKey, Bounds<uint32_t>> products;
+  // Every world's keys: Atk, Def, SpA, SpD, Spe (HP has only Neutral).
+  std::vector<std::array<StatKey, 5>> worlds;
 
   CoarseStats() = default;
   // Every key the format allows, each from no investment to full (t 0 to
@@ -94,6 +136,60 @@ struct CoarseStats {
         products.emplace(k, Bounds<uint32_t>{uint32_t(hp.lo) * v.lo, uint32_t(hp.hi) * v.hi});
       else
         values.emplace(k, v);
+    }
+    const ItemObs items(sp, format, Assumptions::None);
+    const AbilityObs abilities(sp, format, Assumptions::None);
+    // The (ability, item) pairs as the stats fold them, then each nature.
+    std::set<std::array<std::pair<hoenn::Ability, hoenn::Item>, 5>> folded;
+    static constexpr StatId FIVE[5] = {StatId::Atk, StatId::Def, StatId::SpA, StatId::SpD, StatId::Spe};
+    for (uint8_t a = 0; a < hoenn::ABILITIES; ++a) {
+      if (!abilities[hoenn::Ability(a)]) continue;
+      for (uint16_t i = 0; i < hoenn::ITEMS; ++i) {
+        if (!items[hoenn::Item(i)]) continue;
+        std::array<std::pair<hoenn::Ability, hoenn::Item>, 5> f;
+        for (size_t j = 0; j < 5; ++j) {
+          f[j] = {ability_class(FIVE[j], hoenn::Ability(a)), item_class(FIVE[j], hoenn::Item(i), sp)};
+        }
+        folded.insert(f);
+      }
+    }
+    std::set<std::array<StatKey, 5>> ws;
+    for (uint8_t n = 0; n < hoenn::NATURES; ++n) {
+      for (const auto& f : folded) {
+        std::array<StatKey, 5> w;
+        for (size_t j = 0; j < 5; ++j) w[j] = {FIVE[j], effect(hoenn::Nature(n), FIVE[j]), f[j].first, f[j].second};
+        ws.insert(w);
+      }
+    }
+    worlds.assign(ws.begin(), ws.end());
+    index_worlds();
+  }
+
+  // The budget under `rule` (the header's "budget"), to a fixpoint; false
+  // when no world fits it (every bound is then empty).
+  bool budget(SpreadRule rule = SpreadRule::none()) {
+    bool live = true;
+    while (budget_pass(rule, live)) {
+    }
+    return live;
+  }
+
+  // A copy narrowed by `rule`, or nothing when no world fits it.
+  std::optional<CoarseStats> under(SpreadRule rule) const {
+    CoarseStats c = *this;
+    if (!c.budget(rule)) return std::nullopt;
+    return c;
+  }
+
+  // A copy under the strongest level from `rule` down (max_ivs, spent,
+  // none) that some world fits, and that level. Per Pokémon: one whose
+  // spread breaks a level steps down alone. Bounds only narrow, so a level
+  // that fails once fails for the rest of the game.
+  std::pair<CoarseStats, SpreadRule> strongest(SpreadRule rule) const {
+    for (;;) {
+      if (std::optional<CoarseStats> c = under(rule)) return {std::move(*c), rule};
+      if (rule == SpreadRule::none()) return {*this, rule}; // never: none() always fits
+      rule = rule.weaker();
     }
   }
 
@@ -235,6 +331,188 @@ struct CoarseStats {
   }
 
 private:
+  // t from 0 to T_MAX.
+  static constexpr size_t TS = T_MAX + 1;
+  // A t interval, empty when lo > hi.
+  struct TRange {
+    int lo = 1, hi = 0;
+    bool empty() const { return lo > hi; }
+  };
+  // The stat's values over t (non-decreasing), by StatId and Effect.
+  using Table = std::array<uint16_t, TS>;
+  std::array<std::array<Table, 3>, 6> tables{};
+  // worlds by index: values' keys for Atk, SpA, Spe (each map's order),
+  // then the index in `pairs` of its Def and SpD keys (products' order).
+  std::vector<std::array<uint16_t, 4>> world_ix;
+  std::vector<std::array<uint16_t, 2>> pairs;
+
+  const Table& table(StatId s, Effect e) const { return tables[size_t(s)][size_t(e)]; }
+  // The t whose value lies in [lo, hi].
+  static TRange t_range(const Table& v, uint32_t lo, uint32_t hi) {
+    if (lo > hi) return {};
+    const int a = int(std::lower_bound(v.begin(), v.end(), lo) - v.begin());
+    const int b = int(std::upper_bound(v.begin(), v.end(), hi) - v.begin()) - 1;
+    return {a, b};
+  }
+
+  void index_worlds() {
+    for (const StatId s : STAT_IDS) {
+      for (const Effect e : {Effect::Minus, Effect::Neutral, Effect::Plus}) {
+        for (size_t t = 0; t < TS; ++t) tables[size_t(s)][size_t(e)][t] = stat_value(species, s, e, uint8_t(t), level);
+      }
+    }
+    std::map<StatKey, uint16_t> vi, pi_of;
+    for (const auto& [k, b] : values) vi.emplace(k, uint16_t(vi.size()));
+    for (const auto& [k, b] : products) pi_of.emplace(k, uint16_t(pi_of.size()));
+    const auto at_v = [&](const StatKey& k) { return vi.at(k); };
+    const auto at_p = [&](const StatKey& k) { return pi_of.at(k); };
+    world_ix.clear();
+    pairs.clear();
+    for (const std::array<StatKey, 5>& w : worlds) {
+      const std::array<uint16_t, 2> pair{at_p(w[1]), at_p(w[3])};
+      const auto it = std::find(pairs.begin(), pairs.end(), pair);
+      const uint16_t pi = uint16_t(it - pairs.begin());
+      if (it == pairs.end()) pairs.push_back(pair);
+      world_ix.push_back({at_v(w[0]), at_v(w[2]), at_v(w[4]), pi});
+    }
+  }
+
+  // One pass; whether any bounds changed. `live`: whether any world fits.
+  bool budget_pass(SpreadRule rule, bool& live) {
+    const int floor = rule.iv_floor, need = rule.need;
+    // A t's least and greatest cost; t below the floor can't be.
+    const auto cmin = [](int t) { return int(cost(uint8_t(t))); };
+    const auto cmax = [&](int t) { return std::min(int(MAX_COST), t - floor); };
+    const auto raise = [&](TRange r) { return TRange{std::max(r.lo, floor), r.hi}; };
+    const Table& hp = table(StatId::HP, Effect::Neutral);
+    // Per value key its t range; per product key and HP row, the stat's.
+    std::vector<std::map<StatKey, Bounds<uint16_t>>::iterator> vs;
+    std::vector<std::map<StatKey, Bounds<uint32_t>>::iterator> ps;
+    std::vector<TRange> free_t;
+    std::vector<std::array<TRange, TS>> rows;
+    for (auto it = values.begin(); it != values.end(); ++it) {
+      vs.push_back(it);
+      const Bounds<uint16_t> b = it->second;
+      free_t.push_back(b.empty() ? TRange{} : raise(t_range(table(it->first.stat, it->first.effect), b.lo, b.hi)));
+    }
+    for (auto it = products.begin(); it != products.end(); ++it) {
+      ps.push_back(it);
+      std::array<TRange, TS>& r = rows.emplace_back();
+      const Bounds<uint32_t> b = it->second;
+      if (b.empty()) continue;
+      // As HP rises both ends fall, so two pointers walk down once.
+      const Table& v = table(it->first.stat, it->first.effect);
+      int a = int(TS), z = int(TS) - 1;
+      for (size_t h = 0; h < TS; ++h) {
+        const uint32_t lo = (b.lo + hp[h] - 1) / hp[h], hi = b.hi / hp[h];
+        while (a > 0 && v[a - 1] >= lo) --a;
+        while (z >= 0 && v[z] > hi) --z;
+        r[h] = int(h) < floor ? TRange{} : raise(TRange{a, z});
+      }
+    }
+
+    // HP, Def and SpD's least and greatest cost, per (Def key, SpD key)
+    // pair, each over the HP rows.
+    std::vector<int> coupled_min(pairs.size(), BUDGET + 1), coupled_max(pairs.size(), -1);
+    for (size_t pi = 0; pi < pairs.size(); ++pi) {
+      const std::array<TRange, TS>& dr = rows[pairs[pi][0]];
+      const std::array<TRange, TS>& sr = rows[pairs[pi][1]];
+      for (int h = floor; h < int(TS); ++h) {
+        if (dr[h].empty() || sr[h].empty()) continue;
+        coupled_min[pi] = std::min(coupled_min[pi], cmin(h) + cmin(dr[h].lo) + cmin(sr[h].lo));
+        coupled_max[pi] = std::max(coupled_max[pi], cmax(h) + cmax(dr[h].hi) + cmax(sr[h].hi));
+      }
+    }
+
+    // Per key, the hull over its live worlds: t for the values; per pair,
+    // the least and greatest free costs of its live worlds (which allow the
+    // most).
+    std::vector<TRange> value_t(vs.size());
+    std::vector<int> pair_min(pairs.size(), BUDGET + 1), pair_max(pairs.size(), -1);
+    live = false;
+    for (const std::array<uint16_t, 4>& w : world_ix) {
+      const TRange* f[3] = {&free_t[w[0]], &free_t[w[1]], &free_t[w[2]]};
+      if (f[0]->empty() || f[1]->empty() || f[2]->empty()) continue;
+      const int free_min = cmin(f[0]->lo) + cmin(f[1]->lo) + cmin(f[2]->lo);
+      const int free_max = cmax(f[0]->hi) + cmax(f[1]->hi) + cmax(f[2]->hi);
+      if (coupled_max[w[3]] < 0 || free_min + coupled_min[w[3]] > BUDGET || free_max + coupled_max[w[3]] < need)
+        continue;
+      // A free stat's t: at most what the rest's least leave of 127, at
+      // least what their greatest leave short of `need`.
+      TRange r[3];
+      for (size_t i = 0; i < 3; ++i) {
+        const int over = BUDGET - coupled_min[w[3]] - (free_min - cmin(f[i]->lo));
+        const int under = need - coupled_max[w[3]] - (free_max - cmax(f[i]->hi));
+        r[i] = {std::max(f[i]->lo, floor + under), std::min(f[i]->hi, T_FREE + over)};
+      }
+      if (r[0].empty() || r[1].empty() || r[2].empty()) continue;
+      live = true;
+      pair_min[w[3]] = std::min(pair_min[w[3]], free_min);
+      pair_max[w[3]] = std::max(pair_max[w[3]], free_max);
+      for (size_t i = 0; i < 3; ++i) {
+        TRange& acc = value_t[w[i]];
+        acc = acc.empty() ? r[i] : TRange{std::min(acc.lo, r[i].lo), std::max(acc.hi, r[i].hi)};
+      }
+    }
+
+    // The products over the HP rows that fit, per pair with a live world.
+    std::vector<Bounds<uint32_t>> product_b(ps.size());
+    const auto widen = [](Bounds<uint32_t>& a, uint32_t lo, uint32_t hi) {
+      a = a.empty() ? Bounds<uint32_t>{lo, hi} : Bounds<uint32_t>{std::min(a.lo, lo), std::max(a.hi, hi)};
+    };
+    for (size_t pi = 0; pi < pairs.size(); ++pi) {
+      if (pair_max[pi] < 0) continue;
+      const auto [d, sd] = pairs[pi];
+      const std::array<TRange, TS>& dr = rows[d];
+      const std::array<TRange, TS>& sr = rows[sd];
+      const Table& dv = table(ps[d]->first.stat, ps[d]->first.effect);
+      const Table& sv = table(ps[sd]->first.stat, ps[sd]->first.effect);
+      for (int h = floor; h < int(TS); ++h) {
+        if (dr[h].empty() || sr[h].empty()) continue;
+        // What's left for Def and SpD together, at most and at least.
+        const int over = BUDGET - pair_min[pi] - cmin(h);
+        const int under = need - pair_max[pi] - cmax(h);
+        if (cmin(dr[h].lo) + cmin(sr[h].lo) > over || cmax(dr[h].hi) + cmax(sr[h].hi) < under) continue;
+        const TRange dt{std::max(dr[h].lo, floor + under - cmax(sr[h].hi)),
+                        std::min(dr[h].hi, T_FREE + over - cmin(sr[h].lo))};
+        const TRange st{std::max(sr[h].lo, floor + under - cmax(dr[h].hi)),
+                        std::min(sr[h].hi, T_FREE + over - cmin(dr[h].lo))};
+        if (dt.empty() || st.empty()) continue;
+        widen(product_b[d], hp[h] * dv[dt.lo], hp[h] * dv[dt.hi]);
+        widen(product_b[sd], hp[h] * sv[st.lo], hp[h] * sv[st.hi]);
+      }
+    }
+
+    // Write back: met with the bounds, empty for a key in no live world.
+    bool changed = false;
+    for (size_t i = 0; i < vs.size(); ++i) {
+      Bounds<uint16_t>& b = vs[i]->second;
+      if (b.empty()) continue;
+      Bounds<uint16_t> n{};
+      if (!value_t[i].empty()) {
+        const Table& v = table(vs[i]->first.stat, vs[i]->first.effect);
+        n = b;
+        n &= Bounds<uint16_t>{v[value_t[i].lo], v[value_t[i].hi]};
+        if (n.empty()) n = {};
+      }
+      changed |= !(n == b);
+      b = n;
+    }
+    for (size_t i = 0; i < ps.size(); ++i) {
+      Bounds<uint32_t>& b = ps[i]->second;
+      if (b.empty()) continue;
+      Bounds<uint32_t> n{};
+      if (!product_b[i].empty()) {
+        n = b;
+        n &= product_b[i];
+        if (n.empty()) n = {};
+      }
+      changed |= !(n == b);
+      b = n;
+    }
+    return changed;
+  }
+
   static constexpr bool suppresses(hoenn::Ability a) {
     return a == hoenn::Ability::CloudNine || a == hoenn::Ability::AirLock;
   }

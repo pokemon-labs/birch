@@ -19,6 +19,8 @@
 // Speeds. Our Speed gets both ways of a foe's unknown ability (Cloud Nine
 // or Air Lock may cancel our Swift Swim or Chlorophyll). Quick Claw is
 // ignored (the user's, 2026-10-30).
+// Then, per foe Pokémon given evidence in the update, CoarseStats::budget:
+// the shared EV budget across its stats (the user's, 2026-11-10).
 //
 // After each request, tracker.request(r, bk) keeps our side's stats, base
 // ability and item by party position (bk numbers our side by party
@@ -44,6 +46,7 @@
 #include <array>
 #include <cstdint>
 #include <map>
+#include <set>
 #include <optional>
 #include <span>
 #include <vector>
@@ -221,6 +224,8 @@ struct CoarseTracker {
   };
   std::vector<Fed> last;
   HitFinder finder;
+  // The foe Pokémon given evidence in this update.
+  std::set<uint8_t> touched;
 
   CoarseTracker() = default;
   CoarseTracker(hoenn::Player p, Format f) : us(p), format(f) {}
@@ -237,6 +242,7 @@ struct CoarseTracker {
   }
 
   CoarseStats& stats(const hoenn::Battle& battle, uint8_t position) {
+    touched.insert(position);
     const auto it = foes.find(position);
     if (it != foes.end()) return it->second;
     const hoenn::Pokemon& p = battle.side(hoenn::foe(us)).pokemon[position - 1];
@@ -265,6 +271,10 @@ struct CoarseTracker {
     });
     last_orders = orders;
     for (size_t j = 0; j < orders.size(); ++j) feed(orders[j], at[j]);
+    // The budget across each foe Pokémon's stats, once its evidence is in
+    // (the others' bounds are unchanged, so already at its fixpoint).
+    for (const uint8_t pos : touched) foes.at(pos).budget();
+    touched.clear();
   }
 
 private:

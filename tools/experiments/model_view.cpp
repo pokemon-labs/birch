@@ -16,13 +16,17 @@
 // from the repo root (the team file's default path is relative).
 //
 //   model_view SEED [--teams FILE] [--side 1|2|both] [--keys] [--turns N]
-//              [--raw] [--color|--no-color]
+//              [--assume none|spent|max] [--raw] [--color|--no-color]
 //
 //   --teams  team file (default teams/selfplay/adv_ou_teams_showdown.txt)
 //   --side   whose model to print (default 1)
 //   --keys   also every stat key's bounds, by (ability, item) and nature
 //            effect
 //   --turns  stop after this turn (default: the whole game)
+//   --assume the stat bars under a spread assumption (stats_coarse.hpp's
+//            SpreadRule): none (default), spent (every EV spent), max
+//            (every EV spent, every IV 30 or 31); per Pokémon, a weaker
+//            level when no spread fits it
 //   --raw    the older separate dumps instead of the painted view
 //   --color  ANSI colors (default: when stdout is a terminal; for a pager,
 //            --color | less -R)
@@ -122,7 +126,7 @@ std::string truth(const Tracker& me, const hoenn::Battle& battle, const hoenn::h
 
 int main(int argc, char** argv) {
   if (argc < 2) {
-    std::fprintf(stderr, "usage: %s SEED [--teams FILE] [--side 1|2|both] [--keys] [--turns N] [--raw] [--color|--no-color]\n",
+    std::fprintf(stderr, "usage: %s SEED [--teams FILE] [--side 1|2|both] [--keys] [--turns N] [--assume none|spent|max] [--raw] [--color|--no-color]\n",
                  argv[0]);
     return 2;
   }
@@ -130,6 +134,7 @@ int main(int argc, char** argv) {
   std::string file = "teams/selfplay/adv_ou_teams_showdown.txt";
   bool sides[2] = {true, false};
   bool keys = false, raw = false;
+  birch::SpreadRule rule = birch::SpreadRule::none();
   describe::Paint paint{isatty(STDOUT_FILENO) != 0};
   unsigned max_turns = ~0u;
   for (int i = 2; i < argc; ++i) {
@@ -141,6 +146,16 @@ int main(int argc, char** argv) {
       sides[1] = v == "2" || v == "both";
     } else if (a == "--keys") keys = true;
     else if (a == "--raw") raw = true;
+    else if (a == "--assume" && i + 1 < argc) {
+      const std::string v = argv[++i];
+      if (v == "none") rule = birch::SpreadRule::none();
+      else if (v == "spent") rule = birch::SpreadRule::spent();
+      else if (v == "max") rule = birch::SpreadRule::max_ivs();
+      else {
+        std::fprintf(stderr, "--assume none|spent|max\n");
+        return 2;
+      }
+    }
     else if (a == "--color") paint.on = true;
     else if (a == "--no-color") paint.on = false;
     else if (a == "--turns" && i + 1 < argc) max_turns = unsigned(std::strtoul(argv[++i], nullptr, 10));
@@ -211,7 +226,7 @@ int main(int argc, char** argv) {
         std::printf("\n%s\n%s", paint.bold(describe::fmt("-- P%u's model", unsigned(me.p) + 1)).c_str(),
                     describe::fed_this_update(me.tracker).c_str());
         std::printf("%s", describe::display(g.battle, g.o.chance.durations, {*party[0], *party[1]}, me.p,
-                                             me.view.numbers, me.bk, me.tracker, paint)
+                                             me.view.numbers, me.bk, me.tracker, paint, rule)
                               .c_str());
         if (keys) {
           for (const auto& [k, c] : me.tracker.foes) {
