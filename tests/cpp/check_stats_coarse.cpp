@@ -3,7 +3,7 @@
 // and their requests: after every update, each foe Pokémon's true stats must
 // lie in its bounds under its true key (the starting nature effect, ability
 // and item): Atk, SpA and Spe values, max HP × Def and max HP × SpD
-// products. A true key not held is a failure too.
+// products, and max HP. A true key not held is a failure too.
 //
 // Random self-play on teams/ou/ (Format::OU), random choices. Both players
 // track, each through its own Bookkeeping, view (hoenn's view.hpp) and the
@@ -25,6 +25,9 @@
 //     nothing, so it has no battle to feed FineStats. FineStats' as_defender
 //     is called without its HP chain (forget_hp() first), as CoarseStats has
 //     none. Not for Spe: FineStats has no Speed rule.
+// Max HP, per foe Pokémon with an HP change fed (log_hp.hpp: Substitute,
+// fixed damage, Endeavor), at the end: its bounds' width as a share of the
+// species' range, and how many are pinned to one value.
 // And the time per update: Bookkeeping alone, and the tracker with it.
 //
 // The spread assumptions (SpreadRule::spent, max_ivs), at the end of each
@@ -37,6 +40,10 @@
 //
 //   g++ -std=c++20 -O2 -I ~/hoenn/src -I src -I tests/cpp tests/cpp/check_stats_coarse.cpp
 //   ./a.out [games [seed [teams dir]]]
+//
+// FORCE_HP=1 tests max HP's evidence: every Pokémon gets Substitute and one
+// of Seismic Toss, Night Shade, Dragon Rage, SonicBoom and Endeavor (drawn
+// per Pokémon), each in place of a move unless it has it already.
 
 #include <algorithm>
 #include <chrono>
@@ -102,6 +109,9 @@ struct Counts {
   std::map<std::string, uint64_t> failure_kinds;
   std::vector<Final> finals[N_STATS];
   std::array<uint64_t, 4> orders{};
+  std::array<uint64_t, 3> hp_kinds{};
+  uint64_t hp_mons = 0, hp_pinned = 0;
+  double hp_width = 0;
   double bk_seconds = 0, tracker_seconds = 0;
 };
 
@@ -182,6 +192,12 @@ void check_sound(const Player_& me, const hoenn::Battle& start, const hoenn::har
     }
     const hoenn::Pokemon& tp = truth.pokemon[pos - 1];
     const hoenn::helpers::Pokemon& set = foe_team[pos - 1];
+    if (!c.max_hp.contains(tp.stats.hp)) {
+      fail(n, "max HP out of bounds",
+           birch::describe::fmt("game %llu turn %u, P%u's view of %s: %u not in %s", (unsigned long long)game, turn,
+                                unsigned(me.p) + 1, hoenn::display::SPECIES_NAMES[size_t(set.species)].data(),
+                                unsigned(tp.stats.hp), birch::describe::bounds(c.max_hp).c_str()));
+    }
     for (size_t i = 0; i < N_STATS; ++i) {
       const StatId s = STATS[i];
       const StatKey key = birch::key(s, world(set), set.species);
@@ -272,7 +288,7 @@ void rules(const Player_& me, const hoenn::Battle& start, const hoenn::helpers::
     RuleCounts& rc = n.rules[r];
     const bool fits = points >= rs[r].need && iv_min >= rs[r].iv_floor;
     const std::optional<CoarseStats> u = c.under(rs[r]);
-    bool kept = u.has_value();
+    bool kept = u.has_value() && u->max_hp.contains(tp.stats.hp);
     for (size_t i = 0; i < N_STATS && u; ++i) kept &= holds_truth(*u, birch::key(STATS[i], world(set), set.species), tp);
     if (fits) {
       rc.fits++;
@@ -300,7 +316,14 @@ void finish(const Player_& me, const hoenn::Battle& start, const hoenn::harness:
     if (pos == 0) continue;
     const hoenn::helpers::Pokemon& set = foe_team[pos - 1];
     const CoarseStats fresh(set.species, start.side(hoenn::foe(me.p)).pokemon[pos - 1].level, birch::Format::OU);
-    const auto fed = me.tracker.fed.at(k);
+    if (const auto h = me.tracker.hp_fed.find(k); h != me.tracker.hp_fed.end() && h->second != 0) {
+      n.hp_mons++;
+      n.hp_width += share(c.max_hp, fresh.max_hp);
+      n.hp_pinned += !c.max_hp.empty() && c.max_hp.lo == c.max_hp.hi;
+    }
+    const auto fit = me.tracker.fed.find(k);
+    if (fit == me.tracker.fed.end()) continue; // HP evidence only
+    const auto fed = fit->second;
     const auto fine = me.unmatched.contains(k) ? me.fine.end() : me.fine.find(pos);
     for (size_t i = 0; i < N_STATS; ++i) {
       const StatId s = STATS[i];
@@ -414,6 +437,7 @@ void play(const hoenn::harness::Team& t1, const hoenn::harness::Team& t2, uint64
   for (const Player_& me : players) {
     finish(me, start, *teams[1 - uint8_t(me.p)], n);
     for (size_t k = 0; k < 4; ++k) n.orders[k] += me.tracker.orders_fed[k];
+    for (size_t k = 0; k < 3; ++k) n.hp_kinds[k] += me.tracker.hp_kinds_fed[k];
   }
   n.games++;
 }
@@ -431,6 +455,22 @@ int main(int argc, char** argv) {
   }
   std::sort(files.begin(), files.end());
   std::vector<hoenn::harness::Team> teams;
+  const bool force_hp = getenv("FORCE_HP") && std::string(getenv("FORCE_HP")) != "0";
+  std::mt19937_64 force_rng(0);
+  const auto force = [&](hoenn::helpers::Pokemon& p) {
+    using hoenn::Move;
+    static constexpr Move FIXED[5] = {Move::SeismicToss, Move::NightShade, Move::DragonRage, Move::SonicBoom,
+                                      Move::Endeavor};
+    const auto at = [&](Move m) {
+      for (int i = 0; i < 4; ++i)
+        if (p.moves[i] == m) return i;
+      return -1;
+    };
+    int s = at(Move::Substitute);
+    if (s < 0) p.moves[s = 0] = Move::Substitute;
+    const Move f = FIXED[force_rng() % 5];
+    if (at(f) < 0) p.moves[s == 1 ? 2 : 1] = f;
+  };
   for (const std::string& file : files) {
     std::ifstream in(file);
     std::stringstream ss;
@@ -441,6 +481,7 @@ int main(int argc, char** argv) {
       hoenn::harness::Team team = t.value->pokemon;
       for (hoenn::helpers::Pokemon& p : team) {
         if (p.item == hoenn::Item::QuickClaw) p.item = hoenn::Item::None;
+        if (force_hp) force(p);
       }
       teams.push_back(team);
     }
@@ -466,6 +507,11 @@ int main(int argc, char** argv) {
   std::printf("orders fed: moves %llu, replacements %llu, residuals %llu, weather %llu\n",
               (unsigned long long)n.orders[0], (unsigned long long)n.orders[1], (unsigned long long)n.orders[2],
               (unsigned long long)n.orders[3]);
+  std::printf("HP changes fed: Substitute %llu, fixed damage %llu, Endeavor %llu; max HP over %llu foe Pokémon "
+              "with one: width %.1f%% of the species' range, %llu pinned to one value\n",
+              (unsigned long long)n.hp_kinds[0], (unsigned long long)n.hp_kinds[1], (unsigned long long)n.hp_kinds[2],
+              (unsigned long long)n.hp_mons, n.hp_mons ? 100 * n.hp_width / double(n.hp_mons) : 0.0,
+              (unsigned long long)n.hp_pinned);
   std::printf("FineStats' true key missing the truth at the end (informational): %llu\n",
               (unsigned long long)n.fine_misses);
   const double per = 2.0 * double(n.updates); // two streams

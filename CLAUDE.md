@@ -124,7 +124,9 @@ request, two switch requests in a row when a replacement faints to Spikes.
   (Atk, SpA, Spe; HP × Def, HP × SpD), by bisection on `dmg()`
   (`model/damage_args.hpp`). Fed by `CoarseTracker`
   (`model/coarse_tracker.hpp`, **draft**), hits from `model/log_hits.hpp`,
-  Speed orders from `model/log_order.hpp`. Skipped cases are listed in
+  Speed orders from `model/log_order.hpp`, max HP bounds from Substitute's
+  cost, fixed damage and Endeavor (`model/log_hp.hpp`; bounds only, each
+  change alone from its percents). Skipped cases are listed in
   those headers (sound, looser; fine for now). Quick Claw ignored,
   Transform skipped.
 - Hidden Power's damage is ignored; its type and power are their own

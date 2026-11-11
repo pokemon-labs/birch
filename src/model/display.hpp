@@ -30,10 +30,10 @@
 //   █  the true value (gold; ┃ without color; red, with the header's
 //      value, when outside the true key's bounds)
 //
-// The model bounds HP x Def and HP x SpD, not the stats alone. Def is
-// shown as what its product implies over the species' HP range, and HP as
-// what both products imply over each stat's range, met: honest but looser
-// than the products. An empty hull (every key ruled out) is a red MISS.
+// The model bounds max HP, HP x Def and HP x SpD, not Def and SpD alone.
+// Def is shown as what its product implies over max HP's bounds, and HP as
+// those bounds met with what both products imply over each stat's range:
+// honest but looser than the products. An empty hull (every key ruled out) is a red MISS.
 //
 // `rule` (stats_coarse.hpp's SpreadRule) narrows the stats shown (the
 // stored bounds are under none()); per Pokémon, when no spread fits it, the
@@ -135,14 +135,17 @@ inline Bounds<uint32_t> divide(Bounds<uint32_t> product, Bounds<uint32_t> y, Bou
 }
 
 // The six stats as one foe Pokemon's coarse model bounds them. HP, Def and
-// SpD come from the products: Def from HP x Def over the species' HP
-// range, HP from both products over each stat's range (by the key's
-// nature effect), met.
+// SpD come from the products and max HP's bounds: Def from HP x Def over
+// max HP's bounds, HP from both products over each stat's range (by the
+// key's nature effect), met with max HP's bounds.
 inline std::array<StatView, 6> views(const CoarseStats& c, const hoenn::Pokemon& tp,
                                      const hoenn::helpers::Pokemon& set) {
   const World w{set.nature, set.ability, set.item};
   const auto u32 = [](Bounds<uint16_t> b) { return Bounds<uint32_t>{b.lo, b.hi}; };
-  const Bounds<uint32_t> hp = u32(c.range(StatId::HP, Effect::Neutral));
+  const Bounds<uint32_t> hp_range = u32(c.range(StatId::HP, Effect::Neutral));
+  // Max HP's bounds (the range if empty, so as never to divide by 0: its
+  // products are empty then too).
+  const Bounds<uint32_t> hp = c.max_hp.empty() ? hp_range : u32(c.max_hp);
   const auto truth = [&](StatId s) -> unsigned {
     switch (s) {
     case StatId::Atk: return tp.stats.atk;
@@ -158,7 +161,7 @@ inline std::array<StatView, 6> views(const CoarseStats& c, const hoenn::Pokemon&
   };
   std::array<StatView, 6> out{};
   Bounds<uint32_t> hp_hull{hp}, hp_key{hp};
-  bool hp_sound = true;
+  bool hp_sound = c.max_hp.contains(tp.stats.hp);
   for (const StatId s : {StatId::Atk, StatId::Def, StatId::SpA, StatId::SpD, StatId::Spe}) {
     StatView v{stat_name(s), truth(s), full(s), {}, {}, true};
     const StatKey tk = key(s, w, set.species);
@@ -186,7 +189,8 @@ inline std::array<StatView, 6> views(const CoarseStats& c, const hoenn::Pokemon&
     const uint8_t at = s == StatId::Atk ? 1 : s == StatId::Def ? 2 : s == StatId::SpA ? 3 : s == StatId::SpD ? 4 : 5;
     out[at] = v;
   }
-  out[0] = {"HP", tp.stats.hp, hp, hp_hull, hp_key, hp_sound};
+  if (c.max_hp.empty()) hp_hull = hp_key = {};
+  out[0] = {"HP", tp.stats.hp, hp_range, hp_hull, hp_key, hp_sound};
   return out;
 }
 

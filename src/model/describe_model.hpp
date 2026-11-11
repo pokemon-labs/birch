@@ -72,7 +72,9 @@ template <class T> std::string bounds(const Bounds<T>& b) {
 
 inline std::string coarse_stats(const CoarseStats& c, bool keys = false) {
   std::string out;
-  const Bounds<uint16_t> hp = c.range(StatId::HP, Effect::Neutral);
+  const Bounds<uint16_t> hp_range = c.range(StatId::HP, Effect::Neutral);
+  out += fmt("    HP     %s  of %u-%u\n", bounds(c.max_hp).c_str(), unsigned(hp_range.lo), unsigned(hp_range.hi));
+  const Bounds<uint16_t> hp = c.max_hp.empty() ? hp_range : c.max_hp;
   for (const StatId s : {StatId::Atk, StatId::SpA, StatId::Spe, StatId::Def, StatId::SpD}) {
     const bool product = s == StatId::Def || s == StatId::SpD;
     const Bounds<uint16_t> range{c.range(s, Effect::Minus).lo, c.range(s, Effect::Plus).hi};
@@ -102,7 +104,8 @@ inline std::string coarse_stats(const CoarseStats& c, bool keys = false) {
         const unsigned hi = std::min<unsigned>(unsigned(hull.hi / hp.lo), range.hi);
         line += fmt("  (%s %u-%u at HP %u-%u)", stat_name(s), lo, hi, unsigned(hp.lo), unsigned(hp.hi));
       }
-      line += fmt("  of %u-%u x %u-%u", unsigned(hp.lo), unsigned(hp.hi), unsigned(range.lo), unsigned(range.hi));
+      line += fmt("  of %u-%u x %u-%u", unsigned(hp_range.lo), unsigned(hp_range.hi), unsigned(range.lo),
+                  unsigned(range.hi));
     } else {
       line = fmt("    %-6s %s  of %u-%u", stat_name(s), bounds(hull).c_str(), unsigned(range.lo), unsigned(range.hi));
     }

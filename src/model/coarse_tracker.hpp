@@ -12,6 +12,10 @@
 //     Band held, or False Swipe left us at 1 HP;
 //   - our hit on the foe: as_defender, with its percent before and after;
 //     not when Endure or Focus Band held, nor False Swipe's.
+// And max HP from the HP changes log_hp.hpp finds (Substitute's cost on the
+// foe; our fixed damage or Endeavor on it, not when Endure or Focus Band
+// held): CoarseStats' hp_lost and hp_left, with its percent before and
+// after (Endeavor: left at our HP, exact in our view).
 // And Speed from the orders the update shows (log_order.hpp), each read
 // with bk's state before its message: the foe's Speed as hoenn's speed()
 // computes it (a scratch Battle with its stat, ability and item written in)
@@ -56,6 +60,7 @@
 #include "formats.hpp"
 #include "model/damage_args.hpp"
 #include "model/log_hits.hpp"
+#include "model/log_hp.hpp"
 #include "model/log_order.hpp"
 #include "model/stats_coarse.hpp"
 #include "model/stats_fine.hpp"
@@ -210,6 +215,10 @@ struct CoarseTracker {
   // Evidence fed per foe Pokémon: hits for Atk, SpA (as attacker), Def,
   // SpD (as defender); orders for Spe.
   std::map<uint8_t, std::array<uint32_t, 5>> fed;
+  // HP changes fed per foe Pokémon, for max HP.
+  std::map<uint8_t, uint32_t> hp_fed;
+  // HP changes fed, by LogHpLoss::Kind (for tests).
+  std::array<uint64_t, 3> hp_kinds_fed{};
   // Orders fed, by SpeedOrder::Kind (for tests).
   std::array<uint64_t, 4> orders_fed{};
   // The orders found in the latest update (for tests).
@@ -224,6 +233,7 @@ struct CoarseTracker {
   };
   std::vector<Fed> last;
   HitFinder finder;
+  HpLossFinder hp_finder;
   // The foe Pokémon given evidence in this update.
   std::set<uint8_t> touched;
 
@@ -251,6 +261,7 @@ struct CoarseTracker {
 
   void update(const std::vector<Obs>& latest, std::span<const std::vector<Obs>> history, Bookkeeping& bk) {
     finder.begin();
+    hp_finder.begin();
     last.clear();
     bool fainted[2];
     for (const hoenn::Player p : {hoenn::Player::P1, hoenn::Player::P2}) {
@@ -268,6 +279,7 @@ struct CoarseTracker {
       ++i;
       const std::optional<LogHit> hit = finder.see(o);
       if (hit) feed(*hit, bk, h);
+      if (const std::optional<LogHpLoss> l = hp_finder.see(o)) feed(*l, bk);
     });
     last_orders = orders;
     for (size_t j = 0; j < orders.size(); ++j) feed(orders[j], at[j]);
@@ -302,6 +314,37 @@ private:
       fed[pos][physical ? 2 : 3]++;
       last.push_back({hit, pos, *h, before, false});
     }
+  }
+
+  // An HP change's evidence, read in bk's state before its message.
+  void feed(const LogHpLoss& l, const Bookkeeping& bk) {
+    const hoenn::Player them = hoenn::foe(us);
+    if (l.target.player() != them || l.guarded) return;
+    const hoenn::Side& theirs = bk.battle.side(them);
+    const uint8_t pos = theirs.order[0];
+    if (pos == 0 || pos != l.target.position()) return;
+    const uint16_t before = theirs.pokemon[pos - 1].hp;
+    if (l.hp > before || before > 100) return;
+    const uint8_t b = uint8_t(before), a = uint8_t(l.hp);
+    const hoenn::Side& ours = bk.battle.side(us);
+    switch (l.kind) {
+    case LogHpLoss::Kind::Substitute:
+      stats(bk.battle, pos).hp_lost(b, a, [](uint16_t h) { return std::max<uint32_t>(h / 4u, 1u); });
+      break;
+    case LogHpLoss::Kind::Fixed: {
+      if (ours.order[0] == 0) return;
+      const uint16_t d = fixed_damage(l.move, ours.get(1).level);
+      stats(bk.battle, pos).hp_lost(b, a, [d](uint16_t) { return uint32_t(d); });
+      break;
+    }
+    case LogHpLoss::Kind::Endeavor:
+      if (ours.order[0] == 0) return;
+      stats(bk.battle, pos).hp_left(b, a, ours.get(1).hp);
+      break;
+    }
+    fed[pos]; // held for every foe Pokémon with evidence
+    hp_fed[pos]++;
+    hp_kinds_fed[uint8_t(l.kind)]++;
   }
 
   // An order's evidence, read in `b`, bk's state before its message.

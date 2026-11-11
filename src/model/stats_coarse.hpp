@@ -19,6 +19,12 @@
 // defending stats that fit are an interval (bisection again), and the
 // product's new bound is the hull of H × that interval over every H.
 //
+// hp_lost, hp_left: max HP's bounds from an HP change whose size depends
+// on no stat but max HP H (log_hp.hpp: Substitute's cost, fixed damage,
+// Endeavor): per H, whether some HP in the before percent's bin goes to one
+// in the after's; the bound is the hull of the H that fit. Each change
+// alone, from its shown percents (no HP carried from one to the next).
+//
 // speed_order: the foe's Speed was at least (or at most) a value, from the
 // orders the log shows (log_order.hpp); Speed is monotone in the stat, so
 // by bisection again. Closed: a tie is either order.
@@ -32,7 +38,8 @@
 // stat's t is capped by what the others' least costs leave of 127 and
 // raised to what their greatest costs leave short of `need`. HP is shared
 // by both products, so HP, Def and SpD are costed together per HP row, and
-// the products are the hull over the rows that fit. Each key takes the hull
+// the products are the hull over the rows that fit, which bounds max HP
+// too (and max HP's bounds limit the rows). Each key takes the hull
 // over its live worlds (empty if none), met with its bounds; repeated to a
 // fixpoint (a product's floor can rise, raising the least costs).
 //
@@ -120,6 +127,8 @@ struct CoarseStats {
   std::map<StatKey, Bounds<uint16_t>> values;
   // Def and SpD keys: max HP × the stat.
   std::map<StatKey, Bounds<uint32_t>> products;
+  // Max HP (HP has the one key).
+  Bounds<uint16_t> max_hp{};
   // Every world's keys: Atk, Def, SpA, SpD, Spe (HP has only Neutral).
   std::vector<std::array<StatKey, 5>> worlds;
 
@@ -129,6 +138,7 @@ struct CoarseStats {
   CoarseStats(hoenn::Species sp, uint8_t lv, Format format) : species(sp), level(lv) {
     assert(sp != hoenn::Species::None && uint16_t(sp) < hoenn::SPECIES);
     const Bounds<uint16_t> hp = range(StatId::HP, Effect::Neutral);
+    max_hp = hp;
     for (const StatKey& k : all_keys(sp, format)) {
       if (k.stat == StatId::HP) continue;
       const Bounds<uint16_t> v = range(k.stat, k.effect);
@@ -247,7 +257,10 @@ struct CoarseStats {
 
     // The max HP values, each once.
     std::set<uint16_t> hps;
-    for (uint8_t t = 0; t <= T_MAX; ++t) hps.insert(stat_value(species, StatId::HP, Effect::Neutral, t, level));
+    for (uint8_t t = 0; t <= T_MAX; ++t) {
+      const uint16_t h = stat_value(species, StatId::HP, Effect::Neutral, t, level);
+      if (max_hp.contains(h)) hps.insert(h);
+    }
 
     // Keys that read the hit alike (same ability and item) share one damage
     // table over every stat value their effects reach.
@@ -301,6 +314,31 @@ struct CoarseStats {
       }
       b &= fit;
     }
+  }
+
+  // Its HP went from `percent_before` to `percent_after` by losing
+  // `lost(h)` at max HP h (at least 1; a loss past its HP leaves 0).
+  template <typename F> void hp_lost(uint8_t percent_before, uint8_t percent_after, F lost) {
+    narrow_hp([&](uint16_t h) {
+      const auto [b0, b1] = FineStats::bin(percent_before, h);
+      const auto [a0, a1] = FineStats::bin(percent_after, h);
+      if (b0 > b1 || a0 > a1 || b0 == 0) return false;
+      const uint32_t d = lost(h);
+      if (percent_after == 0) return b0 <= d;
+      // The HP before that survive it: [max(b0, d + 1), b1], minus d.
+      const uint32_t lo = std::max<uint32_t>(b0, d + 1);
+      return lo <= b1 && lo - d <= a1 && b1 - d >= a0;
+    });
+  }
+
+  // Its HP went from `percent_before` to exactly `hp`, shown as
+  // `percent_after`, and was above it (Endeavor).
+  void hp_left(uint8_t percent_before, uint8_t percent_after, uint16_t hp) {
+    narrow_hp([&](uint16_t h) {
+      const auto [b0, b1] = FineStats::bin(percent_before, h);
+      const auto [a0, a1] = FineStats::bin(percent_after, h);
+      return hp <= h && a0 <= hp && hp <= a1 && b0 <= b1 && b1 > hp;
+    });
   }
 
   // Speed's evidence: under each Spe key k, its Speed as compared,
@@ -407,7 +445,7 @@ private:
         const uint32_t lo = (b.lo + hp[h] - 1) / hp[h], hi = b.hi / hp[h];
         while (a > 0 && v[a - 1] >= lo) --a;
         while (z >= 0 && v[z] > hi) --z;
-        r[h] = int(h) < floor ? TRange{} : raise(TRange{a, z});
+        r[h] = int(h) < floor || !max_hp.contains(hp[h]) ? TRange{} : raise(TRange{a, z});
       }
     }
 
@@ -457,6 +495,7 @@ private:
 
     // The products over the HP rows that fit, per pair with a live world.
     std::vector<Bounds<uint32_t>> product_b(ps.size());
+    Bounds<uint16_t> hp_b{};
     const auto widen = [](Bounds<uint32_t>& a, uint32_t lo, uint32_t hi) {
       a = a.empty() ? Bounds<uint32_t>{lo, hi} : Bounds<uint32_t>{std::min(a.lo, lo), std::max(a.hi, hi)};
     };
@@ -478,6 +517,8 @@ private:
         const TRange st{std::max(sr[h].lo, floor + under - cmax(dr[h].hi)),
                         std::min(sr[h].hi, T_FREE + over - cmin(dr[h].lo))};
         if (dt.empty() || st.empty()) continue;
+        hp_b = hp_b.empty() ? Bounds<uint16_t>{hp[h], hp[h]}
+                            : Bounds<uint16_t>{std::min(hp_b.lo, hp[h]), std::max(hp_b.hi, hp[h])};
         widen(product_b[d], hp[h] * dv[dt.lo], hp[h] * dv[dt.hi]);
         widen(product_b[sd], hp[h] * sv[st.lo], hp[h] * sv[st.hi]);
       }
@@ -510,7 +551,30 @@ private:
       changed |= !(n == b);
       b = n;
     }
+    if (!max_hp.empty()) {
+      Bounds<uint16_t> n{};
+      if (!hp_b.empty()) {
+        n = max_hp;
+        n &= hp_b;
+        if (n.empty()) n = {};
+      }
+      changed |= !(n == max_hp);
+      max_hp = n;
+    }
     return changed;
+  }
+
+  // Max HP met with the hull of the values fit(h) keeps.
+  template <typename P> void narrow_hp(P fit) {
+    if (max_hp.empty()) return;
+    Bounds<uint16_t> f{};
+    for (uint8_t t = 0; t <= T_MAX; ++t) {
+      const uint16_t h = stat_value(species, StatId::HP, Effect::Neutral, t, level);
+      if (!max_hp.contains(h) || !fit(h)) continue;
+      f = f.empty() ? Bounds<uint16_t>{h, h} : Bounds<uint16_t>{std::min(f.lo, h), std::max(f.hi, h)};
+    }
+    max_hp &= f;
+    if (max_hp.empty()) max_hp = {};
   }
 
   static constexpr bool suppresses(hoenn::Ability a) {
