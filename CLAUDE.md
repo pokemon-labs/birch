@@ -166,8 +166,9 @@ The GPU is the bound, so only the env is C++.
 
 - **Ataraxos** (planned): many sampled worlds, a short rollout per
   (choice, world), Q = mean leaf value. Tolerates coarse worlds.
-- **IS-MCTS**: not planned; wants the fine model. Keep model, determinizer
-  and search separate.
+- Keep model, determinizer and search separate.
+- **ADV 1v1** (`docs/OVO.md`, parallel to singles): perfect-info 1v1
+  self-play on hoenn's `ovo`, then Bayesian game solving on IS-MCTS.
 
 ## Testing
 
