@@ -43,6 +43,27 @@ foreach(src ${BIRCH_PROGRAMS})
   endif()
 endforeach()
 
+# The release binary (draft, 2026-11-09; docs/release_binary.md): tools/release/,
+# with teams/cringe.txt baked in as a byte array (regenerated when it changes).
+set(BIRCH_BAKED ${CMAKE_CURRENT_BINARY_DIR}/generated/baked_teams.inc)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/teams/cringe.txt)
+file(READ ${CMAKE_CURRENT_SOURCE_DIR}/teams/cringe.txt baked_hex HEX)
+string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," baked_bytes "${baked_hex}")
+file(WRITE ${BIRCH_BAKED} "${baked_bytes}")
+# The net: BIRCH_NET, a python/play/export_net.py weights file, baked in by
+# .incbin (the release's EMA; a random cs2 as a placeholder until then).
+# Needs OpenSSL (the login server's HTTPS).
+set(BIRCH_NET ${CMAKE_CURRENT_BINARY_DIR}/generated/net.bin CACHE FILEPATH "The weights the release binary bakes in")
+if(OpenSSL_FOUND AND EXISTS ${BIRCH_NET})
+  add_executable(pilot tools/release/pilot.cpp)
+  target_include_directories(pilot PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
+  target_compile_definitions(pilot PRIVATE BIRCH_NET="${BIRCH_NET}")
+  set_source_files_properties(tools/release/pilot.cpp PROPERTIES OBJECT_DEPENDS ${BIRCH_NET})
+  target_link_libraries(pilot PRIVATE birch OpenSSL::SSL OpenSSL::Crypto)
+else()
+  message(STATUS "skipping pilot: needs OpenSSL and BIRCH_NET (${BIRCH_NET})")
+endif()
+
 # The Python bindings, into python/_ext/ in the source tree (`pip install -e .`
 # then maps python/ to the package `birch`, pyproject.toml).
 find_package(Python 3 COMPONENTS Interpreter Development.Module)
