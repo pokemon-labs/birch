@@ -12,11 +12,9 @@
 // OpenSSL reads them), then a few common bundle files. Throws
 // std::runtime_error on any failure, with what failed.
 //
-// On Windows the system's ROOT store (crypt32) is loaded too, as OpenSSL
-// has no default bundle there.
-//
-// Skipped: proxies, IPv6 preference (getaddrinfo's order, first that
-// connects).
+// Skipped: Windows' certificate store (a Windows build needs SSL_CERT_FILE or
+// a bundle shipped beside it: later), proxies, IPv6 preference (getaddrinfo's
+// order, first that connects).
 
 #pragma once
 
@@ -30,17 +28,9 @@
 #include <string_view>
 
 #ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
-#include <wincrypt.h>
 #pragma comment(lib, "ws2_32.lib")
-#pragma comment(lib, "crypt32.lib")
 #else
 #include <fcntl.h>
 #include <netdb.h>
@@ -263,19 +253,6 @@ class Conn {
     for (const char* f : {"/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt",
                           "/etc/ssl/cert.pem", "/etc/ssl/ca-bundle.pem", "/usr/local/etc/openssl/cert.pem"})
       if (std::getenv("SSL_CERT_FILE") == nullptr) SSL_CTX_load_verify_locations(ctx_, f, nullptr);
-#ifdef _WIN32
-    if (HCERTSTORE store = CertOpenSystemStoreW(0, L"ROOT")) {
-      X509_STORE* x = SSL_CTX_get_cert_store(ctx_);
-      for (PCCERT_CONTEXT c = nullptr; (c = CertEnumCertificatesInStore(store, c)) != nullptr;) {
-        const unsigned char* der = c->pbCertEncoded;
-        if (X509* cert = d2i_X509(nullptr, &der, long(c->cbCertEncoded))) {
-          X509_STORE_add_cert(x, cert);  // a duplicate's error is cleared below
-          X509_free(cert);
-        }
-      }
-      CertCloseStore(store, 0);
-    }
-#endif
     ERR_clear_error();  // the missing files' errors
     ssl_ = SSL_new(ctx_);
     if (!ssl_) throw std::runtime_error("SSL_new: " + ssl_errors());

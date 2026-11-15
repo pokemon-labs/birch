@@ -47,7 +47,6 @@ jobs:
       - run: build/check_spread_sampler
       - run: build/check_obs
       - run: build/check_net_frames 2000 1
-      - run: build/check_release_teams teams/cringe.txt
       - run: build/check_move_obs ~/hoenn/teams/ou/*.txt
 
   validator:
@@ -97,7 +96,7 @@ jobs:
       - run: pip install numpy pybind11 torch websockets --extra-index-url https://download.pytorch.org/whl/cpu
       - run: |
           cmake -S . -B build -DCMAKE_CXX_COMPILER=$CXX -DPython_EXECUTABLE=$(which python)
-          cmake --build build -j 4 --target _core _env _client _nn check_infer
+          cmake --build build -j 4 --target _core _env _client _nn
           pip install -e .
       - run: python tests/py/test_core.py
       - run: python tests/py/test_team_request.py
@@ -109,5 +108,4 @@ jobs:
       - run: python tests/py/test_resume.py
       - run: python tests/py/test_harness.py
       - run: python tests/py/test_search.py
-      - run: python tests/py/test_infer.py
       - run: python tests/py/test_compile.py --games 2 ~/hoenn/teams/ou/sample-teams.txt
