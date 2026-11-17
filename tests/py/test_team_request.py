@@ -96,7 +96,7 @@ def bot():
     async def main():
         d = tempfile.mkdtemp()
         b = B.__new__(B)
-        b.args = types.SimpleNamespace(name="wasian weezing", team_request=1)
+        b.args = types.SimpleNamespace(name="wasian weezing", team_request=1, motd="")
         b.proffered = tr.Proffered(os.path.join(d, "p.tsv"), 1)
         b.heard, b.vet_queue, b.vetting, b.vet_timer, b.tasks = {}, [], None, None, set()
         b.emit = lambda *a, **k: None
