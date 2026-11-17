@@ -14,6 +14,7 @@ when it says ok false.
     python -m birch.play.botctl accept USER | reject USER | forfeit ROOM | timer ROOM on|off
     python -m birch.play.botctl schedule [--game N] [--pause | --resume]
     python -m birch.play.botctl games [N | off]       # N more games, then quit; no N: the counts
+    python -m birch.play.botctl ladder                # resume laddering after a client failure
 
 `events` prints one JSON line per event (decisions still pending first),
 filtered by room and type, and exits after `--count` of them (0: never), so
@@ -68,6 +69,7 @@ def main():
     e.add_argument("--type", default="", help="comma-separated event types (none: all)")
     e.add_argument("--count", type=int, default=0)
     sub.add_parser("state")
+    sub.add_parser("ladder")
     c = sub.add_parser("choose")
     c.add_argument("room")
     c.add_argument("i", type=int)

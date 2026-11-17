@@ -85,7 +85,10 @@ pending first); any other command gets one reply, {"ok": ...}.
   by whom: `policy`, `harness` or `deadline`), `superseded` (a pending
   decision dropped for a newer request), `chat` (the battle room's chat),
   `join` / `leave`, `inactive` (the timer's lines), `error` (|error|),
-  `end`, `pm`, `challenge`.
+  `end` (with `broken`), `pm`, `challenge`, `client_failed` (the client
+  couldn't read a battle, which plays on by /choose default: Showdown's
+  autoChoose, the first legal choice; under --ladder no new search until
+  the `ladder` command; 2026-11-16, the user's ask).
 - Modes, per battle (`--mode` the default for new ones): `auto` plays as
   before; `propose` waits for the harness and sends the policy's pick after
   `--deadline` seconds; `manual` waits until the timer (when on) is about to
@@ -99,7 +102,8 @@ pending first); any other command gets one reply, {"ok": ...}.
   {room or none for the default, mode}; `say` {room, text}; `pm` {user,
   text}; `accept` / `reject` {user}; `forfeit` {room}; `timer` {room, on};
   `state`; `schedule` {game, paused}; `games` {n}: n more games from now (0:
-  quit once no battle is open; "off": no limit; none: just the counts). `say` and `pm` refuse text starting with / or ! (use `raw`).
+  quit once no battle is open; "off": no limit; none: just the counts);
+  `ladder`: resume laddering after a client failure. `say` and `pm` refuse text starting with / or ! (use `raw`).
 
 A decision line in ROOM.jsonl records its `source`, so games steered by a
 harness aren't read as the policy's. Training doesn't read these logs.
@@ -133,6 +137,7 @@ import json
 import os
 import random
 import re
+import signal
 import time
 import traceback
 import urllib.parse
@@ -331,6 +336,7 @@ class Battle:
             say(self.room, f"client failed in {where}, playing on with /choose default:", repr(e))
             self.out.write(json.dumps({"error": where, "what": repr(e), "trace": traceback.format_exc()}) + "\n")
             self.out.flush()
+            self.bot.client_failed(self.room, where, e)
         self.broken = True
 
     def message(self, text):
@@ -394,11 +400,12 @@ class Battle:
                     self.timer.cancel()
                 self.say_chat()
                 self.stop_idle()
-                say(self.room, "ended:", result, f"after {self.decisions} decisions")
-                self.out.write(json.dumps({"result": result}) + "\n")
+                say(self.room, "ended:", result, f"after {self.decisions} decisions",
+                    "(client failed: the rest by /choose default)" if self.broken else "")
+                self.out.write(json.dumps({"result": result, "broken": self.broken}) + "\n")
                 self.out.flush()
                 self.drop()
-                self.bot.emit("end", room=self.room, result=result)
+                self.bot.emit("end", room=self.room, result=result, broken=self.broken)
                 self.bot.ended(self.room)
                 break
 
@@ -632,6 +639,8 @@ class Bot:
         self.ladder_team = "?"  # the pool team the last search went with
         self.ladder_i = 0  # the next requeue's place in --ladder-delays
         self.requeue = None  # the pending requeue's handle
+        self.client_failures = 0  # battles whose client failed (Battle.fail), this run
+        self.ladder_halted = False  # no new ladder search after a client failure, until `ladder`
         self.proffered = None  # the foes' teams (--team-request)
         if args.team_request:
             self.proffered = team_request.Proffered(os.path.join(args.games_dir, "proffered.tsv"), args.team_request)
@@ -707,9 +716,10 @@ class Bot:
         return (head["name"], head["packed"]) if head else self.pool[self.rng.integers(len(self.pool))]
 
     def hear(self, room, body):
-        """--team-request's reading of a battle room: the foe, the game's
-        start and the foe's chat. Only these server lines name a sender, and
-        a player's text can't start a line."""
+        """--team-request's and --motd's reading of a battle room: the foe,
+        the game's start (--motd's line, then the team offer) and the foe's
+        chat. Only these server lines name a sender, and a player's text
+        can't start a line."""
         st = self.heard.setdefault(room, {"foe": None, "offered": False, "tries": 0, "busy": False, "done": False})
         for line in body.split("\n"):
             p = line.split("|")
@@ -721,10 +731,16 @@ class Bot:
                 st["foe"] = to_id(p[3])
             elif tag == "start" and not st["offered"]:
                 st["offered"] = True
+                if self.args.motd:
+                    self.send(room, self.args.motd)
+                if not self.proffered:
+                    continue
                 n = self.args.team_request
                 games = "game" if n == 1 else f"{n} games"
                 self.send(room, f"If you paste a pokepaste link, I'll add the team to my pool and use it "
                                 f"for my next {games}.")
+            elif not self.proffered:
+                continue
             elif tag == "c" and len(p) > 3:
                 self.heard_chat(room, st, p[2], "|".join(p[3:]))
             elif tag == "c:" and len(p) > 4:
@@ -857,12 +873,29 @@ class Bot:
         """Queues for the ladder with a random pool team, unless a search
         is open, a battle is running or it's not logged in."""
         self.requeue = None
-        if not self.args.ladder or not self.named or self.searching or self.battles or not self.room_for_more():
+        if (not self.args.ladder or self.ladder_halted or not self.named or self.searching or self.battles
+                or not self.room_for_more()):
             return
         self.ladder_team, packed = self.next_team()
         say("ladder: searching", FORMAT, "with", self.ladder_team)
         self.send("", f"/utm {packed}")
         self.send("", f"/search {FORMAT}")
+
+    def client_failed(self, room, where, e):
+        """A battle's client failed (Battle.fail): counted, sent to the
+        control port as `client_failed`, and under --ladder no new search
+        until the `ladder` command (an open one is cancelled; the battles
+        running play on)."""
+        self.client_failures += 1
+        self.emit("client_failed", room=room, where=where, what=repr(e), failures=self.client_failures)
+        if self.args.ladder and not self.ladder_halted:
+            self.ladder_halted = True
+            if self.requeue:
+                self.requeue.cancel()
+                self.requeue = None
+            if self.searching:
+                self.send("", "/cancelsearch")
+            say("ladder: stopped after a client failure in", room, "(the `ladder` command resumes)")
 
     def queue_later(self, seconds):
         if self.requeue:
@@ -956,7 +989,7 @@ class Bot:
                 self.challenged(p[2].strip(), p[4][len("/challenge "):])
 
     def room_message(self, room, body):
-        if self.proffered and room.startswith("battle-"):
+        if (self.proffered or self.args.motd) and room.startswith("battle-"):
             self.hear(room, body)
         if room not in self.battles:
             if "|init|battle" not in body:
@@ -1001,8 +1034,9 @@ class Bot:
         """One command from the control port; returns the reply's fields."""
         cmd = c.get("cmd")
         if cmd == "state":
-            return dict(mode=self.mode, played=self.games, left=self.games_left, battles={
-                r: dict(title=b.title, turn=b.turn, mode=b.mode, decisions=b.decisions,
+            return dict(mode=self.mode, played=self.games, left=self.games_left,
+                        client_failures=self.client_failures, ladder_halted=self.ladder_halted, battles={
+                r: dict(title=b.title, turn=b.turn, mode=b.mode, decisions=b.decisions, broken=b.broken,
                         pending=b.event() if b.pending else None) for r, b in self.battles.items()})
         if cmd == "mode":
             if c.get("mode") not in MODES:
@@ -1074,6 +1108,14 @@ class Bot:
                     self.send("", "/cancelsearch")
                 self.limit_reached()
             return dict(played=self.games, left=self.games_left)
+        if cmd == "ladder":
+            if not self.args.ladder:
+                raise ValueError("no --ladder")
+            if self.ladder_halted:
+                self.ladder_halted = False
+                say("ladder: resumed")
+                self.queue_later(1)
+            return dict(ladder_halted=self.ladder_halted, client_failures=self.client_failures)
         if cmd == "schedule":
             if not self.schedule:
                 raise ValueError("no --schedule")
@@ -1097,6 +1139,29 @@ class Bot:
             self.done = True
             # after the room's /leave (and the arena's last messages) go out
             asyncio.get_running_loop().call_later(QUIT_AFTER + self.args.leave_after, lambda: asyncio.ensure_future(self.ws.close()))
+
+    def stop(self, why):
+        """SIGTERM / SIGINT: sends /cancelsearch, closes the socket and
+        quits (exit 0, so the box restart loops stop). Showdown keeps a
+        ladder search open after a disconnect (server/users.ts onDisconnect
+        cancels nothing), so a bare kill mid-search still gets a game
+        (2026-11-08). A battle in progress is abandoned; to finish it first,
+        botctl `games 0`."""
+        if self.done:
+            return
+        say(f"{why}: cancelling any search, quitting")
+        self.done = True
+        if self.requeue:
+            self.requeue.cancel()
+            self.requeue = None
+
+        async def go():
+            try:
+                await self.ws.send("|/cancelsearch")
+                await asyncio.sleep(1)  # let it reach the server before the close
+            finally:
+                await self.ws.close()
+        asyncio.ensure_future(go())
 
     async def serve(self, reader, writer):
         try:
@@ -1135,7 +1200,10 @@ class Bot:
         url = self.args.server_url or (ARENA_SERVER if self.arena else SERVER)
         async with websockets.connect(url, max_size=None, open_timeout=60) as ws:
             self.ws = ws
-            ticker = asyncio.get_running_loop().create_task(self.ticker())
+            loop = asyncio.get_running_loop()
+            for sig in (signal.SIGTERM, signal.SIGINT):
+                loop.add_signal_handler(sig, self.stop, sig.name)
+            ticker = loop.create_task(self.ticker())
             try:
                 await self.receive(ws)
             finally:
@@ -1203,6 +1271,9 @@ def main():
     ap.add_argument("--chat-top", type=int, default=4, help="the most probable choices the chat line names")
     ap.add_argument("--team-request", type=int, nargs="?", const=1, default=0, metavar="N",
                     help="offer to play the foe's pokepaste team for N games (1 without N; 0: off)")
+    ap.add_argument("--motd", default="",
+                    help="a line said in each battle room at the game's start, before --team-request's offer "
+                         "(empty: none)")
     ap.add_argument("--control-port", type=int, default=0, help="the harness's port on 127.0.0.1 (0: none)")
     ap.add_argument("--mode", default="auto", choices=MODES, help="how new battles decide")
     ap.add_argument("--search-pool", default="",

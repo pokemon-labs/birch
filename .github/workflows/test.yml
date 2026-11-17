@@ -106,5 +106,6 @@ jobs:
       - run: python tests/py/test_causal.py --games 8 ~/hoenn/teams/ou/sample-teams.txt
       - run: python tests/py/test_resume.py
       - run: python tests/py/test_harness.py
+      - run: python tests/py/test_client_failure.py
       - run: python tests/py/test_search.py
       - run: python tests/py/test_compile.py --games 2 ~/hoenn/teams/ou/sample-teams.txt
