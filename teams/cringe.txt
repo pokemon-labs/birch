@@ -1,4 +1,4 @@
-=== [gen3ou] Untitled 136 ===
+=== [gen3ou] cb shed ddmence rain dra ===
 
 Salamence @ Leftovers  
 Ability: Intimidate  
@@ -63,7 +63,7 @@ Jolly Nature
 - Hidden Power [Rock]  
 
 
-=== [gen3ou] Untitled 135 ===
+=== [gen3ou] cb shed specmence omastar spikes ===
 
 Salamence (M) @ Leftovers  
 Ability: Intimidate  
@@ -129,7 +129,7 @@ Careful Nature
 - Curse  
 
 
-=== [gen3ou] Untitled 134 ===
+=== [gen3ou] nicknamed cb shed sunny dug salac mag ===
 
 TakeWarning (Dugtrio) @ Choice Band  
 Ability: Arena Trap  
@@ -189,7 +189,7 @@ Adamant Nature
 - Explosion  
 
 
-=== [gen3ou] Untitled 133 ===
+=== [gen3ou] spikes glalie cb dug spell tag shed ===
 
 Glalie @ Salac Berry  
 Ability: Inner Focus  
@@ -248,7 +248,7 @@ Jolly Nature
 - Shadow Ball  
 
 
-=== [gen3ou] dogshit/31 Copy of cancer volcelebi ===
+=== [gen3ou] Copy of cancer volcelebi ===
 
 Gengar @ Salac Berry  
 Ability: Levitate  
@@ -310,7 +310,7 @@ Jolly Nature
 - Rock Slide  
 
 
-=== [gen3ou] dogshit/26 cancer volcelebi ===
+=== [gen3ou] cancer volcelebi ===
 
 Gengar @ Lum Berry  
 Ability: Levitate  
@@ -372,7 +372,7 @@ IVs: 0 Atk
 - Taunt  
 
 
-=== [gen3ou] dogshit/13 Quadruple Belly drum offense ===
+=== [gen3ou] Quadruple Belly drum offense ===
 
 Hariyama @ Leftovers  
 Ability: Guts  
@@ -430,7 +430,7 @@ Adamant Nature
 - Self-Destruct  
 
 
-=== [gen3ou] dogshit/13 pokepast.es 21f0cdfce22f0ea6 ===
+=== [gen3ou] pokepast.es 21f0cdfce22f0ea6 ===
 
 Aerodactyl @ Leftovers  
 Ability: Pressure  
@@ -490,7 +490,7 @@ Bold Nature
 - Roar  
 
 
-=== [gen3ou] dogshit/12 Shedinja & rain dance Celebi ===
+=== [gen3ou] Shedinja & rain dance Celebi ===
 
 Celebi @ Leftovers  
 Ability: Natural Cure  
@@ -551,7 +551,7 @@ Adamant Nature
 - Protect  
 
 
-=== [gen3ou] dogshit/11 Johnald Teamdump-Sleeper Agents ===
+=== [gen3ou] Johnald Teamdump-Sleeper Agents ===
 
 Swampert @ Leftovers  
 Ability: Torrent  
@@ -612,7 +612,7 @@ Careful Nature
 - Rapid Spin  
 
 
-=== [gen3ou] dogshit/09 Johnald Teamdump-Holy Trinity ===
+=== [gen3ou] Johnald Teamdump-Holy Trinity ===
 
 Father (Swampert) @ Leftovers  
 Ability: Torrent  
@@ -672,7 +672,7 @@ IVs: 30 SpD / 30 Spe
 - Counter  
 
 
-=== [gen3ou] dogshit/09 Copy of somehow mawile returned... ===
+=== [gen3ou] Copy of somehow mawile returned... ===
 
 Zapdos @ Leftovers  
 Ability: Pressure  
@@ -732,7 +732,7 @@ IVs: 0 Atk
 - Soft-Boiled  
 
 
-=== [gen3ou] dogshit/09 Untitled 427 ===
+=== [gen3ou] curse clops lookspam + cb dug ===
 
 Dusclops @ Leftovers  
 Ability: Pressure  
@@ -794,7 +794,7 @@ IVs: 0 Atk
 - Toxic  
 
 
-=== [gen3ou] dogshit/08 knexhawk (Good) ===
+=== [gen3ou] knexhawk (Good) ===
 
 Houndoom @ Leftovers  
 Ability: Flash Fire  
@@ -854,7 +854,7 @@ Impish Nature
 - Rapid Spin  
 
 
-=== [gen3ou] dogshit/08 honuacjs ===
+=== [gen3ou] honuacjs ===
 
 Ampharos @ Leftovers  
 Ability: Static  
@@ -916,7 +916,7 @@ Naughty Nature
 - Endeavor  
 
 
-=== [gen3ou] dogshit/08 we gen9 shit now ===
+=== [gen3ou] we gen9 shit now ===
 
 Blaziken @ Salac Berry  
 Ability: Blaze  
@@ -974,7 +974,7 @@ Adamant Nature
 - Explosion  
 
 
-=== [gen3ou] dogshit/08 Untitled 2416 ===
+=== [gen3ou] drum pass smeargle blaziken ===
 
 Blaziken @ Salac Berry  
 Ability: Blaze  
@@ -1034,7 +1034,7 @@ IVs: 0 Atk
 - Baton Pass  
 
 
-=== [gen3ou] dogshit/08 Untitled 1940 ===
+=== [gen3ou] spider web smeargle stall ===
 
 Zapdos @ Leftovers  
 Ability: Pressure  
@@ -1095,7 +1095,7 @@ IVs: 0 Atk
 - Curse  
 
 
-=== [gen3ou] dogshit/08 jank paraspam subpass clamperl gaming ===
+=== [gen3ou] jank paraspam subpass clamperl gaming ===
 
 Gyarados @ Leftovers  
 Ability: Intimidate  
@@ -1156,7 +1156,7 @@ Naughty Nature
 - Hidden Power [Fighting]  
 
 
-=== [gen3ou] dogshit/08 Untitled 298 ===
+=== [gen3ou] spout wailord + cb ninjask ===
 
 Wailord @ Leftovers  
 Ability: Water Veil  
@@ -1214,7 +1214,7 @@ Jolly Nature
 - Dragon Dance  
 
 
-=== [gen3ou] dogshit/08 pokepast.es 5a9aff1030794ab2 ===
+=== [gen3ou] pokepast.es 5a9aff1030794ab2 ===
 
 Armaldo @ Leftovers  
 Ability: Battle Armor  
@@ -1276,7 +1276,7 @@ Relaxed Nature
 - Toxic  
 
 
-=== [gen3ou] dogshit/07 italy 2009 crack ===
+=== [gen3ou] italy 2009 crack ===
 
 Sceptile @ Petaya Berry  
 Ability: Overgrow  
@@ -1337,7 +1337,7 @@ Adamant Nature
 - Substitute  
 
 
-=== [gen3ou] dogshit/07 johnald ===
+=== [gen3ou] johnald ===
 
 Salamence @ Choice Band  
 Ability: Intimidate  
@@ -1399,7 +1399,7 @@ IVs: 0 Atk
 - Thunder Wave  
 
 
-=== [gen3ou] dogshit/07 somehow mawile returned... ===
+=== [gen3ou] somehow mawile returned... ===
 
 Zapdos @ Leftovers  
 Ability: Pressure  
@@ -1458,7 +1458,7 @@ IVs: 0 Atk
 - Soft-Boiled  
 
 
-=== [gen3ou] dogshit/07 Untitled 2486 ===
+=== [gen3ou] psych up charm bri + cb glalie dug ===
 
 Glalie @ Choice Band  
 Ability: Inner Focus  
@@ -1517,7 +1517,7 @@ Brave Nature
 - Self-Destruct  
 
 
-=== [gen3ou] dogshit/07 donot ===
+=== [gen3ou] donot ===
 
 Dugtrio @ Choice Band  
 Ability: Arena Trap  
@@ -1577,7 +1577,7 @@ IVs: 0 Atk
 - Knock Off  
 
 
-=== [gen3ou] dogshit/07 Untitled 2477 ===
+=== [gen3ou] beat up dug + encore walrein ===
 
 Walrein @ Leftovers  
 Ability: Thick Fat  
@@ -1637,7 +1637,7 @@ IVs: 0 Atk
 - Endure  
 
 
-=== [gen3ou] dogshit/07 Copy of Copy of cbglalie monosteel boomspam ===
+=== [gen3ou] Copy of Copy of cbglalie monosteel boomspam ===
 
 Glalie @ Choice Band  
 Ability: Inner Focus  
@@ -1697,7 +1697,7 @@ IVs: 0 Atk
 - Surf  
 
 
-=== [gen3ou] dogshit/07 Copy of Losing The Fucking Game ===
+=== [gen3ou] Copy of Losing The Fucking Game ===
 
 Metagross @ Leftovers  
 Ability: Clear Body  
@@ -1757,7 +1757,7 @@ Adamant Nature
 - Explosion  
 
 
-=== [gen3ou] dogshit/07 yung baller ===
+=== [gen3ou] yung baller ===
 
 Tyranitar @ Leftovers  
 Ability: Sand Stream  
@@ -1816,7 +1816,7 @@ Impish Nature
 - Protect  
 
 
-=== [gen3ou] dogshit/07 jank psongspam stall ===
+=== [gen3ou] jank psongspam stall ===
 
 Smeargle @ Leftovers  
 Ability: Own Tempo  
@@ -1875,7 +1875,7 @@ Adamant Nature
 - Explosion  
 
 
-=== [gen3ou] dogshit/07 pokepast.es 01b4802959005619 ===
+=== [gen3ou] pokepast.es 01b4802959005619 ===
 
 Tyranitar (M) @ Leftovers  
 Ability: Sand Stream  
@@ -1933,7 +1933,7 @@ Jolly Nature
 - Hidden Power [Bug]  
 
 
-=== [gen3ou] dogshit/07 pokepast.es dc8621d1ca91a47d ===
+=== [gen3ou] pokepast.es dc8621d1ca91a47d ===
 
 Gengar @ Leftovers  
 Ability: Levitate  
@@ -1992,7 +1992,7 @@ Jolly Nature
 - Hidden Power [Bug]  
 
 
-=== [gen3ou] dogshit/06 Forre JUMPLUFF ===
+=== [gen3ou] Forre JUMPLUFF ===
 
 Swampert @ Leftovers  
 Ability: Torrent  
@@ -2052,7 +2052,7 @@ IVs: 0 Atk
 - Roar  
 
 
-=== [gen3ou] dogshit/06 Copy of hclat ===
+=== [gen3ou] Copy of hclat ===
 
 Skarmory @ Leftovers  
 Ability: Keen Eye  
@@ -2111,7 +2111,7 @@ Adamant Nature
 - Double-Edge  
 
 
-=== [gen3ou] dogshit/06 Copy of Kouno Reverse Card ===
+=== [gen3ou] Copy of Kouno Reverse Card ===
 
 Skarmory @ Leftovers  
 Ability: Keen Eye  
@@ -2172,7 +2172,7 @@ IVs: 0 Atk
 - Knock Off  
 
 
-=== [gen3ou] dogshit/06 4BL meta gyara ===
+=== [gen3ou] 4BL meta gyara ===
 
 Metagross @ Choice Band  
 Ability: Clear Body  
@@ -2232,7 +2232,7 @@ IVs: 30 SpD / 30 Spe
 - Hidden Power [Bug]  
 
 
-=== [gen3ou] dogshit/06 Copy of Untitled 673 ===
+=== [gen3ou] spikes smeargle seismic stall (hp grass zap) ===
 
 Smeargle @ Leftovers  
 Ability: Own Tempo  
@@ -2293,7 +2293,7 @@ IVs: 0 Atk
 - Seismic Toss  
 
 
-=== [gen3ou] dogshit/06 Untitled 673 ===
+=== [gen3ou] spikes smeargle seismic stall (hp ice zap) ===
 
 Smeargle @ Leftovers  
 Ability: Own Tempo  
@@ -2354,7 +2354,7 @@ IVs: 0 Atk
 - Protect  
 
 
-=== [gen3ou] dogshit/06 Untitled 529 ===
+=== [gen3ou] harden kingler balance ===
 
 Aerodactyl @ Leftovers  
 Ability: Pressure  
@@ -2414,7 +2414,7 @@ IVs: 0 Atk
 - Toxic  
 
 
-=== [gen3ou] dogshit/06 Untitled 393 ===
+=== [gen3ou] drum linoone + block lax ===
 
 Salamence @ Leftovers  
 Ability: Intimidate  
@@ -2473,7 +2473,7 @@ IVs: 0 Atk
 - Roar  
 
 
-=== [gen3ou] dogshit/06 spreecooks-Copy of Copy of boomspam wailord manacune ===
+=== [gen3ou] spreecooks-Copy of Copy of boomspam wailord manacune ===
 
 Walrein @ Never-Melt Ice  
 Ability: Thick Fat  
@@ -2532,7 +2532,7 @@ Adamant Nature
 - Explosion  
 
 
-=== [gen3ou] dogshit/06 Untitled 1493 ===
+=== [gen3ou] glalie jumpluff double cb ===
 
 Glalie @ Lum Berry  
 Ability: Inner Focus  
@@ -2590,7 +2590,7 @@ Timid Nature
 - Ice Punch  
 
 
-=== [gen3ou] dogshit/06 Turn Blue (Claydol Version) ===
+=== [gen3ou] Turn Blue (Claydol Version) ===
 
 Claydol @ Leftovers  
 Ability: Levitate  
@@ -2651,7 +2651,7 @@ IVs: 2 Atk / 30 Def
 - Rest  
 
 
-=== [gen3ou] dogshit/06 magoff boomspam blocklax slaking ===
+=== [gen3ou] magoff boomspam blocklax slaking ===
 
 Metagross @ Choice Band  
 Ability: Clear Body  
@@ -2710,7 +2710,7 @@ Jolly Nature
 - Encore  
 
 
-=== [gen3ou] dogshit/06 kollin pikachu cm pass ===
+=== [gen3ou] kollin pikachu cm pass ===
 
 Vaporeon (M) @ Leftovers  
 Ability: Water Absorb  
@@ -2773,7 +2773,7 @@ IVs: 2 Atk / 30 SpA
 - Hidden Power [Grass]  
 
 
-=== [gen3ou] dogshit/06 superman jumpfluff ===
+=== [gen3ou] superman jumpfluff ===
 
 Zapdos @ Leftovers  
 Ability: Pressure  
@@ -2833,7 +2833,7 @@ Timid Nature
 - Night Shade  
 
 
-=== [gen3ou] dogshit/06 Copy of superman double pressure pp stall ===
+=== [gen3ou] Copy of superman double pressure pp stall ===
 
 Weezing @ Leftovers  
 Ability: Levitate  
@@ -2893,7 +2893,7 @@ IVs: 0 Atk
 - Roar  
 
 
-=== [gen3ou] dogshit/06 shuckle ===
+=== [gen3ou] shuckle ===
 
 Celebi @ Leftovers  
 Ability: Natural Cure  
@@ -5106,7 +5106,7 @@ Jolly Nature
 - Substitute  
 
 
-=== [gen3ou] Untitled 5 ===
+=== [gen3ou] fire spin entei + p2 stall ===
 
 Jirachi @ Leftovers  
 Ability: Serene Grace  
@@ -5470,7 +5470,7 @@ Adamant Nature
 - Explosion  
 
 
-=== [gen3ou] Untitled 42 ===
+=== [gen3ou] ice ball walrein + wishmence ===
 
 Salamence @ Leftovers  
 Ability: Intimidate  
@@ -5532,7 +5532,7 @@ IVs: 0 Atk
 - Thunder Wave  
 
 
-=== [gen3ou] Untitled 39 ===
+=== [gen3ou] refresh pert + curse jolt ===
 
 Cloyster @ Leftovers  
 Ability: Shell Armor  
@@ -5889,7 +5889,7 @@ Adamant Nature
 - Brick Break  
 
 
-=== [gen3ou] Untitled 29 ===
+=== [gen3ou] special cb tar + double pursuit ===
 
 Tyranitar @ Choice Band  
 Ability: Sand Stream  
@@ -6317,7 +6317,7 @@ Jolly Nature
 - Meteor Mash  
 
 
-=== [gen3ou] Untitled 6 ===
+=== [gen3ou] special dnite + salac gross ddtar ===
 
 Skarmory @ Leftovers  
 Ability: Keen Eye  
@@ -6437,7 +6437,7 @@ IVs: 0 Atk
 - Giga Drain  
 
 
-=== [gen3ou] Untitled 169 ===
+=== [gen3ou] snatch loom + sun molt ===
 
 Breloom @ Leftovers  
 Ability: Effect Spore  
@@ -6557,7 +6557,7 @@ Hasty Nature
 - Substitute  
 
 
-=== [gen3ou] Untitled 146 ===
+=== [gen3ou] special blaziken + salac ddtar ===
 
 Blaziken @ Leftovers  
 Ability: Blaze  
@@ -7824,7 +7824,7 @@ IVs: 0 Atk
 - Roar  
 
 
-=== [gen3ou] Untitled 31 ===
+=== [gen3ou] sun regis zard eggy ===
 
 Skarmory @ Leftovers  
 Ability: Keen Eye  
