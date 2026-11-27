@@ -865,6 +865,13 @@ class TextParser {
   }
 
   void activate(const Parts& p) {
+    // Showdown's gen 3 Beat Up announces each party member's hit,
+    // `|-activate|SOURCE|move: Beat Up|[of] NAME` with the member's bare
+    // name (data/mods/gen3/moves.ts); hoenn's log has no such line (hoenn's
+    // master-replay report leaves it out), so it's dropped here: no token,
+    // as in training. (Read as an ident, its [of] failed the whole battle's
+    // parse: pkmn.ai's arena test, 2026-11-27.)
+    if (p.size() > 3 && p[3] == "move: Beat Up") return;
     one(ArgType::Activate, p);
     using A = hoenn::protocol::Activate;
     const std::string rest = join(p, 3);
