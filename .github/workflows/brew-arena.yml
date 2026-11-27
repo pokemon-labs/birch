@@ -1,0 +1,131 @@
+# birch's brew as a pkmn.ai bundle (tools/arena/, python/arena/,
+# 2026-11-27): builds the native darwin/arm64 bundle on Apple silicon (a
+# standalone CPython with torch and numpy, the extensions _core, _client and
+# _nn, the EMA weights from the private release brew-weights), plays it the
+# arena's way (pkmn/ai's sandbox.sb, a read-only bundle, a scrubbed
+# environment, scratch-only writes, SIGSTOP time-slicing; @pkmn/sim 0.11.0,
+# gen3ou on human ADV teams) against a random player and against itself,
+# then uploads it to this (private) repo's release brew-$VERSION.
+name: brew arena bundle (macOS)
+
+on:
+  push:
+    branches: ["arena"]
+    paths: ["python/**", "src/**", "tools/arena/**", ".github/workflows/brew-arena.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write  # the release
+
+concurrency:
+  group: brew-arena-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  VERSION: "1.0.0"
+  WEIGHTS_TAG: brew-weights
+  WEIGHTS: brew_ax2000_3950_ema.npz
+  WEIGHTS_SHA256: f397aac46d728d9d1685159cc83c46786961244a488ac4f6f31327ae870c8a00
+  HOENN_REF: 2f61594557a49120149860e4ae25dfc32e42da70  # hoenn main, 2026-11-27
+  PKMN_AI_COMMIT: 878e9a3  # pkmn/ai's sandbox.sb (2026-11-17)
+  PYTHON: "3.14"
+  TORCH: "2.14.0"
+  NUMPY: "2.5.2"
+
+jobs:
+  bundle:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: pokemon-labs/hoenn
+          ref: ${{ env.HOENN_REF }}
+          path: hoenn
+      - uses: astral-sh/setup-uv@v6
+      - name: zstd
+        run: command -v zstd || brew install zstd
+
+      - name: Standalone Python with torch and numpy
+        run: |
+          uv python install "$PYTHON"
+          base=$(cd "$(dirname "$(uv python find "$PYTHON")")/.." && pwd -P)  # the install, not uv's version symlink
+          mkdir -p dist && cp -R "$base" dist/python
+          test ! -L dist/python && test -x dist/python/bin/python3
+          uv pip install --python dist/python/bin/python3 --break-system-packages \
+            "torch==$TORCH" "numpy==$NUMPY" pybind11
+          dist/python/bin/python3 -c "import sys, numpy, torch; print(sys.version, numpy.__version__, torch.__version__)"
+
+      - name: Extensions (_core, _client, _nn)
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DHOENN_DIR="$GITHUB_WORKSPACE/hoenn" \
+            -DPython_EXECUTABLE="$PWD/dist/python/bin/python3"
+          cmake --build build --target _core _client _nn -j 3
+          ls -l python/_ext/
+
+      - name: Weights (the private release)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$WEIGHTS_TAG" -R "$GITHUB_REPOSITORY" -p "$WEIGHTS" -D "$RUNNER_TEMP"
+          echo "$WEIGHTS_SHA256  $RUNNER_TEMP/$WEIGHTS" | shasum -a 256 -c
+          mv "$RUNNER_TEMP/$WEIGHTS" dist/brew.npz
+
+      - name: Bundle
+        run: tools/arena/bundle.sh dist
+
+      - name: Starts (/ready and nothing else on stdout)
+        run: |
+          out=$(dist/run < /dev/null 2> "$RUNNER_TEMP/start.err")
+          cat "$RUNNER_TEMP/start.err"
+          echo "stdout: [$out]"
+          [ "$out" = "/ready" ]
+
+      - name: Play the arena's way
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/sim" && (cd "$RUNNER_TEMP/sim" && npm init -y > /dev/null && npm i @pkmn/sim@0.11.0 > /dev/null)
+          curl -fsSL "https://raw.githubusercontent.com/pkmn/ai/$PKMN_AI_COMMIT/arena/config/sandbox.sb" -o "$RUNNER_TEMP/sandbox.sb"
+          chmod -R a-w dist
+          cat > "$RUNNER_TEMP/agent.sh" <<EOF
+          #!/bin/bash
+          # as /opt/arena/bin/arena and limit.c: a fresh scratch per player, a scrubbed environment, sandbox.sb
+          scratch=\$(mktemp -d "$RUNNER_TEMP/scratch.XXXXXX") && cd "\$scratch"
+          exec env -i HOME="\$scratch" TMPDIR="\$scratch" XDG_CACHE_HOME="\$scratch" PATH=/usr/bin:/bin \
+            LANG=C.UTF-8 OMP_NUM_THREADS=10 MKL_NUM_THREADS=10 TORCH_NUM_THREADS=10 RAYON_NUM_THREADS=10 \
+            ARENA_MEMORY_LIMIT_MB=14336 \
+            /usr/bin/sandbox-exec -f "$RUNNER_TEMP/sandbox.sb" -D AGENT_RO_DIR="$PWD/dist" -D AGENT_SCRATCH_DIR="\$scratch" \
+            "$PWD/dist/run"
+          EOF
+          chmod +x "$RUNNER_TEMP/agent.sh"
+          cd "$RUNNER_TEMP"
+          teams="$GITHUB_WORKSPACE/teams/selfplay/adv_ou_teams_showdown.txt"
+          export NODE_PATH="$RUNNER_TEMP/sim/node_modules" ARENA_FORMAT=gen3ou
+          node "$GITHUB_WORKSPACE/tools/arena/arena.cjs" 2 "$GITHUB_RUN_NUMBER" "$teams" "$RUNNER_TEMP/agent.sh" random | tee games.txt
+          node "$GITHUB_WORKSPACE/tools/arena/arena.cjs" 1 "$((GITHUB_RUN_NUMBER + 1000))" "$teams" \
+            "$RUNNER_TEMP/agent.sh" "$RUNNER_TEMP/agent.sh" | tee -a games.txt
+          for f in arena-*-p*.err; do echo "== $f"; head -c 2048 "$f"; echo ...; tail -c 2048 "$f"; done
+          # (a mid-script `! grep` can't fail the step under set -e, so `if`)
+          if grep -E 'forfeit|exit [1-9]|invalid [1-9]|bad [1-9]' games.txt; then exit 1; fi
+          if grep -l -E 'Traceback|client failed|unknown tags' arena-*-p*.err; then exit 1; fi
+
+      - name: Release brew-${{ env.VERSION }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/brew-$VERSION.tar.zst"
+          tar -C dist -cf - . | zstd -19 -T0 -o "$out"
+          ls -l "$out"
+          sha=$(shasum -a 256 "$out" | cut -d' ' -f1)
+          echo "sha256: $sha"
+          tag="brew-$VERSION"
+          if gh release view "$tag" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$tag" "$out" --clobber -R "$GITHUB_REPOSITORY"
+            gh release edit "$tag" --notes "darwin/arm64 pkmn.ai bundle of birch's brew (net only, temperature 1, min_prob 1), commit $GITHUB_SHA. sha256 $sha" -R "$GITHUB_REPOSITORY"
+          else
+            gh release create "$tag" "$out" --prerelease --target "$GITHUB_SHA" -R "$GITHUB_REPOSITORY" \
+              --title "brew $VERSION (pkmn.ai ADV bundle)" \
+              --notes "darwin/arm64 pkmn.ai bundle of birch's brew (net only, temperature 1, min_prob 1), commit $GITHUB_SHA. sha256 $sha"
+          fi
