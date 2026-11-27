@@ -3,12 +3,14 @@ process over stdin and stdout (https://pkmn.ai/llms.txt; the arena's side is
 pkmn/ai's arena/arbiter.ts), the net alone, no search, picking as the ladder
 bot does (python/play/showdown.py with --temperature 1 --min-prob 1: the
 softmax at the temperature, the choices under min_prob / n dropped, a draw).
-Modelled on oak's ataraxos/arena/main.py (magpie, Gen 1).
+No torch: the net is src/net.hpp's C++ forward pass (python/arena/actor.py),
+checked against torch's by tools/arena/check_net.py. Modelled on oak's
+ataraxos/arena/main.py (magpie, Gen 1).
 
-    python -m birch.arena.main --weights brew.npz [--threads N] [--temperature T] [--min-prob P]
+    python -m birch.arena.main --weights brew.bin [--threads N] [--temperature T] [--min-prob P]
 
-`--weights`: tools/arena/export_weights.py's file (a checkpoint's EMA state
-dict and its size name), loaded into birch.nn.causal.make_net.
+`--weights`: tools/arena/export_weights.py's .bin (a checkpoint's EMA
+weights).
 
 The protocol, as the arbiter runs it:
 - we print `/ready` once everything is loaded (60 s, or the game is lost);
@@ -308,33 +310,23 @@ class Game:
 
 
 def load(path, threads):
-    """The policy from export_weights.py's file as act(obs) -> numpy
-    (log-probs [n], value logits [3]); torch and birch load here."""
-    import torch
+    """The policy from export_weights.py's .bin as act(obs) -> numpy
+    (log-probs [n], value logits [3]): src/net.hpp's net, no torch."""
+    from birch.arena.actor import Actor
+    from birch.arena.actor import load as load_net
 
-    torch.set_num_threads(threads)
-    try:
-        torch.set_num_interop_threads(1)
-    except RuntimeError:
-        pass
-    from birch.nn.causal import SIZES, make_actor, make_net
-
-    z = np.load(path)
-    size = str(z["__size__"])
-    state = {k: torch.from_numpy(z[k].copy()) for k in z.files if k != "__size__"}
-    policy = make_net(SIZES[size]).to("cpu").eval()
-    policy.load_state_dict(state)  # strict: every key, every shape
+    net = load_net(path, threads)
+    c = net.config
 
     class Net:
         def __init__(self):
-            self.actor = make_actor(policy, 1, "cpu", amp=False)
+            self.actor = Actor(net, 1)
 
         def act(self, obs):
-            with torch.no_grad():
-                _, logp, value = self.actor.act(obs)
-            return logp[0].float().numpy(), value[0].float().numpy()
+            _, logp, value = self.actor.act(obs)
+            return logp[0], value[0]
 
-    return Net, size
+    return Net, f"d {c['d']}, depth {c['depth']}+{c['causal_depth']}, window {c['window']}"
 
 
 def warm_up(Net):
@@ -357,8 +349,8 @@ def main(argv=None):
     os.dup2(2, 1)
     sys.stdout = sys.stderr
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--weights", required=True, help="tools/arena/export_weights.py's file")
-    ap.add_argument("--threads", type=int, default=2, help="torch's intra-op threads")
+    ap.add_argument("--weights", required=True, help="tools/arena/export_weights.py's .bin")
+    ap.add_argument("--threads", type=int, default=2, help="the net's threads")
     ap.add_argument("--temperature", type=float, default=1.0)
     ap.add_argument("--min-prob", type=float, default=1.0, help="choices under this / n dropped (the best kept)")
     ap.add_argument("--seed", type=int, default=None)

@@ -1,7 +1,10 @@
 # birch's brew as a pkmn.ai bundle (tools/arena/, python/arena/,
-# 2026-11-27): builds the native darwin/arm64 bundle on Apple silicon (a
-# standalone CPython with torch and numpy, the extensions _core, _client and
-# _nn, the EMA weights from the private release brew-weights), plays it the
+# 2026-11-27): builds the native darwin/arm64 bundle on Apple silicon, no
+# torch (a standalone CPython with numpy, the extensions _core, _client, _nn
+# and _net, src/net.hpp's C++ net with the EMA weights from the private
+# release brew-weights), checks the C++ net against torch's on a recorded
+# stream of self-play decisions (tools/arena/check_net.py; torch only in a
+# throwaway venv, never in the bundle), plays it the
 # arena's way (pkmn/ai's sandbox.sb, a read-only bundle, a scrubbed
 # environment, scratch-only writes, SIGSTOP time-slicing; @pkmn/sim 0.11.0,
 # gen3ou on human ADV teams) against a random player and against itself,
@@ -26,6 +29,8 @@ env:
   WEIGHTS_TAG: brew-weights
   WEIGHTS: brew_ax2000_3950_ema.npz
   WEIGHTS_SHA256: f397aac46d728d9d1685159cc83c46786961244a488ac4f6f31327ae870c8a00
+  STREAM: brew_stream_ax2000_3950.npz  # check_net.py --record's, 8860 decisions (2026-11-27)
+  STREAM_SHA256: f4db31c53c6b938868f9b47784c194f38c21889063313efd0a5030a3e8830219
   HOENN_REF: 2f61594557a49120149860e4ae25dfc32e42da70  # hoenn main, 2026-11-27
   PKMN_AI_COMMIT: 878e9a3  # pkmn/ai's sandbox.sb (2026-11-17)
   PYTHON: "3.14"
@@ -47,30 +52,38 @@ jobs:
       - name: zstd
         run: command -v zstd || brew install zstd
 
-      - name: Standalone Python with torch and numpy
+      - name: Standalone Python with numpy (no torch)
         run: |
           uv python install "$PYTHON"
           base=$(cd "$(dirname "$(uv python find "$PYTHON")")/.." && pwd -P)  # the install, not uv's version symlink
           mkdir -p dist && cp -R "$base" dist/python
           test ! -L dist/python && test -x dist/python/bin/python3
-          uv pip install --python dist/python/bin/python3 --break-system-packages \
-            "torch==$TORCH" "numpy==$NUMPY" pybind11
-          dist/python/bin/python3 -c "import sys, numpy, torch; print(sys.version, numpy.__version__, torch.__version__)"
+          uv pip install --python dist/python/bin/python3 --break-system-packages "numpy==$NUMPY" pybind11
+          dist/python/bin/python3 -c "import sys, numpy; print(sys.version, numpy.__version__)"
 
-      - name: Extensions (_core, _client, _nn)
+      - name: Extensions (_core, _client, _nn, _net)
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DHOENN_DIR="$GITHUB_WORKSPACE/hoenn" \
             -DPython_EXECUTABLE="$PWD/dist/python/bin/python3"
-          cmake --build build --target _core _client _nn -j 3
+          cmake --build build --target _core _client _nn _net -j 3
           ls -l python/_ext/
 
-      - name: Weights (the private release)
+      - name: Weights (the private release) -> brew.bin
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download "$WEIGHTS_TAG" -R "$GITHUB_REPOSITORY" -p "$WEIGHTS" -D "$RUNNER_TEMP"
+          gh release download "$WEIGHTS_TAG" -R "$GITHUB_REPOSITORY" -p "$WEIGHTS" -p "$STREAM" -D "$RUNNER_TEMP"
           echo "$WEIGHTS_SHA256  $RUNNER_TEMP/$WEIGHTS" | shasum -a 256 -c
-          mv "$RUNNER_TEMP/$WEIGHTS" dist/brew.npz
+          echo "$STREAM_SHA256  $RUNNER_TEMP/$STREAM" | shasum -a 256 -c
+          dist/python/bin/python3 -I tools/arena/export_weights.py "$RUNNER_TEMP/$WEIGHTS" dist/brew.bin
+
+      - name: The C++ net against torch's (a throwaway venv; recorded decisions)
+        run: |
+          uv venv --python "$PYTHON" "$RUNNER_TEMP/ref"
+          uv pip install --python "$RUNNER_TEMP/ref/bin/python" "torch==$TORCH" "numpy==$NUMPY"
+          mkdir -p "$RUNNER_TEMP/pp" && ln -s "$GITHUB_WORKSPACE/python" "$RUNNER_TEMP/pp/birch"
+          PYTHONPATH="$RUNNER_TEMP/pp" "$RUNNER_TEMP/ref/bin/python" -s tools/arena/check_net.py \
+            "$RUNNER_TEMP/$WEIGHTS" dist/brew.bin --replay "$RUNNER_TEMP/$STREAM" --threads 3
 
       - name: Bundle
         run: tools/arena/bundle.sh dist
@@ -123,9 +136,9 @@ jobs:
           tag="brew-$VERSION"
           if gh release view "$tag" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
             gh release upload "$tag" "$out" --clobber -R "$GITHUB_REPOSITORY"
-            gh release edit "$tag" --notes "darwin/arm64 pkmn.ai bundle of birch's brew (net only, temperature 1, min_prob 1), commit $GITHUB_SHA. sha256 $sha" -R "$GITHUB_REPOSITORY"
+            gh release edit "$tag" --notes "darwin/arm64 pkmn.ai bundle of birch's brew (net only, C++ forward, no torch; temperature 1, min_prob 1), commit $GITHUB_SHA. sha256 $sha" -R "$GITHUB_REPOSITORY"
           else
             gh release create "$tag" "$out" --prerelease --target "$GITHUB_SHA" -R "$GITHUB_REPOSITORY" \
               --title "brew $VERSION (pkmn.ai ADV bundle)" \
-              --notes "darwin/arm64 pkmn.ai bundle of birch's brew (net only, temperature 1, min_prob 1), commit $GITHUB_SHA. sha256 $sha"
+              --notes "darwin/arm64 pkmn.ai bundle of birch's brew (net only, C++ forward, no torch; temperature 1, min_prob 1), commit $GITHUB_SHA. sha256 $sha"
           fi
