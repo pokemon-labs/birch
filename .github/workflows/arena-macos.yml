@@ -1,0 +1,138 @@
+# birch's pkmn.ai gen3ou bundle (python/arena/, 2026-11-28; from ataraxos's
+# workflow in oak): builds the native darwin/arm64 bundle, checks the GPU
+# forward against the CPU's on brew's net, plays it against a random player
+# the arena's way (sandbox.sb from pkmn/ai, a read-only bundle, a scrubbed
+# environment, scratch-only writes, SIGSTOP time-slicing; @pkmn/sim 0.11.0),
+# and with a `version` (manual runs only) attaches it to a GitHub release of
+# this (private) repo, which the arena fetches with a token. The weights are
+# brew's (ax2000 ckpt3950 EMA), from the private HF repo (secret HF_TOKEN).
+name: arena bundle (macOS)
+
+on:
+  push:
+    paths:
+      - "python/arena/**"
+      - "python/nn/cpp.py"
+      - "tests/showdown/arena.cjs"
+      - ".github/workflows/arena-macos.yml"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "release as birch-arena-VERSION (^[A-Za-z0-9][A-Za-z0-9._-]{0,11}$); empty: build and test only"
+        default: ""
+      games:
+        description: "test games against a random player"
+        default: "2"
+
+permissions:
+  contents: write  # the release
+
+env:
+  HF_REPO: opencover/birch-runs
+  NET: bots/brew/net_ax2000_3950.bin
+  PKMN_AI_COMMIT: 2e3d4fa  # pkmn/ai's sandbox.sb
+  PYTHON: "3.12"
+  NUMPY: "2.3.5"
+
+jobs:
+  bundle:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: pokemon-labs/hoenn
+          path: hoenn
+      - run: ln -s "$GITHUB_WORKSPACE/hoenn" ~/hoenn
+      - uses: astral-sh/setup-uv@v6
+      - run: brew install zstd
+
+      - name: Standalone Python with numpy (and pybind11 to build; the bundle drops it)
+        run: |
+          uv python install "$PYTHON"
+          base=$(cd "$(dirname "$(uv python find "$PYTHON")")/.." && pwd -P)
+          mkdir -p dist && cp -R "$base" dist/python
+          test ! -L dist/python && test -x dist/python/bin/python3
+          uv pip install --python dist/python/bin/python3 --break-system-packages "numpy==$NUMPY" pybind11
+          dist/python/bin/python3 -c "import numpy, sys; print(sys.version, numpy.__version__)"
+
+      - name: Metal kernels compile (offline)
+        run: |
+          if ! xcrun -sdk macosx -f metal > /dev/null 2>&1; then
+            xcodebuild -downloadComponent MetalToolchain > /dev/null 2>&1 || true
+          fi
+          if xcrun -sdk macosx -f metal > /dev/null 2>&1; then
+            xcrun -sdk macosx metal -Werror -c src/net_metal.metal -o "$RUNNER_TEMP/net_metal.air"
+          else
+            echo "::warning::no offline Metal compiler; the kernels are checked when the extension loads them"
+          fi
+
+      - name: Extensions (_core, _client, _nn, _net)
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DPython_EXECUTABLE="$PWD/dist/python/bin/python3"
+          cmake --build build --target _core _client _nn _net -j 3
+          ls python/_ext/
+
+      - name: Weights (brew's net file, private HF)
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          uvx --from huggingface_hub hf download "$HF_REPO" "$NET" --local-dir "$RUNNER_TEMP/net" > /dev/null
+          mv "$RUNNER_TEMP/net/$NET" dist/net.bin && ls -l dist/net.bin
+
+      - name: GPU forward vs the CPU's on brew's net (outside the sandbox)
+        run: |
+          mkdir -p "$RUNNER_TEMP/pkg" && ln -s "$PWD/python" "$RUNNER_TEMP/pkg/birch"
+          PYTHONPATH="$RUNNER_TEMP/pkg" dist/python/bin/python3 -c "
+          from birch.nn.cpp import load, check_gpu
+          net = load('dist/net.bin', 3)
+          why = net.set_gpu(True)
+          print('set_gpu:', why or 'on')
+          if not why:
+              print('check_gpu:', check_gpu(net))
+          "
+
+      - name: Bundle
+        run: python/arena/bundle.sh dist
+
+      - name: Play the arena's way
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/sim" && (cd "$RUNNER_TEMP/sim" && npm init -y > /dev/null && npm i @pkmn/sim@0.11.0 > /dev/null)
+          curl -fsSL "https://raw.githubusercontent.com/pkmn/ai/$PKMN_AI_COMMIT/arena/config/sandbox.sb" -o "$RUNNER_TEMP/sandbox.sb"
+          chmod -R a-w dist
+          scratch="$RUNNER_TEMP/scratch"
+          cat > "$RUNNER_TEMP/agent.sh" <<EOF
+          #!/bin/bash
+          # as /opt/arena/bin/arena and limit.c: a fresh scratch, a scrubbed environment, sandbox.sb
+          rm -rf "$scratch" && mkdir -p "$scratch" && cd "$scratch"
+          exec env -i HOME="$scratch" TMPDIR="$scratch" XDG_CACHE_HOME="$scratch" PATH=/opt/homebrew/bin:/usr/bin:/bin \
+            LANG=C.UTF-8 PYTHONHASHSEED=0 OMP_NUM_THREADS=10 MKL_NUM_THREADS=10 ARENA_MEMORY_LIMIT_MB=14336 \
+            /usr/bin/sandbox-exec -f "$RUNNER_TEMP/sandbox.sb" -D AGENT_RO_DIR="$PWD/dist" -D AGENT_SCRATCH_DIR="$scratch" \
+            "$PWD/dist/run"
+          EOF
+          chmod +x "$RUNNER_TEMP/agent.sh"
+          cd "$RUNNER_TEMP"
+          FORMAT=gen3ou NODE_PATH="$RUNNER_TEMP/sim/node_modules" node "$GITHUB_WORKSPACE/tests/showdown/arena.cjs" \
+            "${{ github.event.inputs.games || '2' }}" "$GITHUB_RUN_NUMBER" \
+            "$HOME/hoenn/teams/ou/sample-teams.txt" "$RUNNER_TEMP/agent.sh" random | tee games.txt
+          for f in arena-*-p1.err; do echo "== $f"; tail -c 4096 "$f"; done
+          echo "== the net's device"; grep -h -E "gpu (on|off)|loaded in" arena-*-p1.err | head -10 || true
+          ! grep -E 'forfeit|exit [1-9]|invalid [1-9]' games.txt
+
+      - name: Release
+        if: github.event.inputs.version != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ github.event.inputs.version }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,11}$ ]] || { echo "bad version"; exit 1; }
+          out="$RUNNER_TEMP/birch-arena-$VERSION.tar.zst"
+          tar -C dist -cf - . | zstd -19 -T0 -o "$out"
+          ls -l "$out"
+          echo "sha256: $(shasum -a 256 "$out" | cut -d' ' -f1)"
+          gh release create "birch-arena-$VERSION" "$out" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --prerelease --title "birch arena $VERSION" --notes "gen3ou bundle: brew's net (ax2000 ckpt3950 EMA), no search, temperature 1, min prob 1."
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/birch-arena-$VERSION" --jq '.assets[] | "asset: \(.name) \(.url)"'
