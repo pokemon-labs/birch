@@ -48,12 +48,12 @@ jobs:
           else
             echo "::warning::no offline Metal compiler; the kernels are checked when the extension loads them"
           fi
-      - name: Build _nn, _net
+      - name: Build _core, _nn, _net
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DPython_EXECUTABLE="$(which python)"
-          cmake --build build --target _nn _net -j 3
+          cmake --build build --target _core _nn _net -j 3
           pip install -e . --no-deps
       - name: torch vs C++ vs Metal
-        run: python tests/py/check_net.py --gpu auto | tee check.txt
+        run: set -o pipefail; python tests/py/check_net.py --gpu auto | tee check.txt
       - name: GPU ran?
         run: grep -q "GPU skipped" check.txt && echo "::warning::$(grep 'GPU skipped' check.txt)" || grep " gpu:" check.txt
