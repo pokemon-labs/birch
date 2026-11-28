@@ -120,6 +120,7 @@ jobs:
           for f in arena-*-p1.err; do echo "== $f"; tail -c 4096 "$f"; done
           echo "== the net's device"; grep -h -E "gpu (on|off)|loaded in" arena-*-p1.err | head -10 || true
           ! grep -E 'forfeit|exit [1-9]|invalid [1-9]' games.txt
+          ! grep -l 'client failed' arena-*-p1.err  # a bot that can't read the battle plays default all game
 
       - name: Release
         if: github.event.inputs.version != ''

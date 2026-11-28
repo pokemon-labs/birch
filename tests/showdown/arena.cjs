@@ -47,7 +47,7 @@ const INACTIVE = '|inactive|Time left: 150.0 sec this turn | 150.0 sec total | 0
 
 function packed() {
   const t = Teams.import(pool[prng.random(pool.length)]);
-  for (const s of t) s.ability = 'No Ability';
+  if (/^gen[12]/.test(FORMAT)) for (const s of t) s.ability = 'No Ability';  // no abilities before Gen 3
   return Teams.pack(t);
 }
 
