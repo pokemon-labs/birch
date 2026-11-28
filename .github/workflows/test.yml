@@ -104,6 +104,7 @@ jobs:
       - run: python tests/py/test_env.py
       - run: python tests/py/test_agents.py --battles 64 ~/hoenn/teams/ou/sample-teams.txt
       - run: python tests/py/test_causal.py --games 8 ~/hoenn/teams/ou/sample-teams.txt
+      - run: python tests/py/check_net.py --gpu off
       - run: python tests/py/test_resume.py
       - run: python tests/py/test_harness.py
       - run: python tests/py/test_client_failure.py
