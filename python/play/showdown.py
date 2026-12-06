@@ -635,6 +635,8 @@ class Bot:
         self.challenge_to = None  # the server's: our pending challenge, if any
         self.arena = args.server == "arena"
         self.arena_team = "?"  # the pool team last sent with /utm (arena)
+        self.arena_stopping = False  # draining on pkmn.bot (/cancelsearch sent, wait for |updatesearch| games: null)
+        self.arena_cancel_sent = False  # /cancelsearch sent on the current connection
         self.searching = False  # a ladder search is open (|updatesearch|)
         self.ladder_team = "?"  # the pool team the last search went with
         self.ladder_i = 0  # the next requeue's place in --ladder-delays
@@ -913,9 +915,10 @@ class Bot:
             say("schedule: game", self.schedule[b.sched][0], "over; next", self.sched_state()["next"])
             asyncio.get_running_loop().call_later(3, self.tick)
         if self.arena:
-            if self.room_for_more():
+            if not self.room_for_more():
+                self.arena_drain("games")
+            elif not self.arena_stopping:
                 self.send_team()
-            self.limit_reached()
             return
         if self.args.leave_after > 0:
             asyncio.get_running_loop().call_later(self.args.leave_after, self.send, "", f"/leave {room}")
@@ -950,7 +953,11 @@ class Bot:
             was, self.named = self.named, p[3] == "1"
             if self.arena:
                 if self.named and not was:
-                    self.send_team()
+                    if self.arena_stopping:
+                        self.arena_cancel_sent = True
+                        self.send("", "/cancelsearch")
+                    else:
+                        self.send_team()
                 return
             # the avatar once per login (|updateuser|NAME|NAMED|AVATAR|SETTINGS)
             if self.named and not was and self.args.avatar and (len(p) < 5 or p[4] != self.args.avatar):
@@ -962,6 +969,10 @@ class Bot:
         elif tag == "updatesearch":
             data = json.loads(p[2]) if len(p) > 2 and p[2] else {}
             self.searching = bool(data.get("searching"))
+            if self.arena and self.arena_stopping and self.arena_cancel_sent and not data.get("games"):
+                say("arena: |updatesearch| lists no games; exiting cleanly")
+                self.done = True
+                asyncio.ensure_future(self.ws.close())
         elif tag == "updatechallenges":
             data = json.loads(p[2])
             self.challenge_to = data.get("challengeTo")
@@ -1015,6 +1026,8 @@ class Bot:
             self.battles[room].out.write(json.dumps({"title": title, "team": team, "ckpt": self.args.ckpt}) + "\n")
             self.emit("battle", room=room, title=title, team=team, foe=foes[0] if foes else None,
                       mode=self.battles[room].mode)
+            if self.arena and not self.room_for_more():
+                self.arena_drain("games")
         self.battles[room].message(body)
 
     def battle(self, c):
@@ -1102,11 +1115,19 @@ class Bot:
         if cmd == "games":
             if c.get("n") == "off":
                 self.games_left = None
+                if self.arena and self.arena_stopping:
+                    self.arena_stopping = False
+                    self.arena_cancel_sent = False
+                    self.send("", "/search")
             elif c.get("n") is not None:
                 self.games_left = max(0, int(c["n"]))
-                if not self.room_for_more() and self.searching:
-                    self.send("", "/cancelsearch")
-                self.limit_reached()
+                if not self.room_for_more():
+                    if self.arena:
+                        self.arena_drain("games")
+                    elif self.searching:
+                        self.send("", "/cancelsearch")
+                if not self.arena:
+                    self.limit_reached()
             return dict(played=self.games, left=self.games_left)
         if cmd == "ladder":
             if not self.args.ladder:
@@ -1140,14 +1161,32 @@ class Bot:
             # after the room's /leave (and the arena's last messages) go out
             asyncio.get_running_loop().call_later(QUIT_AFTER + self.args.leave_after, lambda: asyncio.ensure_future(self.ws.close()))
 
+    def arena_drain(self, why):
+        """pkmn.bot stopping protocol: send |/cancelsearch, keep playing any
+        open battles and best-of sets, and exit once |updatesearch| lists no
+        games (https://pkmn.bot/docs/protocol.md)."""
+        if not self.arena_stopping:
+            say(f"{why}: sending /cancelsearch; draining open battles/sets")
+        self.arena_stopping = True
+        if self.named and not self.arena_cancel_sent:
+            self.arena_cancel_sent = True
+            self.send("", "/cancelsearch")
+
     def stop(self, why):
-        """SIGTERM / SIGINT: sends /cancelsearch, closes the socket and
-        quits (exit 0, so the box restart loops stop). Showdown keeps a
-        ladder search open after a disconnect (server/users.ts onDisconnect
-        cancels nothing), so a bare kill mid-search still gets a game
-        (2026-11-08). A battle in progress is abandoned; to finish it first,
-        botctl `games 0`."""
+        """SIGTERM / SIGINT: on pkmn.bot, sends /cancelsearch and drains open
+        battles/sets until |updatesearch| lists no games (a second signal
+        closes immediately). On Showdown, sends /cancelsearch, closes the
+        socket and quits (exit 0, so the box restart loops stop)."""
         if self.done:
+            return
+        if self.arena:
+            if self.arena_stopping or self.ws is None:
+                say(f"{why}: already stopping, closing now")
+                self.done = True
+                if self.ws is not None:
+                    asyncio.ensure_future(self.ws.close())
+                return
+            self.arena_drain(why)
             return
         say(f"{why}: cancelling any search, quitting")
         self.done = True
@@ -1206,8 +1245,17 @@ class Bot:
             ticker = loop.create_task(self.ticker())
             try:
                 await self.receive(ws)
+            except websockets.ConnectionClosed as e:
+                if self.arena and (ws.close_code == 4001 or (e.rcvd and e.rcvd.code == 4001)):
+                    say("disconnected (4001: another process logged in as the bot); exiting")
+                    self.done = True
+                    return
+                raise
             finally:
                 ticker.cancel()
+            if self.arena and ws.close_code == 4001:
+                say("disconnected (4001: another process logged in as the bot); exiting")
+                self.done = True
 
     async def receive(self, ws):
         async for text in ws:
@@ -1324,6 +1372,7 @@ def main():
         bot.heard.clear()
         bot.vet_queue, bot.vetting = [], None
         bot.named = False
+        bot.arena_cancel_sent = False
         bot.challenge_game = bot.challenge_sent = bot.challenge_to = None
         time.sleep(ARENA_RECONNECT if args.server == "arena" else RECONNECT)
 
