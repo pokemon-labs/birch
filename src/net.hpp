@@ -357,6 +357,7 @@ class Net {
   // The GPU forward on or off: "" when done, else why not (then off).
   std::string set_gpu(bool on);
   bool gpu() const { return bool(gpu_); }
+  std::string gpu_device() const;
 #endif
 
  private:

@@ -125,6 +125,15 @@ PYBIND11_MODULE(_net, m) {
                                return false;
 #endif
                              })
+      .def_property_readonly("gpu_device",
+                             [](const Net& net) -> std::string {
+#ifdef BIRCH_METAL
+                               return net.gpu_device();
+#else
+                               (void)net;
+                               return "";
+#endif
+                             })
       .def_property_readonly("timing",
                              [](const Net& net) {
                                py::dict d;

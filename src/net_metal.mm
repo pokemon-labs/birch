@@ -763,6 +763,11 @@ std::string Net::set_gpu(bool on) {
   }
 }
 
+std::string Net::gpu_device() const {
+  if (!gpu_ || !gpu_->dev) return "";
+  return std::string(gpu_->dev.name.UTF8String ?: "");
+}
+
 bool Net::metal_act(const Batch& b, float* K, float* V, int64_t S, float* logits, float* value) {
   const std::string why = gpu_->act(b, K, V, S, logits, value);
   if (why.empty()) return true;

@@ -1,39 +1,43 @@
 #!/usr/bin/env bash
-# Assembles pkmn.ai's native gen3ou bundle in DIST (2026-11-28, from
-# ataraxos's arena/bundle.sh in oak; the rules:
-# https://pkmn.ai/rules, an executable ./run at the root, <= 500 MiB
-# unpacked and compressed, <= 25,000 entries). DIST must already hold
-# python/ (a standalone CPython with numpy installed) and net.bin
-# (python/nn/export.py's); the extensions _core, _client, _nn and _net
-# must be built for that Python (python/_ext/). Adds:
+# Assembles pkmn.ai's native gen3ou search bundle in DIST (https://pkmn.ai/rules:
+# an executable ./run at the root, <= 500 MiB unpacked and compressed,
+# <= 25,000 entries). DIST must already hold python/ (a standalone CPython with
+# numpy installed) and net.bin (python/nn/export.py's); the extensions _core,
+# _client, _env, _nn and _net must be built for that Python (python/_ext/).
+# Adds:
 #
-#   run                 the entry point (python/arena/main.py, --gpu)
+#   run                 the entry point (python/arena/main.py, --gpu, rd_mat)
+#   teams.txt           the history sampler's team pool
 #   app/birch/          the torch-free modules and the extensions
 #
 # then prunes the Python, strips and (macOS) ad-hoc signs the binaries and
 # prints the size. OMP_DIR (macOS): libomp's prefix, copied in beside the
 # extensions that link it.
 #
-#   python/arena/bundle.sh DIST
+#   python/arena/bundle.sh DIST [POOL_FILE]
 set -euo pipefail
-[ $# -eq 1 ] || { sed -n 2,16p "$0"; exit 2; }
+[ $# -ge 1 ] && [ $# -le 2 ] || { sed -n 2,17p "$0"; exit 2; }
 here=$(cd "$(dirname "$0")/.." && pwd)  # python/ (the package birch)
+repo=$(cd "$here/.." && pwd)
 dist=$1
+pool=${2:-$repo/teams/selfplay/adv_ou_teams_showdown.txt}
 py=$dist/python/bin/python3
 [ -x "$py" ] || { echo "no $py" >&2; exit 1; }
 [ -f "$dist/net.bin" ] || { echo "no $dist/net.bin" >&2; exit 1; }
+[ -f "$pool" ] || { echo "no $pool" >&2; exit 1; }
 tag=$("$py" -c 'import sysconfig; print(sysconfig.get_config_var("EXT_SUFFIX"))')
 
 app=$dist/app/birch
 rm -rf "$dist/app"
 mkdir -p "$app/_ext" "$app/nn" "$app/arena"
-cp "$here/__init__.py" "$here/client.py" "$app/"
+cp "$here/__init__.py" "$here/client.py" "$here/env.py" "$app/"
 cp "$here/_ext/__init__.py" "$app/_ext/"
-for m in _core _client _nn _net; do
+for m in _core _client _env _nn _net; do
   cp "$here/_ext/$m$tag" "$app/_ext/"
 done
 cp "$here/nn/__init__.py" "$here/nn/cpp.py" "$here/nn/export.py" "$app/nn/"
-cp "$here"/arena/{__init__,main}.py "$app/arena/"
+cp "$here"/arena/{__init__,main,search}.py "$app/arena/"
+cp "$pool" "$dist/teams.txt"
 
 if [ "$(uname)" = Darwin ]; then
   for so in "$app"/_ext/*.so; do
@@ -48,12 +52,13 @@ if [ "$(uname)" = Darwin ]; then
   done
 fi
 
-cat > "$dist/run" <<'EOF'
+run_args="${RUN_ARGS:---algo rd_mat --depth 4 --rounds 4 --budget 512 --budget-tiers 256,512,1024,2048 --target-sec 8.0 --temp 1.0 --clip 0.5 --rollout-temp 1.0 --rollout-clip 0.0}"
+cat > "$dist/run" <<EOF
 #!/bin/bash
-# pkmn.ai's entry point: birch's gen3ou bot (python/arena/main.py).
-DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-export PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1 PYTHONPATH="$DIR/app"
-exec "$DIR/python/bin/python3" -s -u -m birch.arena.main --net "$DIR/net.bin" --gpu "$@"
+# pkmn.ai entry point: birch/magpie gen3ou Metal search bot (birch.arena.main).
+DIR="\$(cd "\$(dirname "\${BASH_SOURCE[0]}")" && pwd)"
+export PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1 PYTHONPATH="\$DIR/app"
+exec "\$DIR/python/bin/python3" -s -u -m birch.arena.main --net "\$DIR/net.bin" --pool "\$DIR/teams.txt" --gpu $run_args "\$@"
 EOF
 chmod +x "$dist/run"
 
