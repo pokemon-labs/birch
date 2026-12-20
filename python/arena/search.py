@@ -339,7 +339,10 @@ class NativeSearch:
 
     def _actor(self, battles: int) -> cpp.Actor:
         if self.actor is None or self.actor.slots < 2 * battles:
-            self.actor = cpp.Actor(self.net, max(battles, 64), rng=self.rng)
+            # Round battles to a multiple of 4 so K/V byte size is a multiple of
+            # macOS arm64's 16 KiB page size (enables zero-copy Metal KV cache).
+            b = ((max(battles, 64) + 3) // 4) * 4
+            self.actor = cpp.Actor(self.net, b, rng=self.rng)
         return self.actor
 
     def _run_chunked(self, actor: cpp.Actor, obs: dict, key: np.ndarray, t: np.ndarray, decide: bool):
@@ -360,35 +363,16 @@ class NativeSearch:
         return np.concatenate(logits_parts, axis=0), np.concatenate(val_parts, axis=0)
 
     def prefill(self, actor: cpp.Actor, keys: np.ndarray, lay: dict) -> int:
-        """Runs each world/type's history summaries into `actor`'s KV cache at
-        `keys` via `_net.act(..., decide=False)`. Returns total summary rows run."""
-        summaries = lay["summaries"]
-        off = lay["offsets"]
-        count = np.diff(summaries)
+        """Runs every world/type's history summaries into `actor`'s KV cache at
+        `keys` in one batched causal prefill call. Returns total summary rows run."""
+        summaries = np.asarray(lay["summaries"], dtype=np.int64)
+        t0 = np.asarray(lay["t0"], dtype=np.int64)
         actor.game[keys] = 0
-        actor.t[keys] = lay["t0"].astype(np.int64)
-        tokens = lay["tokens"]
-        req = lay["request"]
-        evals = 0
-        steps = int(count.max()) if len(count) else 0
-        for j in range(steps):
-            w = np.flatnonzero(count > j)
-            s = summaries[w] + j
-            parts = [tokens[off[si] : off[si + 1]] for si in s]
-            lens = np.array([len(x) for x in parts], np.int64)
-            flat = np.concatenate(parts) if len(parts) and lens.sum() else tokens[:0]
-            offs = np.r_[0, np.cumsum(lens)].astype(np.int64)
-            sub = {
-                "tokens": flat,
-                "offsets": offs,
-                "request": req[s],
-                "choices": np.zeros((len(w), CHOICES), np.uint8),
-                "n": np.ones(len(w), np.uint8),
-            }
-            k = keys[w]
-            self._run_chunked(actor, sub, k, actor.t[k], decide=False)
-            evals += len(w)
-        return evals
+        if len(keys) == 0 or summaries[-1] == 0:
+            actor.t[keys] = t0
+            return 0
+        actor.prefill(summaries, lay["tokens"], lay["offsets"], lay["request"], keys, t0)
+        return int(summaries[-1])
 
     def _act_rollout_step(self, actor: cpp.Actor, obs: dict) -> tuple[np.ndarray, np.ndarray, int]:
         """Run one batched rollout step (chunked by `act_rows`), returning

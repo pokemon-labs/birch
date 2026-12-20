@@ -87,7 +87,8 @@ jobs:
             xcodebuild -downloadComponent MetalToolchain > /dev/null 2>&1 || true
           fi
           if xcrun -sdk macosx -f metal > /dev/null 2>&1; then
-            xcrun -sdk macosx metal -Werror -c src/net_metal.metal -o "$RUNNER_TEMP/net_metal.air"
+            xcrun -sdk macosx metal -Werror -c src/net_metal.metal -o "$RUNNER_TEMP/net_metal_f32.air"
+            xcrun -sdk macosx metal -Werror -DF16=1 -c src/net_metal.metal -o "$RUNNER_TEMP/net_metal_f16.air"
           else
             echo "::warning::no offline Metal compiler; the kernels are checked when the extension loads them"
           fi
@@ -145,12 +146,17 @@ jobs:
           print('=== CPU benchmark ===')
           warm_up(net, batch_size=64, bench=True, batches=(1, 16, 64), prefill_batches=(6,), iters=2, emit=print)
           why = net.set_gpu(True)
-          print('set_gpu:', why or f'on ({net.gpu_device})')
+          print('set_gpu fp32:', why or f'on ({net.gpu_device})')
           if not why:
-              ok, diff = check_gpu(net)
-              print('check_gpu:', ok, diff)
-              assert ok, f'GPU parity failed: {diff}'
-              print('=== Metal GPU benchmark ===')
+              ok, diff = check_gpu(net, fp16=False)
+              print('check_gpu fp32:', ok, diff)
+              assert ok, f'GPU fp32 parity failed: {diff}'
+              print('=== Metal GPU FP32 benchmark ===')
+              warm_up(net, batch_size=512, bench=True, batches=(1, 16, 64, 256, 512), prefill_batches=(6, 64), iters=5, emit=print)
+              ok16, diff16 = check_gpu(net, fp16=True)
+              print('check_gpu fp16:', ok16, diff16)
+              assert ok16, f'GPU fp16 parity failed: {diff16}'
+              print('=== Metal GPU FP16 benchmark ===')
               warm_up(net, batch_size=512, bench=True, batches=(1, 16, 64, 256, 512), prefill_batches=(6, 64), iters=5, emit=print)
           "
 

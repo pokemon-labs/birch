@@ -292,6 +292,16 @@ struct Batch {
   const int64_t* t = nullptr;
 };
 
+struct PrefillBatch {
+  int64_t Y = 0;
+  const int64_t* seq_offsets = nullptr;  // [Y + 1]
+  const int16_t* tokens = nullptr;       // [total_lines, COLUMNS]
+  const int64_t* offsets = nullptr;      // [N + 1]
+  const int16_t* request = nullptr;      // [N, REQUEST_FIELDS]
+  const int64_t* keys = nullptr;         // [Y]
+  const int64_t* t0 = nullptr;           // [Y]
+};
+
 class Net {
  public:
   explicit Net(const std::string& path) : w_(path) {
@@ -347,6 +357,41 @@ class Net {
     if (bad_) throw std::out_of_range("net: an index past its table (tokens, request or state)");
   }
 
+  // Batched causal prefill: runs all Y sequences' summaries in one pass and
+  // writes each sequence's last min(T, R) keys/values into K, V [L, S, R, d].
+  void prefill(const PrefillBatch& pb, float* K, float* V, int64_t S) {
+    const int d = c_.d, Y = int(pb.Y);
+    if (Y == 0) return;
+    for (int i = 0; i < Y; i++) {
+      if (pb.seq_offsets[i + 1] < pb.seq_offsets[i]) throw std::out_of_range("net: seq_offsets");
+      if (pb.keys[i] < 0 || pb.keys[i] >= S) throw std::out_of_range("net: cache key");
+      if (pb.t0[i] < 0) throw std::out_of_range("net: t0");
+    }
+    const int64_t N = pb.seq_offsets[Y];
+    if (N == 0) return;
+    const auto tic = std::chrono::steady_clock::now();
+    calls_++;
+    rows_ += N;
+    bad_ = false;
+#ifdef BIRCH_METAL
+    if (gpu_ && metal_prefill(pb, K, V, S)) {
+      seconds_ += std::chrono::duration<double>(std::chrono::steady_clock::now() - tic).count();
+      if (bad_) throw std::out_of_range("net: an index past its table (tokens, request or state)");
+      return;
+    }
+#endif
+    Batch sb;
+    sb.D = N;
+    sb.tokens = pb.tokens;
+    sb.offsets = pb.offsets;
+    sb.request = pb.request;
+    std::vector<float> x(size_t(N) * d);
+    summarize(sb, x.data());
+    causal_prefill(pb, x.data(), K, V, S);
+    seconds_ += std::chrono::duration<double>(std::chrono::steady_clock::now() - tic).count();
+    if (bad_) throw std::out_of_range("net: an index past its table (tokens, request or state)");
+  }
+
   // act's totals: calls, rows, wall seconds, the GPU's own seconds
   int64_t calls() const { return calls_; }
   int64_t rows() const { return rows_; }
@@ -355,8 +400,10 @@ class Net {
 
 #ifdef BIRCH_METAL
   // The GPU forward on or off: "" when done, else why not (then off).
-  std::string set_gpu(bool on);
+  // With fp16=true, weights and activations use half with float32 accumulation.
+  std::string set_gpu(bool on, bool fp16 = false);
   bool gpu() const { return bool(gpu_); }
+  bool gpu_fp16() const;
   std::string gpu_device() const;
 #endif
 
@@ -370,6 +417,7 @@ class Net {
 #ifdef BIRCH_METAL
   std::shared_ptr<MetalForward> gpu_;
   bool metal_act(const Batch& b, float* K, float* V, int64_t S, float* logits, float* value);
+  bool metal_prefill(const PrefillBatch& pb, float* K, float* V, int64_t S);
 #endif
 
   // tables
@@ -791,6 +839,46 @@ class Net {
       feed_forward(L, x, D, h, f);
     }
     norm_rows(x, D, out_norm_, x);
+  }
+
+  void causal_prefill(const PrefillBatch& pb, float* x, float* K, float* V, int64_t S) {
+    const int d = c_.d, Y = int(pb.Y), R = this->R();
+    const int64_t N = pb.seq_offsets[Y];
+    for (int s = 0; s < Y; s++) {
+      const int64_t s0 = pb.seq_offsets[s], T = pb.seq_offsets[s + 1] - s0;
+      for (int64_t i = 0; i < T; i++) {
+        const float* p = pos_ + std::min<int64_t>(pb.t0[s] + i, c_.max_pos - 1) * d;
+        for (int j = 0; j < d; j++) x[size_t(s0 + i) * d + j] += p[j];
+      }
+    }
+    std::vector<float> h(size_t(N) * d), qkv(size_t(N) * 3 * d), a(size_t(N) * d), f;
+    for (size_t l = 0; l < causal_layers_.size(); l++) {
+      const Layer& L = causal_layers_[l];
+      norm_rows(x, N, L.n1, h.data());
+      gemm(h.data(), N, d, L.qkv.w, 3 * d, L.qkv.b, qkv.data());
+      parallel_for(Y, [&](int64_t s) {
+        thread_local std::vector<float> sc;
+        const int64_t s0 = pb.seq_offsets[s], T = pb.seq_offsets[s + 1] - s0;
+        if (T == 0) return;
+        const float* base = qkv.data() + s0 * 3 * d;
+        for (int64_t i = 0; i < T; i++) {
+          const int64_t lo = i > R ? i - R : 0;
+          attend(base + i * 3 * d, 3 * d, 1, base + lo * 3 * d + d, base + lo * 3 * d + 2 * d, 3 * d, int(i - lo + 1),
+                 nullptr, a.data() + (s0 + i) * d, d, sc);
+        }
+        float* kc = K + ((int64_t(l) * S + pb.keys[s]) * R) * d;
+        float* vc = V + ((int64_t(l) * S + pb.keys[s]) * R) * d;
+        const int64_t first_store = T > R ? T - R : 0;
+        for (int64_t j = first_store; j < T; j++) {
+          const int64_t slot = (pb.t0[s] + j) % R;
+          std::memcpy(kc + slot * d, base + j * 3 * d + d, size_t(d) * 4);
+          std::memcpy(vc + slot * d, base + j * 3 * d + 2 * d, size_t(d) * 4);
+        }
+      });
+      gemm(a.data(), N, d, L.out.w, d, L.out.b, h.data());
+      for (int64_t j = 0; j < N * d; j++) x[j] += h[j];
+      feed_forward(L, x, N, h, f);
+    }
   }
 
   // ---- 3. the decision block ----

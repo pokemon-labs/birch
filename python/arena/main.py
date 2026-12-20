@@ -522,7 +522,8 @@ def warm_up(
     max_b = max(
         [batch_size, *(batches if bench else ()), *(prefill_batches if bench else ())]
     )
-    a = Actor(net, (max_b + 1) // 2, rng=rng)
+    # Round battles to a multiple of 4 so K/V are page-size-aligned for zero-copy Metal.
+    a = Actor(net, (((max_b + 1) // 2 + 3) // 4) * 4, rng=rng)
     # Cold warmup pass (allocates Metal buffers / compiles pipelines)
     wb0 = min(max_b, max(2, int(batch_size)))
     obs0 = probe_obs(rng, D=wb0, lines=lines)
@@ -551,7 +552,9 @@ def warm_up(
         return rps
 
     dev_label = (
-        f"gpu {net.gpu_device or 'Metal'}" if net.gpu else "cpu"
+        f"gpu {net.gpu_device or 'Metal'}{' fp16' if net.gpu_fp16 else ' fp32'}"
+        if net.gpu
+        else "cpu"
     )
     emit(
         f"bench ({dev_label}, lines={lines}): "
@@ -594,6 +597,12 @@ def main(argv=None) -> int:
         action=argparse.BooleanOptionalAction,
         default=False,
         help="Run the net on Metal GPU (checked against CPU at startup)",
+    )
+    ap.add_argument(
+        "--fp16",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Use FP16 weights/activations with FP32 accumulation on Metal GPU",
     )
 
     # Search algorithm & shared settings
@@ -670,8 +679,8 @@ def main(argv=None) -> int:
     net = load(a.net, a.threads)
     if a.gpu:
         t_gpu = time.monotonic()
-        ok, how = check_gpu(net)
-        dev_name = f" ({net.gpu_device})" if (ok and net.gpu_device) else ""
+        ok, how = check_gpu(net, fp16=a.fp16)
+        dev_name = f" ({net.gpu_device}{', fp16' if net.gpu_fp16 else ', fp32'})" if (ok and net.gpu_device) else ""
         log(
             f"gpu {'on' if ok else 'off'}{dev_name}: "
             + (

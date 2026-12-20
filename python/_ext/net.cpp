@@ -20,7 +20,11 @@
 #include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
 
+#include <unistd.h>
+
 #include <algorithm>
+#include <cstdlib>
+#include <cstring>
 #include <string>
 
 #include "net.hpp"
@@ -85,6 +89,22 @@ PYBIND11_MODULE(_net, m) {
 #endif
       },
       py::arg("n"));
+  m.def(
+      "alloc_cache",
+      [](py::ssize_t L, py::ssize_t S, py::ssize_t R, py::ssize_t d) {
+        if (L <= 0 || S <= 0 || R <= 0 || d <= 0) throw std::invalid_argument("alloc_cache: positive dims required");
+        const long ps = ::sysconf(_SC_PAGESIZE);
+        const size_t page = ps > 0 ? size_t(ps) : 16384;
+        const size_t bytes = size_t(L) * size_t(S) * size_t(R) * size_t(d) * sizeof(float);
+        const size_t alloc_bytes = (bytes + page - 1) & ~(page - 1);
+        void* ptr = nullptr;
+        if (::posix_memalign(&ptr, page, std::max(alloc_bytes, page)) != 0 || !ptr)
+          throw std::bad_alloc();
+        std::memset(ptr, 0, bytes);
+        py::capsule free_when_done(ptr, [](void* p) { std::free(p); });
+        return py::array_t<float>({L, S, R, d}, static_cast<float*>(ptr), free_when_done);
+      },
+      py::arg("L"), py::arg("S"), py::arg("R"), py::arg("d"));
   py::class_<Net>(m, "Net")
       .def(py::init<std::string>(), py::arg("path"))
       .def_property_readonly("config",
@@ -107,19 +127,29 @@ PYBIND11_MODULE(_net, m) {
                              })
       .def(
           "set_gpu",
-          [](Net& net, bool on) -> std::string {
+          [](Net& net, bool on, bool fp16) -> std::string {
 #ifdef BIRCH_METAL
-            return net.set_gpu(on);
+            return net.set_gpu(on, fp16);
 #else
             (void)net;
+            (void)fp16;
             return on ? "not built with Metal (macOS only)" : "";
 #endif
           },
-          py::arg("on"))
+          py::arg("on"), py::arg("fp16") = false)
       .def_property_readonly("gpu",
                              [](const Net& net) {
 #ifdef BIRCH_METAL
                                return net.gpu();
+#else
+                               (void)net;
+                               return false;
+#endif
+                             })
+      .def_property_readonly("gpu_fp16",
+                             [](const Net& net) {
+#ifdef BIRCH_METAL
+                               return net.gpu_fp16();
 #else
                                (void)net;
                                return false;
@@ -195,5 +225,38 @@ PYBIND11_MODULE(_net, m) {
             return py::make_tuple(logits, value);
           },
           py::arg("tokens"), py::arg("offsets"), py::arg("request"), py::arg("state"), py::arg("choices"),
-          py::arg("n"), py::arg("keys"), py::arg("t"), py::arg("K"), py::arg("V"), py::arg("decide") = true);
+          py::arg("n"), py::arg("keys"), py::arg("t"), py::arg("K"), py::arg("V"), py::arg("decide") = true)
+      .def(
+          "prefill",
+          [](Net& net, In<int64_t> seq_offsets, In<int16_t> tokens, In<int64_t> offsets, In<int16_t> request,
+             In<int64_t> keys, In<int64_t> t0, py::array K, py::array V) {
+            const py::ssize_t Y = keys.shape(0);
+            expect(seq_offsets, {Y + 1}, "seq_offsets");
+            expect(keys, {Y}, "keys");
+            expect(t0, {Y}, "t0");
+            const int64_t* so = seq_offsets.data();
+            const py::ssize_t N = Y > 0 ? py::ssize_t(so[Y]) : 0;
+            if (Y > 0 && (so[0] != 0 || N < 0)) throw std::invalid_argument("prefill: seq_offsets");
+            expect(tokens, {-1, COLUMNS}, "tokens");
+            expect(offsets, {N + 1}, "offsets");
+            expect(request, {N, REQUEST_FIELDS}, "request");
+            const int64_t* off = offsets.data();
+            if (N > 0 && (off[0] < 0 || off[N] > tokens.shape(0))) throw std::invalid_argument("prefill: offsets");
+            py::ssize_t sk = 0, sv = 0;
+            float* k = cache(K, net, sk, "K");
+            float* v = cache(V, net, sv, "V");
+            if (sk != sv) throw std::invalid_argument("prefill: K and V differ");
+            PrefillBatch pb;
+            pb.Y = Y;
+            pb.seq_offsets = so;
+            pb.tokens = tokens.data();
+            pb.offsets = off;
+            pb.request = request.data();
+            pb.keys = keys.data();
+            pb.t0 = t0.data();
+            py::gil_scoped_release release;
+            net.prefill(pb, k, v, sk);
+          },
+          py::arg("seq_offsets"), py::arg("tokens"), py::arg("offsets"), py::arg("request"), py::arg("keys"),
+          py::arg("t0"), py::arg("K"), py::arg("V"));
 }

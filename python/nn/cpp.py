@@ -39,8 +39,8 @@ class Actor:
         self.c = c
         self.R = c["window"] - 1
         self.slots = battles * 2
-        self.k = np.zeros((c["causal_depth"], self.slots, self.R, c["d"]), np.float32)
-        self.v = np.zeros_like(self.k)
+        self.k = _net.alloc_cache(c["causal_depth"], self.slots, self.R, c["d"])
+        self.v = _net.alloc_cache(c["causal_depth"], self.slots, self.R, c["d"])
         self.t = np.zeros(self.slots, np.int64)
         self.game = np.full(self.slots, -1, np.int64)
         self.rng = rng if rng is not None else np.random.default_rng()
@@ -60,6 +60,11 @@ class Actor:
         self.t[key] = t + 1
         return out
 
+    def prefill(self, seq_offsets, tokens, offsets, request, keys, t0):
+        """Batched causal prefill for `len(keys)` sequences; advances t."""
+        self.net.prefill(seq_offsets, tokens, offsets, request, keys, t0, self.k, self.v)
+        self.t[keys] = t0 + np.diff(seq_offsets)
+
     def act(self, obs, greedy=False):
         D = len(obs["n"])
         if D == 0:
@@ -71,14 +76,14 @@ class Actor:
         return picks, logp, value
 
 
-def load(path, threads=None, gpu=False):
+def load(path, threads=None, gpu=False, fp16=False):
     """The net from export.py's file, its loops on `threads` threads; with
     `gpu`, on the GPU when check_gpu passes (else the CPU, with a warning)."""
     if threads:
         _net.set_threads(int(threads))
     net = _net.Net(path)
     if gpu:
-        ok, how = check_gpu(net)
+        ok, how = check_gpu(net, fp16=fp16)
         if not ok:
             import warnings
             warnings.warn(f"net: the GPU is off ({how})")
@@ -104,11 +109,13 @@ def probe_obs(rng, D=24, lines=40):
             "state": state, "choices": choices, "n": n}
 
 
-def check_gpu(net, seed=0, tol=2e-3):
+def check_gpu(net, seed=0, tol=None, fp16=False):
     """The GPU forward against the CPU's on random batches (random caches,
     positions before and past the window, a prefill): (ok, the max
     difference over each output's scale, or why the GPU is off).
     Leaves the net on the GPU only when ok."""
+    if tol is None:
+        tol = 3e-2 if fp16 else 2e-3
     rng = np.random.default_rng(seed)
     c = net.config
     R, L, d = c["window"] - 1, c["causal_depth"], c["d"]
@@ -116,18 +123,21 @@ def check_gpu(net, seed=0, tol=2e-3):
     for step in range(3):
         obs = probe_obs(rng)
         D = len(obs["n"])
-        S = 2 * D + 4
-        k = rng.standard_normal((L, S, R, d)).astype(np.float32)
-        v = rng.standard_normal((L, S, R, d)).astype(np.float32)
+        S = ((2 * D + 7) // 4) * 4
+        k_init = rng.standard_normal((L, S, R, d)).astype(np.float32)
+        v_init = rng.standard_normal((L, S, R, d)).astype(np.float32)
         keys = rng.permutation(S)[:D].astype(np.int64)
         t = rng.integers(0, 3 * R + 2, D).astype(np.int64)
         st = obs["state"] if c["state"] else None
         out = {}
         for gpu in (False, True):
-            why = net.set_gpu(gpu)
+            why = net.set_gpu(gpu, fp16) if gpu else net.set_gpu(False)
             if why:
                 return False, why
-            kk, vv = k.copy(), v.copy()
+            kk = _net.alloc_cache(L, S, R, d)
+            vv = _net.alloc_cache(L, S, R, d)
+            kk[...] = k_init
+            vv[...] = v_init
             res = net.act(obs["tokens"], obs["offsets"], obs["request"], st, obs["choices"], obs["n"], keys, t,
                           kk, vv, step != 2)
             out[gpu] = (res, kk, vv)
@@ -143,6 +153,32 @@ def check_gpu(net, seed=0, tol=2e-3):
                 return False, "legal sets differ"
             diffs += [rel(np.where(fin, r0[0], 0), np.where(fin, r1[0], 0)), rel(r0[1], r1[1])]
         worst = max(worst, max(float(x) for x in diffs))
+
+    # Also verify batched causal prefill parity
+    Y = 6
+    seq_lens = rng.integers(1, min(R, 12) + 1, Y)
+    seq_off = np.r_[0, np.cumsum(seq_lens)].astype(np.int64)
+    p_obs = probe_obs(rng, D=int(seq_off[-1]), lines=24)
+    S = 16
+    p_keys = rng.permutation(S)[:Y].astype(np.int64)
+    p_t0 = rng.integers(0, 2 * R, Y).astype(np.int64)
+    p_out = {}
+    for gpu in (False, True):
+        why = net.set_gpu(gpu, fp16) if gpu else net.set_gpu(False)
+        if why:
+            return False, why
+        kk = _net.alloc_cache(L, S, R, d)
+        vv = _net.alloc_cache(L, S, R, d)
+        net.prefill(seq_off, p_obs["tokens"], p_obs["offsets"], p_obs["request"], p_keys, p_t0, kk, vv)
+        p_out[gpu] = (kk, vv)
+    pk0, pv0 = p_out[False]
+    pk1, pv1 = p_out[True]
+    worst = max(
+        worst,
+        float(np.abs(pk0 - pk1).max() / max(1.0, float(np.abs(pk0).max()))),
+        float(np.abs(pv0 - pv1).max() / max(1.0, float(np.abs(pv0).max()))),
+    )
+
     ok = worst <= tol
-    net.set_gpu(ok)
+    net.set_gpu(ok, fp16) if ok else net.set_gpu(False)
     return ok, worst

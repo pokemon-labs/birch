@@ -58,7 +58,7 @@ cat > "$dist/run" <<EOF
 # pkmn.ai entry point: birch/magpie gen3ou Metal search bot (birch.arena.main).
 DIR="\$(cd "\$(dirname "\${BASH_SOURCE[0]}")" && pwd)"
 export PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1 PYTHONPATH="\$DIR/app"
-exec "\$DIR/python/bin/python3" -s -u -m birch.arena.main --net "\$DIR/net.bin" --pool "\$DIR/teams.txt" --gpu $run_args "\$@"
+exec "\$DIR/python/bin/python3" -s -u -m birch.arena.main --net "\$DIR/net.bin" --pool "\$DIR/teams.txt" --gpu --fp16 $run_args "\$@"
 EOF
 chmod +x "$dist/run"
 
