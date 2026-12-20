@@ -66,7 +66,7 @@ class NativeSearchConfig:
     use_avg: bool = True
     # Action selection (temp applied before clip)
     temp: float = 1.0
-    clip: float = 0.5
+    clip: float = 1.0
     rollout_temp: float = 1.0
     rollout_clip: float = 0.0
     greedy: bool = False

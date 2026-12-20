@@ -627,7 +627,7 @@ def main(argv=None) -> int:
         "--min-prob",
         dest="clip",
         type=float,
-        default=0.5,
+        default=1.0,
         help="Zero actions with prob < clip / k before sampling (0=off, 1=uniform)",
     )
     ap.add_argument("--rollout-temp", type=float, default=1.0)

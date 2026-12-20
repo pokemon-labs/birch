@@ -52,7 +52,7 @@ if [ "$(uname)" = Darwin ]; then
   done
 fi
 
-run_args="${RUN_ARGS:---algo rd_mat --depth 4 --rounds 4 --budget 512 --budget-tiers 256,512,1024,2048 --target-sec 8.0 --temp 1.0 --clip 0.5 --rollout-temp 1.0 --rollout-clip 0.0}"
+run_args="${RUN_ARGS:---algo rd_mat --depth 4 --rounds 4 --budget 512 --budget-tiers 256,512,1024,2048 --target-sec 8.0 --temp 1.0 --clip 1.0 --rollout-temp 1.0 --rollout-clip 0.0}"
 cat > "$dist/run" <<EOF
 #!/bin/bash
 # pkmn.ai entry point: birch/magpie gen3ou Metal search bot (birch.arena.main).
