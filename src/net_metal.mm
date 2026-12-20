@@ -1,21 +1,11 @@
 // src/net.hpp's forward pass on the GPU: the same math as Net::act and
 // Net::prefill, every layer on Metal (the kernels: src/net_metal.metal).
 // Supports float32 (default, matches CPU to ~1e-5) and FP16 mixed-precision
-// (fp16=true: half weights/activations, float32 accumulation & norms/softmax).
-//
-// Optimizations:
-// - MTLResourceStorageModePrivate for weights and all intermediate activations
-//   (enables Apple Silicon GPU memory compression).
-// - Zero-copy KV cache via newBufferWithBytesNoCopy when K/V are page-aligned
-//   with no duplicate keys in the batch (eliminates ~65-130 MB/call memcpy).
-// - Small-tile GEMM (16x32) for small M / narrow N (causal layers, query, root).
-// - Fused update_norm + causal position add.
-// - Batched parallel causal prefill (one command buffer for all history turns).
+// GEMM (fp16=true: half GEMM weights + half GEMM tiles with float32
+// accumulation and float32 activation buffers/norms/attention/KV cache).
 
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
-
-#include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
@@ -49,14 +39,14 @@ inline uint16_t float_to_f16(float f) {
   if (exp <= 0) {
     if (exp < -10) return uint16_t(sign);
     mant = (mant | 0x00800000u) >> (1 - exp);
-    if ((mant & 0x00001000u) && ((mant & 0x00002FFFu) != 0x00001000u)) mant += 0x00002000u;
+    if ((mant & 0x00001000u) && ((mant & 0x00003FFFu) != 0x00001000u)) mant += 0x00002000u;
     return uint16_t(sign | (mant >> 13));
   }
   if (exp >= 31) {
-    if (exp == 143 && mant != 0) return uint16_t(sign | 0x7E00u | (mant >> 13));  // NaN
-    return uint16_t(sign | 0x7C00u);                                              // Inf
+    if (exp == 143 && mant != 0) return uint16_t(sign | 0x7E00u | (mant >> 13));
+    return uint16_t(sign | 0x7C00u);
   }
-  if ((mant & 0x00001000u) && ((mant & 0x00002FFFu) != 0x00001000u)) {
+  if ((mant & 0x00001000u) && ((mant & 0x00003FFFu) != 0x00001000u)) {
     mant += 0x00002000u;
     if (mant & 0x00800000u) {
       mant = 0;
@@ -87,11 +77,11 @@ struct AttnArgs {
   float scale;
 };
 struct CausalArgs {
-  uint32_t rows, d, heads, R, direct_kv;
+  uint32_t rows, d, heads, R;
   float scale;
 };
 struct PrefillAttnArgs {
-  uint32_t d, heads, R, direct_kv;
+  uint32_t d, heads, R;
   float scale;
 };
 struct HeadArgs {
@@ -129,12 +119,12 @@ struct Buf {
   }
 };
 
-// Private (GPU-only) buffer that only grows — enables GPU memory compression
+// Private (GPU-only) float32 activation buffer that only grows
 struct PrivBuf {
   id<MTLBuffer> b = nil;
   size_t cap = 0;
-  void ensure(id<MTLDevice> dev, size_t n_elems, size_t elem_bytes) {
-    const size_t bytes = std::max<size_t>(n_elems * elem_bytes, 64);
+  void ensure(id<MTLDevice> dev, size_t n_floats) {
+    const size_t bytes = std::max<size_t>(n_floats * sizeof(float), 64);
     if (bytes > cap) {
       const size_t c = std::max(bytes, cap + cap / 2);
       b = [dev newBufferWithLength:c options:MTLResourceStorageModePrivate];
@@ -175,17 +165,16 @@ struct Emit {
 struct MetalForward {
   Net& net;
   bool fp16 = false;
-  size_t elem_bytes = 4;
-  size_t page_size = 16384;
 
   id<MTLDevice> dev = nil;
   id<MTLCommandQueue> queue = nil;
-  id<MTLComputePipelineState> p_gemm = nil, p_gemm_small = nil, p_norm = nil, p_embed = nil, p_slots = nil,
-                              p_attend = nil, p_causal = nil, p_prefill = nil, p_heads = nil;
-  id<MTLBuffer> params = nil;
+  id<MTLComputePipelineState> p_gemm = nil, p_norm = nil, p_embed = nil, p_slots = nil, p_attend = nil, p_causal = nil,
+                              p_prefill = nil, p_heads = nil;
+  id<MTLBuffer> params = nil;    // float32 parameters (Private)
+  id<MTLBuffer> params_w = nil;  // GEMM weights: half (Private) when fp16, else same as params
   std::mutex mu;
 
-  // Parameter offsets (in elements, not bytes)
+  // Parameter offsets (in elements)
   std::vector<float> P;
   uint32_t tab[SLOTS] = {}, hp_w = 0, hp_b = 0;
   Lin line1, line2, header, move_scalars, mon_scalars, value_head, query, key;
@@ -196,26 +185,19 @@ struct MetalForward {
   uint32_t gender = 0, ability = 0, item = 0;
   uint32_t value_token = 0, h_type = 0, weather = 0, type_emb = 0, lock = 0, state_type = 0, choice_key = 0;
 
-  // GPU-only private activation scratch
+  // GPU-only private float32 activation scratch
   PrivBuf e, m, lines, xu, h, qkv, att, f, hist, xd, qv, kr;
   // Shared CPU<->GPU buffers
-  Buf lidx, lhp, ustart, umask, uts, utc, uoff, ucoef, posoff, keys_b, t_b, seq_start;
-  Buf kc, vc, nk, nv;  // fallback KV scratch when K/V aren't page-aligned or have duplicate keys
+  Buf lidx, lhp, ustart, umask, uts, utc, uoff, ucoef, posoff, valid, seq_start, t0_b;
+  Buf kc, vc, nk, nv;
   Buf dstart, dts, dtc, doff, dcoef, nrows, qrows, krows, tgt, chb, nn, lo, vo;
 
-  // Generation counter for O(D) duplicate-key detection
-  std::vector<uint32_t> seen_key;
-  uint32_t seen_gen = 1;
-
-  MetalForward(Net& n, bool use_fp16) : net(n), fp16(use_fp16), elem_bytes(use_fp16 ? 2 : 4) {
-    const long ps = ::sysconf(_SC_PAGESIZE);
-    page_size = ps > 0 ? size_t(ps) : 16384;
-  }
+  MetalForward(Net& n, bool use_fp16) : net(n), fp16(use_fp16) {}
 
   // ---- parameters ----
 
   uint32_t put(const float* p, size_t n) {
-    const size_t o = (P.size() + 15) & ~size_t(15);  // 16-element aligned (32B fp16 / 64B fp32)
+    const size_t o = (P.size() + 15) & ~size_t(15);  // 16-element aligned
     if (o + n >= (size_t(1) << 31)) throw std::runtime_error("net (Metal): parameters past 2^31 elements");
     P.resize(o + n, 0.f);
     if (n) std::memcpy(P.data() + o, p, n * 4);
@@ -293,7 +275,6 @@ struct MetalForward {
 
       std::string why;
       p_gemm = pipeline(lib, "gemm", why);
-      p_gemm_small = pipeline(lib, "gemm_small", why);
       p_norm = pipeline(lib, "layer_norm", why);
       p_embed = pipeline(lib, "embed", why);
       p_slots = pipeline(lib, "line_slots", why);
@@ -305,26 +286,32 @@ struct MetalForward {
 
       build();
 
-      // Upload parameters to Private (GPU-only) memory via one-time blit
+      // Upload float32 parameters (and float16 mirror when fp16=true) to Private GPU memory
       const size_t n_elems = P.size();
-      const size_t bytes = n_elems * elem_bytes;
-      id<MTLBuffer> staging = nil;
+      const size_t bytes32 = n_elems * sizeof(float);
+      id<MTLBuffer> staging32 = [dev newBufferWithBytes:P.data() length:bytes32 options:MTLResourceStorageModeShared];
+      if (!staging32) return "out of memory for parameter staging";
+      params = [dev newBufferWithLength:bytes32 options:MTLResourceStorageModePrivate];
+      if (!params) return "out of memory for private parameters";
+
+      id<MTLBuffer> staging16 = nil;
       if (fp16) {
         std::vector<uint16_t> hP(n_elems);
         for (size_t i = 0; i < n_elems; i++) hP[i] = float_to_f16(P[i]);
-        staging = [dev newBufferWithBytes:hP.data() length:bytes options:MTLResourceStorageModeShared];
+        const size_t bytes16 = n_elems * sizeof(uint16_t);
+        staging16 = [dev newBufferWithBytes:hP.data() length:bytes16 options:MTLResourceStorageModeShared];
+        params_w = [dev newBufferWithLength:bytes16 options:MTLResourceStorageModePrivate];
+        if (!staging16 || !params_w) return "out of memory for fp16 parameters";
       } else {
-        staging = [dev newBufferWithBytes:P.data() length:bytes options:MTLResourceStorageModeShared];
+        params_w = params;
       }
       P.clear();
       P.shrink_to_fit();
-      if (!staging) return "out of memory for parameter staging";
 
-      params = [dev newBufferWithLength:bytes options:MTLResourceStorageModePrivate];
-      if (!params) return "out of memory for private parameters";
       id<MTLCommandBuffer> cb = [queue commandBuffer];
       id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
-      [blit copyFromBuffer:staging sourceOffset:0 toBuffer:params destinationOffset:0 size:bytes];
+      [blit copyFromBuffer:staging32 sourceOffset:0 toBuffer:params destinationOffset:0 size:bytes32];
+      if (fp16) [blit copyFromBuffer:staging16 sourceOffset:0 toBuffer:params_w destinationOffset:0 size:n_elems * 2];
       [blit endEncoding];
       [cb commit];
       [cb waitUntilCompleted];
@@ -485,24 +472,6 @@ struct MetalForward {
     }
   }
 
-  // ---- helpers ----
-
-  bool can_direct_kv(const int64_t* keys, int64_t count, float* K, float* V, int64_t S, size_t kv_bytes) {
-    if ((uintptr_t(K) % page_size) != 0 || (uintptr_t(V) % page_size) != 0 || (kv_bytes % page_size) != 0)
-      return false;
-    if (seen_key.size() < size_t(S)) seen_key.assign(size_t(S), 0);
-    if (++seen_gen == 0) {
-      std::fill(seen_key.begin(), seen_key.end(), 0);
-      seen_gen = 1;
-    }
-    for (int64_t i = 0; i < count; i++) {
-      const size_t k = size_t(keys[i]);
-      if (seen_key[k] == seen_gen) return false;  // duplicate key in batch
-      seen_key[k] = seen_gen;
-    }
-    return true;
-  }
-
   // ---- dispatches ----
 
   static void groups(id<MTLComputeCommandEncoder> enc, size_t n) {
@@ -516,24 +485,18 @@ struct MetalForward {
   void gemm_gpu(id<MTLComputeCommandEncoder> enc, id<MTLBuffer> x, uint32_t lda, id<MTLBuffer> rows, uint32_t M,
                 const Lin& W, bool bias, id<MTLBuffer> y, bool gelu, bool accumulate) {
     if (M == 0) return;
-    const uint32_t tg64 = ((uint32_t(W.out) + 63) / 64) * ((M + 63) / 64);
-    const bool use_small = (M <= 32) || (tg64 < 32);
-    [enc setComputePipelineState:(use_small ? p_gemm_small : p_gemm)];
+    const size_t w_bytes = fp16 ? 2 : 4;
+    [enc setComputePipelineState:p_gemm];
     [enc setBuffer:x offset:0 atIndex:0];
-    [enc setBuffer:params offset:size_t(W.w) * elem_bytes atIndex:1];
-    [enc setBuffer:params offset:size_t(bias && W.bias ? W.b : 0) * elem_bytes atIndex:2];
+    [enc setBuffer:params_w offset:size_t(W.w) * w_bytes atIndex:1];
+    [enc setBuffer:params offset:size_t(bias && W.bias ? W.b : 0) * 4 atIndex:2];
     [enc setBuffer:y offset:0 atIndex:3];
     [enc setBuffer:(rows ? rows : params) offset:0 atIndex:4];
     const GemmArgs a{M, uint32_t(W.out), uint32_t(W.in), lda, uint32_t(bias && W.bias), uint32_t(rows != nil),
                      uint32_t(gelu), uint32_t(accumulate)};
     args(enc, a, 5);
-    if (use_small) {
-      [enc dispatchThreadgroups:MTLSizeMake((W.out + 31) / 32, (M + 15) / 16, 1)
-          threadsPerThreadgroup:MTLSizeMake(TG, 1, 1)];
-    } else {
-      [enc dispatchThreadgroups:MTLSizeMake((W.out + 63) / 64, (M + 63) / 64, 1)
-          threadsPerThreadgroup:MTLSizeMake(TG, 1, 1)];
-    }
+    [enc dispatchThreadgroups:MTLSizeMake((W.out + 63) / 64, (M + 63) / 64, 1)
+        threadsPerThreadgroup:MTLSizeMake(TG, 1, 1)];
   }
 
   void norm_gpu(id<MTLComputeCommandEncoder> enc, id<MTLBuffer> x, id<MTLBuffer> y, uint32_t rows, const Nrm& n,
@@ -542,8 +505,8 @@ struct MetalForward {
     [enc setComputePipelineState:p_norm];
     [enc setBuffer:x offset:0 atIndex:0];
     [enc setBuffer:y offset:0 atIndex:1];
-    [enc setBuffer:params offset:size_t(n.w) * elem_bytes atIndex:2];
-    [enc setBuffer:params offset:size_t(n.b) * elem_bytes atIndex:3];
+    [enc setBuffer:params offset:size_t(n.w) * 4 atIndex:2];
+    [enc setBuffer:params offset:size_t(n.b) * 4 atIndex:3];
     [enc setBuffer:(src ? src : params) offset:0 atIndex:4];
     [enc setBuffer:(dst ? dst : params) offset:0 atIndex:5];
     [enc setBuffer:params offset:0 atIndex:6];
@@ -592,7 +555,6 @@ struct MetalForward {
     }
   }
 
-  // Shared prep for lines + update encoder over D rows
   void prep_summaries(int D, const int16_t* tokens, const int64_t* offsets, const int16_t* request, uint32_t& NL,
                       uint32_t& Nu) {
     Net& n = net;
@@ -617,9 +579,9 @@ struct MetalForward {
         std::copy(v, v + SLOTS, lv + (line0[i] + l) * SLOTS);
       }
     });
-    e.ensure(dev, size_t(NL) * SLOTS * fd, elem_bytes);
-    m.ensure(dev, size_t(NL) * c.line_ff, elem_bytes);
-    lines.ensure(dev, size_t(NL) * d, elem_bytes);
+    e.ensure(dev, size_t(NL) * SLOTS * fd);
+    m.ensure(dev, size_t(NL) * c.line_ff);
+    lines.ensure(dev, size_t(NL) * d);
 
     constexpr int PRE = 2 + REQUEST_TOKENS;
     uint32_t* us = ustart.get<uint32_t>(dev, size_t(D) + 1);
@@ -690,38 +652,25 @@ struct MetalForward {
       uint32_t NL = 0, Nu = 0;
       prep_summaries(D, b.tokens, b.offsets, b.request, NL, Nu);
 
-      // 3. causal step: positions, keys, and (only if unaligned/duplicate) KV gather
       uint32_t* po = posoff.get<uint32_t>(dev, D);
-      uint32_t* kb = keys_b.get<uint32_t>(dev, D);
-      uint32_t* tb = t_b.get<uint32_t>(dev, D);
-      for (int i = 0; i < D; i++) {
-        po[i] = pos + uint32_t(std::min<int64_t>(b.t[i], c.max_pos - 1) * d);
-        kb[i] = uint32_t(b.keys[i]);
-        tb[i] = uint32_t(b.t[i]);
-      }
-
-      const size_t layer_kv_elems = size_t(S) * size_t(R) * size_t(d);
-      const size_t kv_bytes = size_t(L) * layer_kv_elems * sizeof(float);
-      const bool direct = can_direct_kv(b.keys, D, K, V, S, kv_bytes);
+      uint32_t* va = valid.get<uint32_t>(dev, D);
       const size_t per = size_t(D) * R * d;
-      float *kc_ = nullptr, *vc_ = nullptr, *nk_ = nullptr, *nv_ = nullptr;
-      if (!direct) {
-        kc_ = kc.get<float>(dev, size_t(L) * per);
-        vc_ = vc.get<float>(dev, size_t(L) * per);
-        nk_ = nk.get<float>(dev, size_t(L) * D * d);
-        nv_ = nv.get<float>(dev, size_t(L) * D * d);
-        parallel_for(D, [&](int64_t i) {
-          const int64_t v = std::min<int64_t>(b.t[i], R);
-          for (int l = 0; l < L; l++) {
-            const size_t src = ((size_t(l) * S + b.keys[i]) * R) * d, dst = size_t(l) * per + size_t(i) * R * d;
-            std::memcpy(kc_ + dst, K + src, size_t(v) * d * 4);
-            std::memcpy(vc_ + dst, V + src, size_t(v) * d * 4);
-          }
-        });
-      }
-      hist.ensure(dev, size_t(D) * d, elem_bytes);
+      float* kc_ = kc.get<float>(dev, size_t(L) * per);
+      float* vc_ = vc.get<float>(dev, size_t(L) * per);
+      float* nk_ = nk.get<float>(dev, size_t(L) * D * d);
+      float* nv_ = nv.get<float>(dev, size_t(L) * D * d);
+      parallel_for(D, [&](int64_t i) {
+        po[i] = pos + uint32_t(std::min<int64_t>(b.t[i], c.max_pos - 1) * d);
+        const int64_t v = std::min<int64_t>(b.t[i], R);
+        va[i] = uint32_t(v);
+        for (int l = 0; l < L; l++) {
+          const size_t src = ((size_t(l) * S + b.keys[i]) * R) * d, dst = size_t(l) * per + size_t(i) * R * d;
+          std::memcpy(kc_ + dst, K + src, size_t(v) * d * 4);
+          std::memcpy(vc_ + dst, V + src, size_t(v) * d * 4);
+        }
+      });
+      hist.ensure(dev, size_t(D) * d);
 
-      // 4. decision block tokens
       const int T = 2 + REQUEST_TOKENS + (c.state ? STATE_TOKENS : 0);
       const uint32_t Nd = decide ? uint32_t(D * T) : 0;
       if (decide) {
@@ -770,32 +719,22 @@ struct MetalForward {
             if (target != 0) tg_[i * CHOICES + k] = n.idx(target, REQUEST_TOKENS);
           }
         });
-        xd.ensure(dev, size_t(Nd) * d, elem_bytes);
-        qv.ensure(dev, size_t(D) * d, elem_bytes);
-        kr.ensure(dev, size_t(D) * REQUEST_TOKENS * d, elem_bytes);
+        xd.ensure(dev, size_t(Nd) * d);
+        qv.ensure(dev, size_t(D) * d);
+        kr.ensure(dev, size_t(D) * REQUEST_TOKENS * d);
         lo.get<float>(dev, size_t(D) * CHOICES);
         vo.get<float>(dev, size_t(D) * 3);
       }
 
       const uint32_t Nmax = std::max(Nu, std::max(Nd, uint32_t(D)));
-      xu.ensure(dev, size_t(Nu) * d, elem_bytes);
-      h.ensure(dev, size_t(Nmax) * d, elem_bytes);
-      qkv.ensure(dev, size_t(Nmax) * 3 * d, elem_bytes);
-      att.ensure(dev, size_t(Nmax) * d, elem_bytes);
-      f.ensure(dev, size_t(Nmax) * c.ff, elem_bytes);
+      xu.ensure(dev, size_t(Nu) * d);
+      h.ensure(dev, size_t(Nmax) * d);
+      qkv.ensure(dev, size_t(Nmax) * 3 * d);
+      att.ensure(dev, size_t(Nmax) * d);
+      f.ensure(dev, size_t(Nmax) * c.ff);
 
       std::string failed;
       @autoreleasepool {
-        id<MTLBuffer> k_buf = nil, v_buf = nil;
-        if (direct) {
-          k_buf = [dev newBufferWithBytesNoCopy:K length:kv_bytes options:MTLResourceStorageModeShared deallocator:nil];
-          v_buf = [dev newBufferWithBytesNoCopy:V length:kv_bytes options:MTLResourceStorageModeShared deallocator:nil];
-          if (!k_buf || !v_buf) return "failed to wrap K/V no-copy";
-        } else {
-          k_buf = kc.b;
-          v_buf = vc.b;
-        }
-
         id<MTLCommandBuffer> cb = [queue commandBuffer];
         id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
 
@@ -807,19 +746,17 @@ struct MetalForward {
           gemm_gpu(enc, h.b, uint32_t(d), nil, uint32_t(D), Ly.qkv, true, qkv.b, false, false);
           [enc setComputePipelineState:p_causal];
           [enc setBuffer:qkv.b offset:0 atIndex:0];
-          const size_t kv_off = (direct ? size_t(l) * layer_kv_elems : size_t(l) * per) * sizeof(float);
-          [enc setBuffer:k_buf offset:kv_off atIndex:1];
-          [enc setBuffer:v_buf offset:kv_off atIndex:2];
-          [enc setBuffer:keys_b.b offset:0 atIndex:3];
-          [enc setBuffer:t_b.b offset:0 atIndex:4];
-          [enc setBuffer:att.b offset:0 atIndex:5];
-          [enc setBuffer:(direct ? params : nk.b) offset:(direct ? 0 : size_t(l) * D * d * 4) atIndex:6];
-          [enc setBuffer:(direct ? params : nv.b) offset:(direct ? 0 : size_t(l) * D * d * 4) atIndex:7];
-          const CausalArgs ca{uint32_t(D), uint32_t(d), uint32_t(c.heads), uint32_t(R), uint32_t(direct),
+          [enc setBuffer:kc.b offset:size_t(l) * per * 4 atIndex:1];
+          [enc setBuffer:vc.b offset:size_t(l) * per * 4 atIndex:2];
+          [enc setBuffer:valid.b offset:0 atIndex:3];
+          [enc setBuffer:att.b offset:0 atIndex:4];
+          [enc setBuffer:nk.b offset:size_t(l) * D * d * 4 atIndex:5];
+          [enc setBuffer:nv.b offset:size_t(l) * D * d * 4 atIndex:6];
+          const CausalArgs ca{uint32_t(D), uint32_t(d), uint32_t(c.heads), uint32_t(R),
                               1.f / std::sqrt(float(d / c.heads))};
-          args(enc, ca, 8);
+          args(enc, ca, 7);
           groups(enc, (size_t(D) * c.heads + 3) / 4);
-          if (!decide && l == L - 1) break;  // prefill only needs the K/V writes
+          if (!decide && l == L - 1) break;
           gemm_gpu(enc, att.b, uint32_t(d), nil, uint32_t(D), Ly.out, true, hist.b, false, true);
           norm_gpu(enc, hist.b, h.b, uint32_t(D), Ly.n2, nil, nil);
           gemm_gpu(enc, h.b, uint32_t(d), nil, uint32_t(D), Ly.lin1, true, f.b, true, false);
@@ -861,16 +798,14 @@ struct MetalForward {
       }  // @autoreleasepool
       if (!failed.empty()) return failed;
 
-      if (!direct) {
-        parallel_for(D, [&](int64_t i) {
-          const int64_t slot = b.t[i] % R;
-          for (int l = 0; l < L; l++) {
-            const size_t dst = ((size_t(l) * S + b.keys[i]) * R + slot) * d, src = (size_t(l) * D + i) * d;
-            std::memcpy(K + dst, nk_ + src, size_t(d) * 4);
-            std::memcpy(V + dst, nv_ + src, size_t(d) * 4);
-          }
-        });
-      }
+      parallel_for(D, [&](int64_t i) {
+        const int64_t slot = b.t[i] % R;
+        for (int l = 0; l < L; l++) {
+          const size_t dst = ((size_t(l) * S + b.keys[i]) * R + slot) * d, src = (size_t(l) * D + i) * d;
+          std::memcpy(K + dst, nk_ + src, size_t(d) * 4);
+          std::memcpy(V + dst, nv_ + src, size_t(d) * 4);
+        }
+      });
       if (decide) {
         std::memcpy(logits, [lo.b contents], size_t(D) * CHOICES * 4);
         std::memcpy(value, [vo.b contents], size_t(D) * 3 * 4);
@@ -893,48 +828,30 @@ struct MetalForward {
       prep_summaries(N, pb.tokens, pb.offsets, pb.request, NL, Nu);
 
       uint32_t* ss = seq_start.get<uint32_t>(dev, size_t(Y) + 1);
-      uint32_t* kb = keys_b.get<uint32_t>(dev, Y);
-      uint32_t* tb = t_b.get<uint32_t>(dev, Y);
+      uint32_t* tb = t0_b.get<uint32_t>(dev, Y);
       uint32_t* po = posoff.get<uint32_t>(dev, N);
       for (int s = 0; s < Y; s++) {
         ss[s] = uint32_t(pb.seq_offsets[s]);
-        kb[s] = uint32_t(pb.keys[s]);
         tb[s] = uint32_t(pb.t0[s]);
         const int64_t s0 = pb.seq_offsets[s], T = pb.seq_offsets[s + 1] - s0;
         for (int64_t i = 0; i < T; i++) po[s0 + i] = pos + uint32_t(std::min<int64_t>(pb.t0[s] + i, c.max_pos - 1) * d);
       }
       ss[Y] = uint32_t(N);
 
-      const size_t layer_kv_elems = size_t(S) * size_t(R) * size_t(d);
-      const size_t kv_bytes = size_t(L) * layer_kv_elems * sizeof(float);
-      const bool direct = can_direct_kv(pb.keys, Y, K, V, S, kv_bytes);
       const size_t per = size_t(Y) * R * d;
-      float *kc_ = nullptr, *vc_ = nullptr;
-      if (!direct) {
-        kc_ = kc.get<float>(dev, size_t(L) * per);
-        vc_ = vc.get<float>(dev, size_t(L) * per);
-      }
+      float* kc_ = kc.get<float>(dev, size_t(L) * per);
+      float* vc_ = vc.get<float>(dev, size_t(L) * per);
 
       const uint32_t Nmax = std::max(Nu, uint32_t(N));
-      hist.ensure(dev, size_t(N) * d, elem_bytes);
-      xu.ensure(dev, size_t(Nu) * d, elem_bytes);
-      h.ensure(dev, size_t(Nmax) * d, elem_bytes);
-      qkv.ensure(dev, size_t(Nmax) * 3 * d, elem_bytes);
-      att.ensure(dev, size_t(Nmax) * d, elem_bytes);
-      f.ensure(dev, size_t(Nmax) * c.ff, elem_bytes);
+      hist.ensure(dev, size_t(N) * d);
+      xu.ensure(dev, size_t(Nu) * d);
+      h.ensure(dev, size_t(Nmax) * d);
+      qkv.ensure(dev, size_t(Nmax) * 3 * d);
+      att.ensure(dev, size_t(Nmax) * d);
+      f.ensure(dev, size_t(Nmax) * c.ff);
 
       std::string failed;
       @autoreleasepool {
-        id<MTLBuffer> k_buf = nil, v_buf = nil;
-        if (direct) {
-          k_buf = [dev newBufferWithBytesNoCopy:K length:kv_bytes options:MTLResourceStorageModeShared deallocator:nil];
-          v_buf = [dev newBufferWithBytesNoCopy:V length:kv_bytes options:MTLResourceStorageModeShared deallocator:nil];
-          if (!k_buf || !v_buf) return "failed to wrap K/V no-copy";
-        } else {
-          k_buf = kc.b;
-          v_buf = vc.b;
-        }
-
         id<MTLCommandBuffer> cb = [queue commandBuffer];
         id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
 
@@ -947,17 +864,14 @@ struct MetalForward {
           [enc setComputePipelineState:p_prefill];
           [enc setBuffer:qkv.b offset:0 atIndex:0];
           [enc setBuffer:seq_start.b offset:0 atIndex:1];
-          [enc setBuffer:keys_b.b offset:0 atIndex:2];
-          [enc setBuffer:t_b.b offset:0 atIndex:3];
-          [enc setBuffer:att.b offset:0 atIndex:4];
-          const size_t kv_off = (direct ? size_t(l) * layer_kv_elems : size_t(l) * per) * sizeof(float);
-          [enc setBuffer:k_buf offset:kv_off atIndex:5];
-          [enc setBuffer:v_buf offset:kv_off atIndex:6];
-          const PrefillAttnArgs pa{uint32_t(d), uint32_t(c.heads), uint32_t(R), uint32_t(direct),
-                                   1.f / std::sqrt(float(d / c.heads))};
-          args(enc, pa, 7);
+          [enc setBuffer:t0_b.b offset:0 atIndex:2];
+          [enc setBuffer:att.b offset:0 atIndex:3];
+          [enc setBuffer:kc.b offset:size_t(l) * per * 4 atIndex:4];
+          [enc setBuffer:vc.b offset:size_t(l) * per * 4 atIndex:5];
+          const PrefillAttnArgs pa{uint32_t(d), uint32_t(c.heads), uint32_t(R), 1.f / std::sqrt(float(d / c.heads))};
+          args(enc, pa, 6);
           groups(enc, size_t(Y) * c.heads);
-          if (l == L - 1) break;  // final layer only writes K/V
+          if (l == L - 1) break;
           gemm_gpu(enc, att.b, uint32_t(d), nil, uint32_t(N), Ly.out, true, hist.b, false, true);
           norm_gpu(enc, hist.b, h.b, uint32_t(N), Ly.n2, nil, nil);
           gemm_gpu(enc, h.b, uint32_t(d), nil, uint32_t(N), Ly.lin1, true, f.b, true, false);
@@ -976,24 +890,22 @@ struct MetalForward {
       }  // @autoreleasepool
       if (!failed.empty()) return failed;
 
-      if (!direct) {
-        parallel_for(Y, [&](int64_t s) {
-          const int64_t T = pb.seq_offsets[s + 1] - pb.seq_offsets[s];
-          if (T == 0) return;
-          const int64_t first_store = T > R ? T - R : 0;
-          for (int l = 0; l < L; l++) {
-            float* kd = K + ((size_t(l) * S + pb.keys[s]) * R) * d;
-            float* vd = V + ((size_t(l) * S + pb.keys[s]) * R) * d;
-            const float* ks = kc_ + (size_t(l) * per + size_t(s) * R * d);
-            const float* vs = vc_ + (size_t(l) * per + size_t(s) * R * d);
-            for (int64_t j = first_store; j < T; j++) {
-              const int64_t slot = (pb.t0[s] + j) % R;
-              std::memcpy(kd + slot * d, ks + slot * d, size_t(d) * 4);
-              std::memcpy(vd + slot * d, vs + slot * d, size_t(d) * 4);
-            }
+      parallel_for(Y, [&](int64_t s) {
+        const int64_t T = pb.seq_offsets[s + 1] - pb.seq_offsets[s];
+        if (T == 0) return;
+        const int64_t first_store = T > R ? T - R : 0;
+        for (int l = 0; l < L; l++) {
+          float* kd = K + ((size_t(l) * S + pb.keys[s]) * R) * d;
+          float* vd = V + ((size_t(l) * S + pb.keys[s]) * R) * d;
+          const float* ks = kc_ + (size_t(l) * per + size_t(s) * R * d);
+          const float* vs = vc_ + (size_t(l) * per + size_t(s) * R * d);
+          for (int64_t j = first_store; j < T; j++) {
+            const int64_t slot = (pb.t0[s] + j) % R;
+            std::memcpy(kd + slot * d, ks + slot * d, size_t(d) * 4);
+            std::memcpy(vd + slot * d, vs + slot * d, size_t(d) * 4);
           }
-        });
-      }
+        }
+      });
       return "";
     }
   }
@@ -1021,7 +933,8 @@ bool Net::gpu_fp16() const { return gpu_ && gpu_->fp16; }
 
 std::string Net::gpu_device() const {
   if (!gpu_ || !gpu_->dev) return "";
-  return std::string(gpu_->dev.name.UTF8String ?: "");
+  const char* s = gpu_->dev.name.UTF8String;
+  return std::string(s ? s : "");
 }
 
 bool Net::metal_act(const Batch& b, float* K, float* V, int64_t S, float* logits, float* value) {
