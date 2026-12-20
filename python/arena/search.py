@@ -286,12 +286,15 @@ def gather_rows(obs: dict, rows: np.ndarray, keys=("request", "state", "choices"
     return out
 
 
+_OBS_ROW_KEYS = ("battle", "game", "player", "request", "state", "choices", "n")
+
+
 def subset_obs(obs: dict, rows: np.ndarray) -> dict:
-    """Slice a full rollout decisions dict to `rows`."""
+    """Slice a full rollout decisions dict to `rows` (ignoring episode-end keys)."""
     off = obs["offsets"]
     parts = [obs["tokens"][off[r] : off[r + 1]] for r in rows]
     lens = np.array([len(x) for x in parts], np.int64)
-    out = {k: v[rows] for k, v in obs.items() if k not in ("tokens", "offsets")}
+    out = {k: obs[k][rows] for k in _OBS_ROW_KEYS if k in obs}
     out["tokens"] = np.concatenate(parts) if len(parts) else obs["tokens"][:0]
     out["offsets"] = np.r_[0, np.cumsum(lens)].astype(np.int64)
     return out

@@ -407,8 +407,10 @@ class Game:
                     c, self.actor, 0, obs, logp[0], budget=budget
                 )
                 if res is not None:
-                    sp, spol, _sq, _sv = res
+                    sp, spol, _sq, sv = res
                     pick, pol = sp, spol.astype(np.float64)
+                    if math.isfinite(float(sv)):
+                        win = min(1.0, max(0.0, 0.5 * (float(sv) + 1.0)))
                     how = f"{self.search.cfg.algo}:b{budget}"
                     nodes = self.search.last_rollouts
                 else:
