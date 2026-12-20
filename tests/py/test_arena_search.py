@@ -212,6 +212,7 @@ def test_native_search_all_algos(bin_path: str):
             reps=1,
             rd_iters=50,
             mmd_iters=100,
+            act_rows=4,
         )
         search = NativeSearch(net, [TEAMS], cfg, shards=2, threads=2, seed=42)
         res = search.search_client(c, actor, 0, obs, logp[0])
