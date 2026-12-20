@@ -24,8 +24,8 @@ on:
   workflow_dispatch:
     inputs:
       net:
-        description: "HF path in opencover/birch-runs (.bin or .pt checkpoint)"
-        default: "bots/brew/net_ax2000_3950.bin"
+        description: "HF path in opencover/birch-runs (.bin, .pt, or runs/<run>/latest)"
+        default: "runs/cs2b/latest"
       weights:
         description: "Checkpoint weights to export when net is .pt (ema or net)"
         default: "ema"
@@ -51,7 +51,7 @@ permissions:
 
 env:
   HF_REPO: opencover/birch-runs
-  DEFAULT_NET: bots/brew/net_ax2000_3950.bin
+  DEFAULT_NET: runs/cs2b/latest
   DEFAULT_POOL: teams/selfplay/adv_ou_teams_showdown.txt
   PKMN_AI_COMMIT: 2e3d4fa  # pkmn/ai's sandbox.sb
   PYTHON: "3.12"
@@ -100,13 +100,28 @@ jobs:
           cmake --build build --target _core _client _env _nn _net -j 3
           ls -la python/_ext/
 
-      - name: Weights (from private HF; supports .bin or .pt export)
+      - name: Weights (from private HF; supports .bin, .pt, or runs/<run>/latest)
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
-          NET: ${{ github.event.inputs.net || 'bots/brew/net_ax2000_3950.bin' }}
+          NET: ${{ github.event.inputs.net || 'runs/cs2b/latest' }}
           WEIGHTS: ${{ github.event.inputs.weights || 'ema' }}
         run: |
           set -euo pipefail
+          if [[ "$NET" == */latest ]]; then
+            prefix="${NET%/latest}/"
+            NET=$(PREFIX="$prefix" uvx --from huggingface_hub python -c "
+          import os, re
+          from huggingface_hub import HfApi
+          pref = os.environ['PREFIX']
+          files = HfApi().list_repo_files(os.environ['HF_REPO'])
+          pat = re.compile(re.escape(pref) + r'ckpt(\d+)\.pt$')
+          cands = [(int(m.group(1)), f) for f in files if (m := pat.match(f))]
+          assert cands, f'no checkpoints matching {pref}ckptN.pt in {os.environ[\"HF_REPO\"]}'
+          print(max(cands)[1])
+          ")
+          fi
+          echo "Resolved HF weights: $NET ($WEIGHTS)"
+          echo "RESOLVED_NET=$NET" >> "$GITHUB_ENV"
           uvx --from huggingface_hub hf download "$HF_REPO" "$NET" --local-dir "$RUNNER_TEMP/net" > /dev/null
           src="$RUNNER_TEMP/net/$NET"
           if [[ "$NET" == *.bin ]]; then
@@ -183,7 +198,7 @@ jobs:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ github.event.inputs.version }}
-          NET: ${{ github.event.inputs.net || 'bots/brew/net_ax2000_3950.bin' }}
+          WEIGHTS: ${{ github.event.inputs.weights || 'ema' }}
         run: |
           set -euo pipefail
           [[ "$VERSION" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,11}$ ]] || { echo "bad version"; exit 1; }
@@ -193,7 +208,7 @@ jobs:
           echo "sha256: $(shasum -a 256 "$out" | cut -d' ' -f1)"
           gh release create "magpie-arena-$VERSION" "$out" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --prerelease --title "magpie arena $VERSION" \
-            --notes "pkmn.ai gen3ou bundle: magpie search (rd_mat adaptive, causal net $NET, custom Metal kernels)."
+            --notes "pkmn.ai gen3ou bundle: magpie search (rd_mat adaptive, causal net $RESOLVED_NET $WEIGHTS, custom Metal kernels)."
           gh api "repos/$GITHUB_REPOSITORY/releases/tags/magpie-arena-$VERSION" --jq '.assets[] | "asset: \(.name) \(.url)"'
           uvx --from huggingface_hub hf upload "$HF_REPO" "$out" "arena/bundles/magpie-arena-$VERSION.tar.zst" > /dev/null
           echo "copied to $HF_REPO arena/bundles/magpie-arena-$VERSION.tar.zst"
